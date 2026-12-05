@@ -18,10 +18,24 @@ const PROGRESS_FILE: String = "video_progress.txt"
 const VARIANT_ORIGINAL: String = "original"
 const VARIANT_OPTIMIZED: String = "optimized"
 
+enum PlaybackComplexity {
+	NORMAL,
+	HEAVY,
+	EXTREME,
+}
+
 var library: AssetLibraryService
 var settings: AppSettingsStore
 var _metadata_cache: Dictionary = {}
+var _metadata_runner: SidecarProcessRunner = SidecarProcessRunner.new()
+var _metadata_queue_ids: PackedStringArray = PackedStringArray()
+var _metadata_active_id: String = ""
+var _metadata_active_source: String = ""
 var _thumbnail_cache: Dictionary = {}
+var _thumbnail_queue_ids: PackedStringArray = PackedStringArray()
+var _thumbnail_active_id: String = ""
+var _thumbnail_active_pid: int = -1
+var _playback_compatibility_failed: Dictionary = {}
 
 # DOD-style queue: job attributes are parallel arrays and only one expensive
 # encode is active at a time. This keeps memory/CPU behavior predictable.
@@ -51,6 +65,15 @@ func configure(asset_library: AssetLibraryService, app_settings: AppSettingsStor
 
 func _exit_tree() -> void:
 	cancel_active(false)
+	if _thumbnail_active_pid > 0 and OS.is_process_running(_thumbnail_active_pid):
+		OS.kill(_thumbnail_active_pid)
+	_thumbnail_active_pid = -1
+	_thumbnail_active_id = ""
+	_thumbnail_queue_ids.clear()
+	_metadata_runner.close()
+	_metadata_active_id = ""
+	_metadata_active_source = ""
+	_metadata_queue_ids.clear()
 
 
 func _on_library_import_finished(asset_id: String, duplicate: bool) -> void:
@@ -71,6 +94,18 @@ func ffmpeg_status_text() -> String:
 		return NotLightL10n.text("runtime.media.video_media_service.30299e12cd")
 	var version: String = FFmpegTools.version_line("ffmpeg")
 	return version if not version.is_empty() else NotLightL10n.text("runtime.media.video_media_service.055bbc68a7")
+
+
+func get_cached_metadata(asset_id: String) -> Dictionary:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty():
+		return {}
+	if _metadata_cache.has(clean_id):
+		return (_metadata_cache[clean_id] as Dictionary).duplicate(true)
+	var cached: Dictionary = _load_metadata_file(clean_id)
+	if not cached.is_empty():
+		_metadata_cache[clean_id] = cached.duplicate(true)
+	return cached.duplicate(true)
 
 
 func get_metadata(asset_id: String, force_refresh: bool = false) -> Dictionary:
@@ -95,17 +130,43 @@ func get_metadata(asset_id: String, force_refresh: bool = false) -> Dictionary:
 	var metadata: Dictionary = FFmpegTools.probe(source_path)
 	if not bool(metadata.get("ok", false)):
 		return metadata
-	metadata["asset_id"] = clean_id
-	metadata["source_path"] = source_path
-	metadata["source_size"] = _variant_size(state, VARIANT_ORIGINAL)
-	metadata["optimized_path"] = _variant_path(state, VARIANT_OPTIMIZED)
-	metadata["optimized_size"] = _variant_size(state, VARIANT_OPTIMIZED)
-	metadata["preferred_variant"] = str(state.get("preferred_variant", VARIANT_ORIGINAL))
-	metadata["playback_path"] = resolve_playback_path(clean_id)
-	_metadata_cache[clean_id] = metadata.duplicate(true)
-	_save_metadata_file(clean_id, metadata)
-	metadata_ready.emit(clean_id, metadata.duplicate(true))
-	return metadata
+	return _store_metadata_result(clean_id, source_path, state, metadata)
+
+
+func request_metadata(asset_id: String, force_refresh: bool = false) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or library == null or not FFmpegTools.is_ffprobe_available():
+		return false
+	if not force_refresh and not get_cached_metadata(clean_id).is_empty():
+		return true
+	if clean_id == _metadata_active_id or _metadata_queue_ids.has(clean_id):
+		return true
+	var asset: Dictionary = library.get_asset(clean_id)
+	if asset.is_empty() or int(asset.get("kind", AssetKinds.OTHER)) != AssetKinds.VIDEO:
+		return false
+	var source_path: String = resolve_playback_path(clean_id, VARIANT_ORIGINAL)
+	if source_path.is_empty():
+		source_path = resolve_playback_path(clean_id)
+	if source_path.is_empty() or not FileAccess.file_exists(source_path):
+		return false
+	_metadata_queue_ids.append(clean_id)
+	set_process(true)
+	return true
+
+
+func _store_metadata_result(asset_id: String, source_path: String, state: Dictionary, metadata: Dictionary) -> Dictionary:
+	var result: Dictionary = metadata.duplicate(true)
+	result["asset_id"] = asset_id
+	result["source_path"] = source_path
+	result["source_size"] = _variant_size(state, VARIANT_ORIGINAL)
+	result["optimized_path"] = _variant_path(state, VARIANT_OPTIMIZED)
+	result["optimized_size"] = _variant_size(state, VARIANT_OPTIMIZED)
+	result["preferred_variant"] = str(state.get("preferred_variant", VARIANT_ORIGINAL))
+	result["playback_path"] = resolve_playback_path(asset_id)
+	_metadata_cache[asset_id] = result.duplicate(true)
+	_save_metadata_file(asset_id, result)
+	metadata_ready.emit(asset_id, result.duplicate(true))
+	return result
 
 
 func get_thumbnail(asset_id: String) -> Texture2D:
@@ -115,24 +176,47 @@ func get_thumbnail(asset_id: String) -> Texture2D:
 	if _thumbnail_cache.has(clean_id):
 		return _thumbnail_cache[clean_id] as Texture2D
 	var path: String = thumbnail_path(clean_id)
-	if not FileAccess.file_exists(path):
-		_generate_thumbnail(clean_id)
-	if not FileAccess.file_exists(path):
-		return null
+	if FileAccess.file_exists(path):
+		return _load_thumbnail_texture(clean_id, path, false)
+	# Thumbnail generation is a UI hot path (Library cards, Board render, Graph,
+	# Notes embeds). Never block the main thread with FFmpeg here. Request a
+	# bounded sidecar job and return a placeholder until thumbnail_ready fires.
+	request_thumbnail(clean_id)
+	return null
+
+
+func request_thumbnail(asset_id: String) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or library == null or not tools_available():
+		return false
+	if _thumbnail_cache.has(clean_id) or FileAccess.file_exists(thumbnail_path(clean_id)):
+		return true
+	if clean_id == _thumbnail_active_id or _thumbnail_queue_ids.has(clean_id):
+		return true
+	var source_path: String = resolve_playback_path(clean_id)
+	if source_path.is_empty() or not FileAccess.file_exists(source_path):
+		return false
+	_thumbnail_queue_ids.append(clean_id)
+	set_process(true)
+	return true
+
+
+func _load_thumbnail_texture(asset_id: String, path: String, emit_ready: bool) -> Texture2D:
 	var image: Image = Image.new()
 	var error: Error = image.load(path)
 	if error != OK or image.is_empty():
 		return null
 	var texture: ImageTexture = ImageTexture.create_from_image(image)
-	_thumbnail_cache[clean_id] = texture
-	thumbnail_ready.emit(clean_id)
+	_thumbnail_cache[asset_id] = texture
+	if emit_ready:
+		thumbnail_ready.emit(asset_id)
 	return texture
 
 
 func ensure_asset(asset_id: String) -> Dictionary:
 	var metadata: Dictionary = get_metadata(asset_id)
 	if bool(metadata.get("ok", false)):
-		get_thumbnail(asset_id)
+		request_thumbnail(asset_id)
 	return metadata
 
 
@@ -168,6 +252,163 @@ func resolve_playback_path(asset_id: String, requested_variant: String = "") -> 
 		if not candidate.is_empty() and FileAccess.file_exists(candidate):
 			return candidate
 	return library.resolve_asset_path(asset_id)
+
+
+func create_playback_stream(path: String) -> VideoStream:
+	var clean_path: String = path.strip_edges()
+	if clean_path.is_empty() or not FileAccess.file_exists(clean_path):
+		return null
+	if not ClassDB.class_exists("FFmpegVideoStream"):
+		return null
+	var instance: Object = ClassDB.instantiate("FFmpegVideoStream")
+	var stream_resource: VideoStream = instance as VideoStream
+	if stream_resource == null:
+		return null
+	# EIRTeam.FFmpeg instantiates its decoder when VideoStreamPlayer receives
+	# the stream. The file must be set first or the decoder sees an empty path.
+	stream_resource.call("set_file", clean_path)
+	return stream_resource
+
+
+func playback_warmup_seconds(metadata: Dictionary) -> float:
+	match classify_playback_complexity(metadata):
+		PlaybackComplexity.EXTREME:
+			return 0.85
+		PlaybackComplexity.HEAVY:
+			return 0.45
+	return 0.18
+
+
+func needs_playback_compatibility_variant(metadata: Dictionary) -> bool:
+	if not bool(metadata.get("ok", false)):
+		return false
+	var width: int = int(metadata.get("width", 0))
+	var height: int = int(metadata.get("height", 0))
+	var codec: String = str(metadata.get("video_codec", "")).strip_edges().to_lower()
+	var pixel_format: String = str(metadata.get("pixel_format", "")).strip_edges().to_lower()
+	# The bundled decoder is software based and uploads converted frames to the
+	# GPU. 4K and formats that require expensive conversion are therefore much
+	# safer through the existing 1080p H.264/yuv420p optimized derivative.
+	return (
+		width >= 3000
+		or height >= 1800
+		or codec in ["hevc", "h265", "av1", "vp9"]
+		or pixel_format.contains("10")
+		or pixel_format.contains("12")
+		or pixel_format.contains("444")
+	)
+
+
+func request_playback_compatibility_variant(asset_id: String, metadata: Dictionary) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or not needs_playback_compatibility_variant(metadata):
+		return false
+	if is_optimizing(clean_id):
+		return true
+	var state: Dictionary = get_variant_state(clean_id)
+	var optimized: Dictionary = _variant_record(state, VARIANT_OPTIMIZED)
+	if not optimized.is_empty():
+		# Existing non-quality optimized profiles are already decoder-friendly.
+		# An explicit quality derivative is intentionally preserved; replacing it
+		# automatically would violate the user's durable variant choice.
+		return str(optimized.get("profile", "")).strip_edges().to_lower() != "quality"
+	if not tools_available() or bool(_playback_compatibility_failed.get(clean_id, false)):
+		return false
+	var queued: bool = enqueue_optimization(clean_id, "playback")
+	if queued:
+		_playback_compatibility_failed.erase(clean_id)
+	return queued
+
+
+func playback_plan(asset_id: String, metadata: Dictionary = {}) -> Dictionary:
+	# One policy boundary for every video surface. Heavy/unknown sources must not
+	# start a native 4K decoder while FFmpeg is simultaneously preparing a safer
+	# derivative: that doubles the expensive work and can make both paths appear
+	# stalled. A cold source waits for the async metadata probe first.
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or library == null:
+		return {"ready": false, "reason": "unavailable", "path": ""}
+	var effective_metadata: Dictionary = metadata.duplicate(true)
+	if effective_metadata.is_empty():
+		effective_metadata = get_cached_metadata(clean_id)
+	if effective_metadata.is_empty():
+		request_metadata(clean_id)
+		return {"ready": false, "reason": "metadata", "path": ""}
+
+	var state: Dictionary = get_variant_state(clean_id)
+	var preferred: String = str(state.get("preferred_variant", VARIANT_ORIGINAL)).strip_edges().to_lower()
+	var optimized: Dictionary = _variant_record(state, VARIANT_OPTIMIZED)
+	var optimized_profile: String = str(optimized.get("profile", "")).strip_edges().to_lower()
+	var optimized_path: String = _variant_path(state, VARIANT_OPTIMIZED)
+	var needs_compatibility: bool = needs_playback_compatibility_variant(effective_metadata)
+
+	# A compatibility/storage derivative that was made preferred by its creation
+	# is the normal fast path. Respect an explicit original preference rather than
+	# silently overriding a deliberate quality comparison.
+	if preferred == VARIANT_OPTIMIZED and not optimized_path.is_empty() and FileAccess.file_exists(optimized_path):
+		return {"ready": true, "reason": "optimized", "path": optimized_path}
+
+	if needs_compatibility and preferred == VARIANT_ORIGINAL:
+		# Fresh assets initially prefer the original. If a decoder-friendly variant
+		# already exists from an earlier automatic run, use it for realtime playback
+		# unless it is the intentionally full-quality profile.
+		if not optimized_path.is_empty() and FileAccess.file_exists(optimized_path) and optimized_profile != "quality":
+			return {"ready": true, "reason": "compatibility", "path": optimized_path}
+		if tools_available() and not bool(_playback_compatibility_failed.get(clean_id, false)):
+			if request_playback_compatibility_variant(clean_id, effective_metadata):
+				return {"ready": false, "reason": "compatibility", "path": ""}
+		# If preparation is unavailable or failed, fall back to the untouched
+		# source rather than leaving the player permanently empty. The expensive
+		# decoder only starts after the competing transcode lane is gone.
+
+	var path: String = resolve_playback_path(clean_id)
+	return {
+		"ready": not path.is_empty() and FileAccess.file_exists(path),
+		"reason": "original" if preferred == VARIANT_ORIGINAL else "preferred",
+		"path": path,
+	}
+
+
+func classify_playback_complexity(metadata: Dictionary) -> PlaybackComplexity:
+	var width: int = int(metadata.get("width", 0))
+	var height: int = int(metadata.get("height", 0))
+	var codec: String = str(metadata.get("video_codec", "")).strip_edges().to_lower()
+	var pixel_format: String = str(metadata.get("pixel_format", "")).strip_edges().to_lower()
+	var fps: float = float(metadata.get("fps", 0.0))
+	var bitrate: int = int(metadata.get("bitrate", 0))
+	var score: int = 0
+	if width >= 3840 or height >= 2160:
+		score += 2
+	elif width >= 2560 or height >= 1440:
+		score += 1
+	if codec in ["hevc", "h265", "av1", "vp9"]:
+		score += 2
+	elif codec in ["h264", "avc1"]:
+		score += 0
+	elif not codec.is_empty():
+		score += 1
+	if pixel_format.contains("10") or pixel_format.contains("12") or pixel_format.contains("444"):
+		score += 1
+	if fps > 60.5:
+		score += 1
+	if bitrate >= 50000000:
+		score += 2
+	elif bitrate >= 20000000:
+		score += 1
+	if score >= 4:
+		return PlaybackComplexity.EXTREME
+	if score >= 2:
+		return PlaybackComplexity.HEAVY
+	return PlaybackComplexity.NORMAL
+
+
+func playback_compatibility_hint_key(metadata: Dictionary) -> String:
+	match classify_playback_complexity(metadata):
+		PlaybackComplexity.EXTREME:
+			return "video.playback.compatibility.extreme"
+		PlaybackComplexity.HEAVY:
+			return "video.playback.compatibility.heavy"
+	return ""
 
 
 func preferred_variant(asset_id: String) -> String:
@@ -317,15 +558,116 @@ func is_optimizing(asset_id: String = "") -> bool:
 
 
 func _process(_delta: float) -> void:
-	if _active_pid <= 0:
-		_start_next()
-		if _active_pid <= 0 and _queue_asset_ids.is_empty():
-			set_process(false)
+	# Video optimization owns the expensive sidecar lane. Thumbnail jobs wait so
+	# a grid full of videos cannot contend with an explicit optimization job.
+	if _active_pid > 0:
+		_read_progress()
+		if not OS.is_process_running(_active_pid):
+			var exit_code: int = OS.get_process_exit_code(_active_pid)
+			_finish_active(exit_code)
 		return
-	_read_progress()
-	if _active_pid > 0 and not OS.is_process_running(_active_pid):
-		var exit_code: int = OS.get_process_exit_code(_active_pid)
-		_finish_active(exit_code)
+	if not _queue_asset_ids.is_empty():
+		_start_next()
+		return
+
+	if not _metadata_active_id.is_empty():
+		_poll_metadata_job()
+		return
+	if not _metadata_queue_ids.is_empty():
+		_start_next_metadata_job()
+		return
+
+	if _thumbnail_active_pid > 0:
+		if not OS.is_process_running(_thumbnail_active_pid):
+			_finish_thumbnail_job(OS.get_process_exit_code(_thumbnail_active_pid))
+		return
+	if not _thumbnail_queue_ids.is_empty():
+		_start_next_thumbnail_job()
+		return
+	set_process(false)
+
+
+func _start_next_metadata_job() -> void:
+	if _metadata_queue_ids.is_empty() or library == null or not FFmpegTools.is_ffprobe_available():
+		return
+	_metadata_active_id = _metadata_queue_ids[0]
+	_metadata_queue_ids.remove_at(0)
+	_metadata_active_source = resolve_playback_path(_metadata_active_id, VARIANT_ORIGINAL)
+	if _metadata_active_source.is_empty():
+		_metadata_active_source = resolve_playback_path(_metadata_active_id)
+	if _metadata_active_source.is_empty() or not FileAccess.file_exists(_metadata_active_source):
+		_metadata_active_id = ""
+		_metadata_active_source = ""
+		return
+	if not _metadata_runner.start(
+		FFmpegTools.ffprobe_path(),
+		FFmpegTools.probe_arguments(_metadata_active_source),
+		15000,
+		256 * 1024
+	):
+		_metadata_active_id = ""
+		_metadata_active_source = ""
+
+
+func _poll_metadata_job() -> void:
+	if _metadata_active_id.is_empty():
+		return
+	var poll_result: Dictionary = _metadata_runner.poll()
+	if not bool(poll_result.get("finished", false)):
+		return
+	var finished_id: String = _metadata_active_id
+	var source_path: String = _metadata_active_source
+	_metadata_active_id = ""
+	_metadata_active_source = ""
+	if int(poll_result.get("exit_code", -1)) != 0:
+		_metadata_runner.close()
+		return
+	var metadata: Dictionary = FFmpegTools.parse_probe_output(str(poll_result.get("stdout", "")))
+	_metadata_runner.close()
+	if not bool(metadata.get("ok", false)) or library == null:
+		return
+	var asset: Dictionary = library.get_asset(finished_id)
+	if asset.is_empty():
+		return
+	var state: Dictionary = _ensure_video_state(finished_id, asset)
+	_store_metadata_result(finished_id, source_path, state, metadata)
+
+
+func _start_next_thumbnail_job() -> void:
+	if _thumbnail_queue_ids.is_empty() or library == null or not tools_available():
+		return
+	_thumbnail_active_id = _thumbnail_queue_ids[0]
+	_thumbnail_queue_ids.remove_at(0)
+	var source_path: String = resolve_playback_path(_thumbnail_active_id)
+	if source_path.is_empty() or not FileAccess.file_exists(source_path):
+		_thumbnail_active_id = ""
+		return
+	_ensure_asset_cache_dir(_thumbnail_active_id)
+	var output_path: String = thumbnail_path(_thumbnail_active_id)
+	var arguments: PackedStringArray = PackedStringArray([
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		"-ss", "0.250",
+		"-i", _native_path(source_path),
+		"-frames:v", "1",
+		"-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+		"-q:v", "3",
+		_native_path(output_path),
+	])
+	_thumbnail_active_pid = OS.create_process(FFmpegTools.ffmpeg_path(), arguments, false)
+	if _thumbnail_active_pid <= 0:
+		_thumbnail_active_pid = -1
+		_thumbnail_active_id = ""
+
+
+func _finish_thumbnail_job(exit_code: int) -> void:
+	var finished_id: String = _thumbnail_active_id
+	_thumbnail_active_pid = -1
+	_thumbnail_active_id = ""
+	if exit_code != 0 or finished_id.is_empty():
+		return
+	var path: String = thumbnail_path(finished_id)
+	if FileAccess.file_exists(path):
+		_load_thumbnail_texture(finished_id, path, true)
 
 
 func _start_next() -> void:
@@ -341,7 +683,9 @@ func _start_next() -> void:
 	_active_input = resolve_playback_path(_active_asset_id, VARIANT_ORIGINAL)
 	if _active_input.is_empty():
 		_active_input = resolve_playback_path(_active_asset_id)
-	var metadata: Dictionary = get_metadata(_active_asset_id, true)
+	# enqueue_optimization() has already validated/cached metadata. Never run a
+	# second synchronous ffprobe on the main thread when the sidecar job starts.
+	var metadata: Dictionary = get_cached_metadata(_active_asset_id)
 	_active_duration = float(metadata.get("duration", 0.0))
 	_ensure_asset_cache_dir(_active_asset_id)
 	_active_working = _asset_cache_dir(_active_asset_id).path_join(WORKING_FILE)
@@ -358,7 +702,9 @@ func _start_next() -> void:
 	_active_pid = OS.create_process(FFmpegTools.ffmpeg_path(), arguments, false)
 	if _active_pid <= 0:
 		var failed_id: String = _active_asset_id
+		var failed_profile: String = _active_profile
 		_reset_active()
+		_mark_playback_compatibility_failed(failed_id, failed_profile)
 		optimization_failed.emit(failed_id, NotLightL10n.text("runtime.media.video_media_service.84a59a3a9f"))
 		return
 	optimization_started.emit(_active_asset_id)
@@ -384,6 +730,13 @@ func _build_optimization_args(
 		preset = "medium"
 		audio_bitrate = "160k"
 		max_height = 0
+	elif profile == "playback":
+		# Compatibility derivative: prioritize decoder friendliness and fast
+		# preparation over archival compression. The original remains intact.
+		crf = "24"
+		preset = "veryfast"
+		audio_bitrate = "128k"
+		max_height = 1080
 	elif profile == "small":
 		crf = "28"
 		preset = "fast"
@@ -434,9 +787,24 @@ func _build_optimization_args(
 			"-x264-params", "threads=%d:lookahead_threads=1" % thread_count,
 			"-filter_threads", "1",
 		]))
+	if profile == "playback":
+		arguments.append_array(PackedStringArray([
+			"-tune", "fastdecode",
+			"-profile:v", "main",
+			"-level:v", "4.1",
+		]))
 	var input_height: int = int(metadata.get("height", 0))
+	var input_fps: float = float(metadata.get("fps", 0.0))
+	var filter_chain: String = ""
 	if max_height > 0 and input_height > max_height:
-		arguments.append_array(PackedStringArray(["-vf", "scale=-2:%d" % max_height]))
+		filter_chain = "scale=-2:%d" % max_height
+	if profile == "playback" and input_fps > 30.5:
+		# Realtime compatibility beats preserving high frame rate here. 1080p30
+		# H.264/yuv420p is dramatically cheaper for the embedded decoder than a
+		# 4K/60 or 10-bit source, while the untouched original remains in CAS.
+		filter_chain += ("," if not filter_chain.is_empty() else "") + "fps=30"
+	if not filter_chain.is_empty():
+		arguments.append_array(PackedStringArray(["-vf", filter_chain]))
 	arguments.append_array(PackedStringArray([
 		"-c:a", "aac", "-b:a", audio_bitrate,
 		"-threads:a", "1" if thread_count > 0 else "0",
@@ -466,30 +834,44 @@ func _read_progress() -> void:
 		optimization_progress.emit(_active_asset_id, progress, NotLightL10n.text("runtime.media.video_media_service.900b054889") % int(round(progress * 100.0)))
 
 
+func _mark_playback_compatibility_failed(asset_id: String, profile: String) -> void:
+	if profile != "playback" or asset_id.is_empty():
+		return
+	_playback_compatibility_failed[asset_id] = true
+	var fallback_path: String = resolve_playback_path(asset_id, VARIANT_ORIGINAL)
+	if not fallback_path.is_empty() and FileAccess.file_exists(fallback_path):
+		playback_variant_changed.emit(asset_id, fallback_path, VARIANT_ORIGINAL)
+
+
 func _finish_active(exit_code: int) -> void:
 	var finished_id: String = _active_asset_id
+	var finished_profile: String = _active_profile
 	var input_size: int = _file_size(_active_input)
 	var output_size: int = _file_size(_active_working)
 	if exit_code != 0 or output_size <= 0:
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("runtime.media.video_media_service.318e10e577") % exit_code)
 		return
-	if input_size > 0 and output_size >= input_size:
+	if _active_profile != "playback" and input_size > 0 and output_size >= input_size:
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("audio.optimize.not_smaller"))
 		return
 	var verification: Dictionary = FFmpegTools.probe(_active_working)
 	if not bool(verification.get("ok", false)):
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("runtime.media.video_media_service.7208c06e76"))
 		return
 	var result_duration: float = float(verification.get("duration", 0.0))
 	if _active_duration > 0.0 and result_duration < _active_duration * 0.98:
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("runtime.media.video_media_service.421f413157"))
 		return
 
@@ -499,9 +881,10 @@ func _finish_active(exit_code: int) -> void:
 	var existing_asset: Dictionary = library.get_asset(finished_id)
 	var existing_state: Dictionary = _ensure_video_state(finished_id, existing_asset)
 	var existing_optimized_size: int = _variant_size(existing_state, VARIANT_OPTIMIZED)
-	if _active_profile != "quality" and existing_optimized_size > 0 and output_size >= existing_optimized_size:
+	if _active_profile not in ["quality", "playback"] and existing_optimized_size > 0 and output_size >= existing_optimized_size:
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("audio.optimize.existing_smaller"))
 		return
 
@@ -509,12 +892,14 @@ func _finish_active(exit_code: int) -> void:
 	if hash_sha256.is_empty():
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("runtime.media.video_media_service.25a0080a17"))
 		return
 	var commit: Dictionary = library.blobs.commit_temp(_active_working, hash_sha256, "mp4")
 	if commit.is_empty():
 		_cleanup_active_files()
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, library.blobs.get_last_error())
 		return
 	if FileAccess.file_exists(_active_progress_file):
@@ -538,6 +923,7 @@ func _finish_active(exit_code: int) -> void:
 	if not _save_video_state(finished_id, asset, state):
 		library.blobs.delete_blob(str(commit.get("relative_path", "")))
 		_reset_active()
+		_mark_playback_compatibility_failed(finished_id, finished_profile)
 		optimization_failed.emit(finished_id, NotLightL10n.text("runtime.media.video_media_service.f9d6259cb3"))
 		return
 	var old_relpath: String = str(previous_optimized.get("blob_relpath", ""))
@@ -549,6 +935,7 @@ func _finish_active(exit_code: int) -> void:
 	_invalidate_metadata(finished_id)
 	var final_path: String = resolve_playback_path(finished_id)
 	var state_copy: Dictionary = state.duplicate(true)
+	_playback_compatibility_failed.erase(finished_id)
 	_reset_active()
 	optimization_progress.emit(finished_id, 1.0, NotLightL10n.text("common.done"))
 	variant_state_changed.emit(finished_id, state_copy)
@@ -723,4 +1110,4 @@ func _native_path(path: String) -> String:
 
 func _normalize_profile(profile: String) -> String:
 	var clean: String = profile.strip_edges().to_lower()
-	return clean if ["quality", "balanced", "small", "auto"].has(clean) else "balanced"
+	return clean if ["quality", "balanced", "small", "auto", "playback"].has(clean) else "balanced"

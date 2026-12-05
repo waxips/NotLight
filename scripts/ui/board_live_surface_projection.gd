@@ -37,3 +37,15 @@ static func projected_rect(board_view: NativeBoardView, bounds: Rect2) -> Rect2:
 		Vector2(minf(top_left.x, bottom_right.x), minf(top_left.y, bottom_right.y)),
 		Vector2(absf(bottom_right.x - top_left.x), absf(bottom_right.y - top_left.y))
 	)
+
+
+static func projected_aabb(board_view: NativeBoardView, bounds: Rect2, rotation: float) -> Rect2:
+	return projected_rect(board_view, BoardTransformGeometry.enclosing_aabb(bounds, rotation))
+
+
+static func centered_control_position(projected_rect: Rect2, logical_size: Vector2) -> Vector2:
+	# Control.scale/rotation are applied around pivot_offset while `position` still
+	# addresses the unscaled local rectangle. Align the pivot with the projected
+	# world-space center instead of pinning the untransformed top-left. This avoids
+	# live video/audio/module surfaces drifting whenever layout_zoom != view_zoom.
+	return projected_rect.get_center() - logical_size * 0.5

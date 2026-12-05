@@ -12,7 +12,7 @@ const VIEW_PREVIEW: int = 0
 const VIEW_SOURCE: int = 1
 const VIEW_SPLIT: int = 2
 const VIEW_WORKSPACE: int = 3
-const MAX_WORKSPACE_TABS: int = 12
+const MAX_WORKSPACE_TABS: int = NoteWorkspaceContract.MAX_TABS
 const DEFAULT_VIEW_MODE: int = VIEW_PREVIEW
 
 var entity_ids: PackedInt64Array = PackedInt64Array()

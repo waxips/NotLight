@@ -36,7 +36,7 @@ func hit_test_point(world_position: Vector2, tolerance: float = 0.0) -> BoardHit
 	var best_bounds: Rect2 = model.get_entity_bounds(best_id)
 	result.entity_id = best_id
 	result.type_id = model.get_entity_type(best_id)
-	result.local_position = world_position - best_bounds.position
+	result.local_position = BoardTransformGeometry.unrotated_point(best_bounds, model.transforms.get_rotation(best_id), world_position) - best_bounds.position
 	result.z_order = model.get_entity_z_order(best_id)
 	return result
 
@@ -55,15 +55,17 @@ func _best_selectable_candidate(
 			continue
 		var type_id: StringName = model.get_entity_type(entity_id)
 		var bounds: Rect2 = model.get_entity_bounds(entity_id)
-		if not bounds.grow(tolerance).has_point(world_position):
+		var rotation: float = model.transforms.get_rotation(entity_id)
+		if not BoardTransformGeometry.contains_point(bounds, rotation, world_position, tolerance):
 			continue
-		var distance: float = _distance_squared_to_rect(world_position, bounds)
+		var distance: float = BoardTransformGeometry.distance_squared_to_rect(bounds, rotation, world_position)
 		if type_id == BoardEntityTypes.CONNECTOR:
 			distance = _connector_distance_squared(entity_id, world_position)
 			if distance > tolerance * tolerance:
 				continue
 		elif type_id == BoardEntityTypes.STROKE:
-			if not model.strokes.hit_test_point(entity_id, bounds, world_position, tolerance):
+			var stroke_point: Vector2 = BoardTransformGeometry.unrotated_point(bounds, rotation, world_position)
+			if not model.strokes.hit_test_point(entity_id, bounds, stroke_point, tolerance):
 				continue
 			distance = 0.0
 		var priority: int = 0 if type_id == BoardEntityTypes.CONNECTOR else 1
@@ -96,8 +98,10 @@ func _connector_distance_squared(connector_id: int, world_position: Vector2) -> 
 		return INF
 	var source_anchor: int = model.connectors.get_source_anchor(connector_id)
 	var target_anchor: int = model.connectors.get_target_anchor(connector_id)
-	var start: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(source_id), source_anchor)
-	var finish: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(target_id), target_anchor)
+	var source_rotation: float = model.transforms.get_rotation(source_id)
+	var target_rotation: float = model.transforms.get_rotation(target_id)
+	var start: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(source_id), source_anchor, source_rotation)
+	var finish: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(target_id), target_anchor, target_rotation)
 	return ConnectorGeometry.distance_squared_to_curve(
 		start,
 		source_anchor,
@@ -105,7 +109,9 @@ func _connector_distance_squared(connector_id: int, world_position: Vector2) -> 
 		target_anchor,
 		world_position,
 		model.connectors.get_router_points(connector_id),
-		72
+		72,
+		source_rotation,
+		target_rotation
 	)
 
 
@@ -127,12 +133,15 @@ func _fallback_scan_dense_objects(world_position: Vector2, tolerance: float) -> 
 		if not model.contains(entity_id) or not model.transforms.is_visible(entity_id):
 			continue
 		var bounds: Rect2 = model.get_entity_bounds(entity_id)
-		if not bounds.grow(tolerance).has_point(world_position):
+		var rotation: float = model.transforms.get_rotation(entity_id)
+		if not BoardTransformGeometry.contains_point(bounds, rotation, world_position, tolerance):
 			continue
-		if model.get_entity_type(entity_id) == BoardEntityTypes.STROKE and not model.strokes.hit_test_point(entity_id, bounds, world_position, tolerance):
-			continue
+		if model.get_entity_type(entity_id) == BoardEntityTypes.STROKE:
+			var stroke_point: Vector2 = BoardTransformGeometry.unrotated_point(bounds, rotation, world_position)
+			if not model.strokes.hit_test_point(entity_id, bounds, stroke_point, tolerance):
+				continue
 		var z_order: int = model.get_entity_z_order(entity_id)
-		var distance: float = _distance_squared_to_rect(world_position, bounds)
+		var distance: float = BoardTransformGeometry.distance_squared_to_rect(bounds, rotation, world_position)
 		if (
 			best_id == 0
 			or z_order > best_z

@@ -20,7 +20,7 @@ static var _core_error: String = ""
 
 
 static func initialize() -> bool:
-	return _ensure_core_loaded(true)
+	return _ensure_core_loaded(false)
 
 
 static func runtime() -> LocalizationRuntimeService:
@@ -284,6 +284,12 @@ static func _ensure_core_loaded(force_reload: bool) -> bool:
 		push_error(_core_error)
 		return false
 	return true
+
+
+static func core_bundle_snapshot() -> Dictionary:
+	_ensure_core_loaded(false)
+	# Bundles are treated as immutable by both readers. Duplicate only the outer map.
+	return _core_bundles.duplicate()
 
 
 static func _lookup_core(key: String, locale: String) -> String:

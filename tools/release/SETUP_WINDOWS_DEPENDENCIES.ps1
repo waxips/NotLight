@@ -10,7 +10,7 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 }
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Marker = Join-Path $Root ".notlight-runtime-v1.json"
+$Marker = Join-Path $Root ".notlight-runtime-v6.json"
 
 # In an exported Godot application the EIRTeam GDExtension DLL and its declared
 # Windows dependencies live beside NotLight.exe. Command-line helper tools live
@@ -27,7 +27,12 @@ $RequiredFiles = @(
     "tools\ffmpeg\windows\bin\ffprobe.exe",
     "tools\poppler\windows\Library\bin\pdfinfo.exe",
     "tools\poppler\windows\Library\bin\pdftoppm.exe",
-    "tools\typst\windows\typst.exe"
+    "tools\typst\windows\typst.exe",
+    "tools\paddle_formula\windows\python\tools\python.exe",
+    "tools\paddle_formula\windows\model\PP-FormulaNet_plus-S\inference.pdiparams",
+    "tools\paddle_formula\windows\.NOTLIGHT_RUNTIME_READY.json",
+    "tools\python_compute\windows\python\python.exe",
+    "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json"
 )
 
 function Test-RuntimeReady {
@@ -68,12 +73,12 @@ if ((Test-Path -LiteralPath $Marker -PathType Leaf) -and (Test-RuntimeReady)) {
 Write-Host ""
 Write-Host "NotLight first-run setup"
 Write-Host "------------------------"
-Write-Host "This one-time step downloads the pinned media, PDF and formula components."
+Write-Host "This one-time step downloads the pinned media, PDF, formula OCR and local math-compute components."
 Write-Host "Every downloaded archive is verified with SHA-256 before installation."
 Write-Host "An Internet connection is required for this first setup."
 Write-Host ""
 
-$Temp = Join-Path ([System.IO.Path]::GetTempPath()) ("notlight-runtime-" + [Guid]::NewGuid().ToString("N"))
+$Temp = Join-Path $Root (".notlight-setup-temp-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $Temp | Out-Null
 
 try {
@@ -203,6 +208,30 @@ try {
     Copy-Item -LiteralPath $TypstExe.FullName -Destination $TypstTarget -Force
     Write-Host "Typst 0.15.1 installed."
 
+    # Paddle Formula OCR provisions a private CPython runtime, Paddle packages and
+    # model below this extracted NotLight folder. No system Python/PATH/admin setup.
+    $PaddleInstaller = Join-Path $Root "tools\paddle_formula\windows\INSTALL_CPU_RUNTIME.ps1"
+    if (-not (Test-Path -LiteralPath $PaddleInstaller -PathType Leaf)) {
+        throw "Formula OCR installer is missing: $PaddleInstaller"
+    }
+    & $PaddleInstaller
+    if ($LASTEXITCODE -ne 0) { throw "Formula OCR setup failed." }
+    Write-Host "Paddle Formula OCR installed."
+
+    # Structured Math Compute is deliberately isolated from Formula OCR. It uses
+    # a separate CPython 3.13.15 embeddable runtime with pinned SymPy 1.14.0 and
+    # mpmath 1.3.0; no PATH/system Python is consulted.
+    $ComputeInstaller = Join-Path $Root "tools\python_compute\windows\INSTALL_RUNTIME.ps1"
+    if (-not (Test-Path -LiteralPath $ComputeInstaller -PathType Leaf)) {
+        throw "Python Compute Runtime installer is missing: $ComputeInstaller"
+    }
+    # PowerShell script failures propagate as terminating errors under the
+    # caller's ErrorActionPreference=Stop. $LASTEXITCODE is intentionally not
+    # consulted here because it belongs to the last native executable and may
+    # contain an unrelated stale value.
+    & $ComputeInstaller
+    Write-Host "Python Compute Runtime installed: CPython 3.13.15 + SymPy 1.14.0 + mpmath 1.3.0."
+
     if (-not (Test-RuntimeReady)) {
         $Missing = @(
             foreach ($Relative in $RequiredFiles) {
@@ -216,12 +245,14 @@ try {
 
     $State = [ordered]@{
         schema = "notlight.windows-runtime-bootstrap"
-        schema_version = 1
+        schema_version = 6
         installed_utc = [DateTime]::UtcNow.ToString("o")
         eirteam_ffmpeg = "1.1.4"
         ffmpeg_cli = "8.1.2 essentials"
         poppler = "26.02.0-0"
         typst = "0.15.1"
+        paddle_formula_ocr = "CPython 3.10.11 + PaddlePaddle 3.0.0 + PaddleX OCR 3.0.3 + PP-FormulaNet_plus-S"
+        python_compute = "CPython 3.13.15 embeddable + SymPy 1.14.0 + mpmath 1.3.0"
     }
     $State | ConvertTo-Json | Set-Content -LiteralPath $Marker -Encoding UTF8
 

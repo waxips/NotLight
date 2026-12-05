@@ -11,11 +11,19 @@ var _summary_label: Label
 var _list: VBoxContainer
 var _empty: Label
 var _artwork_cache: Dictionary = {}
+var _selected_module_id: String = ""
+var _scroll: ScrollContainer
+var _cursor_navigation: CursorSpatialNavigation = CursorSpatialNavigation.new()
+var _settings: AppSettingsStore
 
 
 func _ready() -> void:
+	focus_mode = Control.FOCUS_ALL
 	theme_type_variation = "LibraryDrawerPanel"
 	clip_contents = false
+	_cursor_navigation.configure(Vector2(0.0, 1.0))
+	_cursor_navigation.set_enabled(false)
+	set_process(false)
 	_build_ui()
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
 
@@ -24,18 +32,111 @@ func _exit_tree() -> void:
 	NotLightL10n.disconnect_locale_changed(_on_locale_changed)
 
 
-func configure(module_registry: ModuleRegistry) -> void:
+func configure(module_registry: ModuleRegistry, app_settings: AppSettingsStore = null) -> void:
 	if registry != null and registry.modules_changed.is_connected(_refresh):
 		registry.modules_changed.disconnect(_refresh)
+	if _settings != null and _settings.settings_changed.is_connected(_on_settings_changed):
+		_settings.settings_changed.disconnect(_on_settings_changed)
 	registry = module_registry
+	_settings = app_settings
 	if registry != null and not registry.modules_changed.is_connected(_refresh):
 		registry.modules_changed.connect(_refresh)
+	if _settings != null:
+		_cursor_navigation.set_speed_scale(float(_settings.get_snapshot().get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)))
+		if not _settings.settings_changed.is_connected(_on_settings_changed):
+			_settings.settings_changed.connect(_on_settings_changed)
 	_refresh()
+
+
+func focus_context() -> void:
+	grab_focus()
 
 
 func focus_search() -> void:
 	if _search_edit != null:
 		_search_edit.grab_focus()
+
+
+func get_selected_module_id() -> String:
+	return _selected_module_id
+
+
+func clear_interaction_selection() -> bool:
+	if _selected_module_id.is_empty():
+		return false
+	_selected_module_id = ""
+	_refresh_card_selection()
+	return true
+
+
+func is_cursor_navigation_enabled() -> bool:
+	return _cursor_navigation.enabled
+
+
+func set_spatial_input_suspended(suspended: bool) -> void:
+	_cursor_navigation.set_input_suspended(suspended)
+	set_process(_cursor_navigation.is_input_active())
+
+
+func action_toggle_cursor_navigation() -> bool:
+	if _scroll == null:
+		return false
+	_cursor_navigation.toggle_enabled()
+	set_process(_cursor_navigation.is_input_active())
+	return true
+
+
+func action_create_selected() -> bool:
+	if _selected_module_id.is_empty() or registry == null or not registry.is_module_active(_selected_module_id):
+		return false
+	module_create_requested.emit(_selected_module_id)
+	return true
+
+
+func _select_interaction_module(module_id: String) -> void:
+	var clean_id: String = module_id.strip_edges().to_lower()
+	if clean_id.is_empty() or clean_id == _selected_module_id:
+		return
+	_selected_module_id = clean_id
+	_refresh_card_selection()
+
+
+func _refresh_card_selection() -> void:
+	if _list == null:
+		return
+	for child: Node in _list.get_children():
+		if child is PanelContainer and child.has_meta("module_id"):
+			var card: PanelContainer = child as PanelContainer
+			card.theme_type_variation = "AssetCardSelectedPanel" if str(card.get_meta("module_id")) == _selected_module_id else "AssetCardPanel"
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not is_visible_in_tree() or event is not InputEventKey:
+		return
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_ESCAPE:
+		close_requested.emit()
+		get_viewport().set_input_as_handled()
+
+
+func _process(delta: float) -> void:
+	if not _cursor_navigation.is_input_active() or _scroll == null or not is_visible_in_tree():
+		return
+	var rect: Rect2 = _scroll.get_global_rect()
+	var mouse: Vector2 = get_viewport().get_mouse_position()
+	if not rect.has_point(mouse):
+		_cursor_navigation.sample(rect.get_center(), rect)
+		return
+	var displacement: Vector2 = _cursor_navigation.displacement(mouse, rect, delta)
+	if absf(displacement.y) <= 0.01:
+		return
+	var bar: VScrollBar = _scroll.get_v_scroll_bar()
+	var maximum: float = maxf(0.0, bar.max_value - bar.page) if bar != null else 0.0
+	_scroll.scroll_vertical = int(round(clampf(float(_scroll.scroll_vertical) + displacement.y, 0.0, maximum)))
+
+
+func _on_settings_changed(snapshot: Dictionary) -> void:
+	_cursor_navigation.set_speed_scale(float(snapshot.get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)))
 
 
 func _build_ui() -> void:
@@ -96,15 +197,15 @@ func _build_ui() -> void:
 	var divider: HSeparator = HSeparator.new()
 	root.add_child(divider)
 
-	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	root.add_child(scroll)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root.add_child(_scroll)
 	_list = VBoxContainer.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.add_theme_constant_override("separation", 9)
-	scroll.add_child(_list)
+	_scroll.add_child(_list)
 	_empty = Label.new()
 	NotLightL10n.bind_text(_empty, "modules.picker.empty")
 	_empty.theme_type_variation = "BodyMutedLabel"
@@ -139,6 +240,13 @@ func _refresh() -> void:
 		if query.is_empty() or haystack.to_lower().contains(query):
 			matching.append(info)
 	_summary_label.text = NotLightL10n.text("modules.picker.summary", {"count": active.size()})
+	var selected_still_visible: bool = false
+	for info: Dictionary in matching:
+		if str(info.get("module_id", "")).strip_edges().to_lower() == _selected_module_id:
+			selected_still_visible = true
+			break
+	if not selected_still_visible:
+		_selected_module_id = str(matching[0].get("module_id", "")).strip_edges().to_lower() if not matching.is_empty() else ""
 	_empty.visible = matching.is_empty()
 	if matching.is_empty() and not query.is_empty():
 		NotLightL10n.bind_text(_empty, "common.nothing_found")
@@ -146,6 +254,7 @@ func _refresh() -> void:
 		NotLightL10n.bind_text(_empty, "modules.picker.empty")
 	for info: Dictionary in matching:
 		_list.add_child(_make_module_card(info))
+	_refresh_card_selection()
 
 
 func _on_locale_changed(_locale: String) -> void:
@@ -155,8 +264,9 @@ func _on_locale_changed(_locale: String) -> void:
 
 func _make_module_card(info: Dictionary) -> Control:
 	var card: PanelContainer = PanelContainer.new()
-	card.theme_type_variation = "CardPanel"
+	card.theme_type_variation = "AssetCardPanel"
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.focus_mode = Control.FOCUS_ALL
 	var margin: MarginContainer = MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 10)
 	margin.add_theme_constant_override("margin_top", 10)
@@ -228,7 +338,18 @@ func _make_module_card(info: Dictionary) -> Control:
 	var action_row: HBoxContainer = HBoxContainer.new()
 	action_row.add_theme_constant_override("separation", 8)
 	body.add_child(action_row)
-	var module_id: String = str(info.get("module_id", ""))
+	var module_id: String = str(info.get("module_id", "")).strip_edges().to_lower()
+	card.set_meta("module_id", module_id)
+	card.mouse_entered.connect(func() -> void: _select_interaction_module(module_id))
+	card.focus_entered.connect(func() -> void: _select_interaction_module(module_id))
+	card.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mouse: InputEventMouseButton = event as InputEventMouseButton
+			if mouse.button_index == MOUSE_BUTTON_LEFT and mouse.pressed:
+				_select_interaction_module(module_id)
+				if mouse.double_click:
+					module_create_requested.emit(module_id)
+	)
 	var id_label: Label = Label.new()
 	id_label.text = module_id
 	id_label.theme_type_variation = "CaptionLabel"

@@ -7,6 +7,7 @@ const STORE_ENTITY_COUNT: int = 1024
 func _initialize() -> void:
 	_test_typst_mitex_contract()
 	_test_dense_store()
+	_test_compact_frame()
 	_test_runtime_roundtrip_search_and_clipboard()
 	_test_schema_migration()
 	print("NotLight Stage 9.7.4 FormulaObject/Typst+MiTeX smoke test passed.")
@@ -67,6 +68,18 @@ func _test_dense_store() -> void:
 	_check(restored.get_display_mode(probe_id) == store.get_display_mode(probe_id), "formula display mode was lost")
 	_check(is_equal_approx(restored.get_font_scale(probe_id), store.get_font_scale(probe_id)), "formula scale was lost")
 	_check(restored.get_foreground(probe_id) == store.get_foreground(probe_id), "formula foreground was lost")
+
+
+func _test_compact_frame() -> void:
+	var bounds: Rect2 = Rect2(70.0, 60.0, 1040.0, 360.0)
+	var texture_size: Vector2 = Vector2(260.0, 310.0)
+	var compact: Rect2 = FormulaStore.compact_frame(bounds, texture_size)
+	_check(compact.size.x < bounds.size.x * 0.5, "narrow formula retained excess width")
+	_check(compact.get_center().is_equal_approx(bounds.get_center()), "compact frame moved formula center")
+	_check(is_equal_approx(compact.size.y, bounds.size.y), "compact frame changed formula height")
+	_check(FormulaStore.compact_frame(compact, texture_size) == compact, "frame compaction is not idempotent")
+	_check(FormulaStore.compact_frame(bounds, Vector2.ZERO) == bounds, "invalid texture changed frame")
+	_check(FormulaStore.compact_frame(bounds, Vector2(3000.0, 100.0)) == bounds, "compaction enlarged a wide formula")
 
 
 func _test_runtime_roundtrip_search_and_clipboard() -> void:

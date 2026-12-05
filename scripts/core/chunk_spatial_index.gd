@@ -53,26 +53,38 @@ func remove(entity_id: int) -> bool:
 
 
 func query_rect(area: Rect2) -> PackedInt64Array:
+	var normalized: Rect2 = area.abs()
 	var unique: Dictionary = {}
-	var keys: Array[Vector2i] = _rect_to_chunk_keys(area)
-	for key: Vector2i in keys:
-		var bucket_value: Variant = _chunks.get(key)
-		if bucket_value is Dictionary:
+	# At far zoom a sparse board can cover millions of empty cells. Bound work
+	# by the number of records rather than allocating all the empty chunk keys.
+	var min_key: Vector2i = _world_to_chunk(normalized.position)
+	var max_key: Vector2i = _world_to_chunk(normalized.end)
+	if _chunk_span_count(min_key, max_key) > float(maxi(64, _bounds_by_entity.size())):
+		var result: PackedInt64Array = PackedInt64Array()
+		for entity_key: Variant in _bounds_by_entity:
+			var bounds: Rect2 = _rect_from_variant(_bounds_by_entity[entity_key])
+			if bounds.intersects(normalized, true):
+				result.append(int(entity_key))
+		return result
+	for y: int in range(min_key.y, max_key.y + 1):
+		for x: int in range(min_key.x, max_key.x + 1):
+			var bucket_value: Variant = _chunks.get(Vector2i(x, y))
+			if bucket_value is not Dictionary:
+				continue
 			var bucket: Dictionary = bucket_value as Dictionary
-			for entity_key: Variant in bucket.keys():
+			for entity_key: Variant in bucket:
 				var entity_id: int = int(entity_key)
-				var bounds_value: Variant = _bounds_by_entity.get(entity_id, Rect2())
-				var bounds: Rect2 = _rect_from_variant(bounds_value)
-				if bounds.intersects(area, true):
+				if unique.has(entity_id):
+					continue
+				var bounds: Rect2 = _rect_from_variant(_bounds_by_entity.get(entity_id, Rect2()))
+				if bounds.intersects(normalized, true):
 					unique[entity_id] = true
-	for entity_key: Variant in _oversized_entities.keys():
+	for entity_key: Variant in _oversized_entities:
 		var oversized_id: int = int(entity_key)
-		var oversized_value: Variant = _bounds_by_entity.get(oversized_id, Rect2())
-		var oversized_bounds: Rect2 = _rect_from_variant(oversized_value)
-		if oversized_bounds.intersects(area, true):
+		var oversized_bounds: Rect2 = _rect_from_variant(_bounds_by_entity.get(oversized_id, Rect2()))
+		if oversized_bounds.intersects(normalized, true):
 			unique[oversized_id] = true
 	return _dictionary_keys_to_packed(unique)
-
 
 func query_point(point: Vector2, margin: float = 0.0) -> PackedInt64Array:
 	var area: Rect2 = Rect2(point - Vector2.ONE * margin, Vector2.ONE * maxf(margin * 2.0, 0.001))
@@ -103,15 +115,22 @@ func clear() -> void:
 func rebuild(model: BoardModel) -> void:
 	clear()
 	for entity_id: int in model.transforms.entity_ids:
-		insert(entity_id, model.get_entity_bounds(entity_id))
+		insert(entity_id, BoardTransformGeometry.enclosing_aabb(
+			model.get_entity_bounds(entity_id),
+			model.transforms.get_rotation(entity_id)
+		))
 
 
 func _index_entity(entity_id: int, bounds: Rect2) -> void:
-	var keys: Array[Vector2i] = _rect_to_chunk_keys(bounds)
-	if keys.size() > max_chunks_per_entity:
+	# Classify large entities before constructing the chunk list, not after it.
+	var normalized: Rect2 = bounds.abs()
+	var min_key: Vector2i = _world_to_chunk(normalized.position)
+	var max_key: Vector2i = _world_to_chunk(normalized.end)
+	if _chunk_span_count(min_key, max_key) > float(max_chunks_per_entity):
 		_oversized_entities[entity_id] = true
 		_chunk_keys_by_entity[entity_id] = []
 		return
+	var keys: Array[Vector2i] = _rect_to_chunk_keys(normalized)
 	var stored_keys: Array[Vector2i] = []
 	for key: Vector2i in keys:
 		var bucket: Dictionary = {}
@@ -158,6 +177,12 @@ func _rect_to_chunk_keys(bounds: Rect2) -> Array[Vector2i]:
 		for x: int in range(min_key.x, max_key.x + 1):
 			result.append(Vector2i(x, y))
 	return result
+
+
+func _chunk_span_count(min_key: Vector2i, max_key: Vector2i) -> float:
+	# Use floating arithmetic only for the size comparison to avoid overflow
+	# when a user zooms out over extreme coordinates. Actual keys stay integers.
+	return (float(max_key.x) - float(min_key.x) + 1.0) * (float(max_key.y) - float(min_key.y) + 1.0)
 
 
 func _world_to_chunk(point: Vector2) -> Vector2i:

@@ -14,18 +14,42 @@ var image_cache: ImageAssetCache
 var pdf_media: PdfMediaService
 var pdf_optimizer: PdfOptimizationService
 var video_media: VideoMediaService
+var video_extract: VideoExtractService
 var audio_media: AudioMediaService
 var app_audio: AppAudioService
 var voice_recording: VoiceRecordingService
 var telemetry: PerformanceTelemetryService
 var formula_render: FormulaRenderService
+var formula_recognition: FormulaRecognitionService
+var math_computation: MathComputationService
+var handwritten_math: HandwrittenMathRecognitionService
 var power_status: PowerStatusService
 var _current_screen: Control
+var _hub_screen: HubScreen
+var _board_screen: BoardScreen
+var _pie_menu: PieMenuOverlay
+var _action_router: AppActionRouter
+var _interaction_surfaces: InteractionSurfaceProviderRegistry
+var _gesture_bindings: InteractionGestureBindings = InteractionGestureBindings.new()
 var _transition_blocker: bool = false
 var _applied_window_mode: int = -1
 var _baseline_max_fps: int = 0
 var _baseline_vsync_mode: int = int(DisplayServer.VSYNC_ENABLED)
 var _frame_rate_baseline_captured: bool = false
+var _applied_palette_signature: String = ""
+var _applied_pie_feel: int = -1
+var _applied_pie_reactivity: float = -1.0
+var _applied_pie_dwell_ms: int = -1
+var _applied_pie_submenu_preference: int = -1
+var _applied_pie_submenu_gap: float = -1.0
+var _applied_pie_submenu_float: float = -1.0
+var _applied_pie_submenu_spring: float = -1.0
+var _applied_pie_submenu_damping: float = -1.0
+var _applied_pie_cell_light_outline: bool = false
+var _applied_pie_selection_mode: int = -1
+var _applied_pie_center_on_screen: bool = false
+var _pie_center_initialized: bool = false
+var _pie_outline_initialized: bool = false
 const EXIT_RETRY_INTERVAL_SECONDS: float = 0.20
 var _exit_requested: bool = false
 var _exit_in_progress: bool = false
@@ -126,6 +150,11 @@ func _ready() -> void:
 	add_child(video_media)
 	video_media.configure(asset_library, settings)
 
+	video_extract = VideoExtractService.new()
+	video_extract.name = "VideoExtractService"
+	add_child(video_extract)
+	video_extract.configure(asset_library, video_media)
+
 	audio_media = AudioMediaService.new()
 	audio_media.name = "AudioMediaService"
 	add_child(audio_media)
@@ -141,6 +170,18 @@ func _ready() -> void:
 	formula_render.name = "FormulaRenderService"
 	add_child(formula_render)
 
+	formula_recognition = FormulaRecognitionService.new()
+	formula_recognition.name = "FormulaRecognitionService"
+	add_child(formula_recognition)
+
+	math_computation = MathComputationService.new()
+	math_computation.name = "MathComputationService"
+	add_child(math_computation)
+
+	handwritten_math = HandwrittenMathRecognitionService.new()
+	handwritten_math.name = "HandwrittenMathRecognitionService"
+	add_child(handwritten_math)
+
 	power_status = PowerStatusService.new()
 	power_status.name = "PowerStatusService"
 	add_child(power_status)
@@ -152,7 +193,99 @@ func _ready() -> void:
 	telemetry.configure(settings)
 	image_cache.configure_telemetry(telemetry)
 
+	_build_global_interaction_layer()
 	_show_hub()
+	call_deferred("_prewarm_board_screen")
+
+
+func _input(event: InputEvent) -> void:
+	if _pie_menu != null and _pie_menu.is_open():
+		if _pie_menu.handle_input(event):
+			get_viewport().set_input_as_handled()
+		return
+	if event is not InputEventKey:
+		return
+	var key_event: InputEventKey = event as InputEventKey
+	if not key_event.pressed or key_event.echo or not _gesture_bindings.matches_pie_trigger(key_event):
+		return
+	if key_event.alt_pressed:
+		return
+	var command_modifier: bool = key_event.ctrl_pressed or key_event.meta_pressed
+	if _interaction_surfaces == null:
+		return
+	var provider: InteractionSurfaceProvider = _interaction_surfaces.provider_for(_current_screen)
+	if provider == null or not provider.is_interaction_available(_current_screen):
+		return
+	var context: InteractionContext = provider.build_context(_current_screen, get_viewport().get_mouse_position())
+	if context == null:
+		return
+	var focused: Control = get_viewport().gui_get_focus_owner()
+	var text_input_focused: bool = focused != null and focused.is_inside_tree() and focused.is_visible_in_tree() and (focused is LineEdit or focused is TextEdit)
+	var pointer_motor_target: bool = context.surface == InteractionContext.Surface.NOTES_NOTE_TARGET or context.surface == InteractionContext.Surface.NOTES_TABS
+	# Text input normally owns plain Space. A concrete pointer-owned motor target is
+	# different: if the cursor is over a note row or Notes tab strip, Space belongs
+	# to that hovered target even while an inline Markdown editor still has focus.
+	# Ctrl/Command+Space remains the universal escape hatch everywhere else.
+	if text_input_focused and _gesture_bindings.pie_text_input_requires_command_modifier and not command_modifier and not pointer_motor_target:
+		return
+	var actions: Array[AppActionDefinition] = AppActionCatalog.actions_for_context(context)
+	if _pie_menu != null and _pie_menu.open_menu(context, actions):
+		get_viewport().set_input_as_handled()
+
+
+func _sync_global_spatial_input_ownership() -> void:
+	# Pie is a global foreground motor surface. While it owns the pointer, any
+	# cursor-driven spatial surface behind it must freeze without losing the user's
+	# enabled/disabled preference.
+	var pie_owns_pointer: bool = _pie_menu != null and _pie_menu.is_open()
+	if _hub_screen != null and is_instance_valid(_hub_screen):
+		_hub_screen.set_global_spatial_input_suspended(pie_owns_pointer and _current_screen == _hub_screen)
+	if _board_screen != null and is_instance_valid(_board_screen):
+		_board_screen.set_global_spatial_input_suspended(pie_owns_pointer and _current_screen == _board_screen)
+
+
+func _build_global_interaction_layer() -> void:
+	if not InteractionConfigCatalog.reload_definitions():
+		for error: String in InteractionConfigCatalog.definition_errors():
+			push_error(error)
+	_gesture_bindings = InteractionConfigCatalog.gesture_bindings()
+	_action_router = AppActionRouter.new()
+	_interaction_surfaces = InteractionSurfaceProviderRegistry.new()
+	_interaction_surfaces.register_provider(HubInteractionSurfaceProvider.new())
+	_interaction_surfaces.register_provider(BoardInteractionSurfaceProvider.new())
+	_pie_menu = PieMenuOverlay.new()
+	_pie_menu.name = "PieMenuOverlay"
+	_pie_menu.action_committed.connect(_on_pie_action_committed)
+	_pie_menu.visibility_changed.connect(_sync_global_spatial_input_ownership)
+	add_child(_pie_menu)
+	if settings != null:
+		var snapshot: Dictionary = settings.get_snapshot()
+		_pie_menu.configure_feel(
+			int(snapshot.get("interaction_feel", int(AppSettingsStore.InteractionFeel.JUICE))),
+			float(snapshot.get("pie_reactivity", AppSettingsStore.DEFAULT_PIE_REACTIVITY)),
+			int(snapshot.get("pie_submenu_dwell_ms", AppSettingsStore.DEFAULT_PIE_SUBMENU_DWELL_MS)),
+			int(snapshot.get("pie_submenu_preference", int(AppSettingsStore.DEFAULT_PIE_SUBMENU_PREFERENCE))),
+			float(snapshot.get("pie_submenu_gap", AppSettingsStore.DEFAULT_PIE_SUBMENU_GAP)),
+			float(snapshot.get("pie_submenu_float", AppSettingsStore.DEFAULT_PIE_SUBMENU_FLOAT)),
+			float(snapshot.get("pie_submenu_spring", AppSettingsStore.DEFAULT_PIE_SUBMENU_SPRING)),
+			float(snapshot.get("pie_submenu_damping", AppSettingsStore.DEFAULT_PIE_SUBMENU_DAMPING)),
+			bool(snapshot.get("pie_cell_light_outline", AppSettingsStore.DEFAULT_PIE_CELL_LIGHT_OUTLINE)),
+			int(snapshot.get("pie_selection_mode", int(AppSettingsStore.DEFAULT_PIE_SELECTION_MODE))),
+			bool(snapshot.get("pie_center_on_screen", AppSettingsStore.DEFAULT_PIE_CENTER_ON_SCREEN))
+		)
+
+
+func _on_pie_action_committed(invocation: AppActionInvocation) -> void:
+	if _action_router == null or _interaction_surfaces == null or invocation == null:
+		return
+	var provider: InteractionSurfaceProvider = _interaction_surfaces.provider_for(_current_screen)
+	if provider == null:
+		return
+	var environment: AppActionEnvironment = provider.build_action_environment(_current_screen)
+	if environment == null:
+		return
+	var result: AppActionResult = _action_router.execute_in_environment(invocation, environment)
+	provider.present_action_result(_current_screen, result)
 
 
 func _adopt_legacy_storage_roots_if_safe() -> void:
@@ -233,7 +366,53 @@ func _configure_desktop_content_scaling() -> void:
 
 
 func _apply_application_settings(snapshot: Dictionary) -> void:
-	theme = NotLightTheme.create_theme(settings.get_effective_palette() if settings != null else NotLightPalette.default_palette())
+	var palette: Dictionary = settings.get_effective_palette() if settings != null else NotLightPalette.default_palette()
+	var palette_signature: String = JSON.stringify(palette)
+	if palette_signature != _applied_palette_signature:
+		theme = NotLightTheme.create_theme(palette)
+		_applied_palette_signature = palette_signature
+	if _pie_menu != null:
+		var feel: int = int(snapshot.get("interaction_feel", int(AppSettingsStore.InteractionFeel.JUICE)))
+		var reactivity: float = float(snapshot.get("pie_reactivity", AppSettingsStore.DEFAULT_PIE_REACTIVITY))
+		var dwell_ms: int = int(snapshot.get("pie_submenu_dwell_ms", AppSettingsStore.DEFAULT_PIE_SUBMENU_DWELL_MS))
+		var submenu_preference: int = int(snapshot.get("pie_submenu_preference", int(AppSettingsStore.DEFAULT_PIE_SUBMENU_PREFERENCE)))
+		var submenu_gap: float = float(snapshot.get("pie_submenu_gap", AppSettingsStore.DEFAULT_PIE_SUBMENU_GAP))
+		var submenu_float: float = float(snapshot.get("pie_submenu_float", AppSettingsStore.DEFAULT_PIE_SUBMENU_FLOAT))
+		var submenu_spring: float = float(snapshot.get("pie_submenu_spring", AppSettingsStore.DEFAULT_PIE_SUBMENU_SPRING))
+		var submenu_damping: float = float(snapshot.get("pie_submenu_damping", AppSettingsStore.DEFAULT_PIE_SUBMENU_DAMPING))
+		var cell_light_outline: bool = bool(snapshot.get("pie_cell_light_outline", AppSettingsStore.DEFAULT_PIE_CELL_LIGHT_OUTLINE))
+		var selection_mode: int = int(snapshot.get("pie_selection_mode", int(AppSettingsStore.DEFAULT_PIE_SELECTION_MODE)))
+		var center_on_screen: bool = bool(snapshot.get("pie_center_on_screen", AppSettingsStore.DEFAULT_PIE_CENTER_ON_SCREEN))
+		var pie_changed: bool = (
+			feel != _applied_pie_feel
+			or not is_equal_approx(reactivity, _applied_pie_reactivity)
+			or dwell_ms != _applied_pie_dwell_ms
+			or submenu_preference != _applied_pie_submenu_preference
+			or not is_equal_approx(submenu_gap, _applied_pie_submenu_gap)
+			or not is_equal_approx(submenu_float, _applied_pie_submenu_float)
+			or not is_equal_approx(submenu_spring, _applied_pie_submenu_spring)
+			or not is_equal_approx(submenu_damping, _applied_pie_submenu_damping)
+			or not _pie_outline_initialized
+			or cell_light_outline != _applied_pie_cell_light_outline
+			or selection_mode != _applied_pie_selection_mode
+			or not _pie_center_initialized
+			or center_on_screen != _applied_pie_center_on_screen
+		)
+		if pie_changed:
+			_pie_menu.configure_feel(feel, reactivity, dwell_ms, submenu_preference, submenu_gap, submenu_float, submenu_spring, submenu_damping, cell_light_outline, selection_mode, center_on_screen)
+			_applied_pie_feel = feel
+			_applied_pie_reactivity = reactivity
+			_applied_pie_dwell_ms = dwell_ms
+			_applied_pie_submenu_preference = submenu_preference
+			_applied_pie_submenu_gap = submenu_gap
+			_applied_pie_submenu_float = submenu_float
+			_applied_pie_submenu_spring = submenu_spring
+			_applied_pie_submenu_damping = submenu_damping
+			_applied_pie_cell_light_outline = cell_light_outline
+			_applied_pie_selection_mode = selection_mode
+			_applied_pie_center_on_screen = center_on_screen
+			_pie_center_initialized = true
+			_pie_outline_initialized = true
 	_apply_image_cache_budget()
 	_apply_frame_rate_policy(bool(snapshot.get("prefer_maximum_fps", false)))
 	var root_window: Window = get_window()
@@ -568,31 +747,70 @@ func _show_hub() -> void:
 		telemetry.set_monitoring_active(false)
 	if power_status != null:
 		power_status.set_monitoring_active(false)
-	_replace_screen(null)
-	var hub: HubScreen = HubScreen.new()
-	hub.name = "HubScreen"
+	var hub: HubScreen = _ensure_hub_screen()
+	_activate_screen(hub)
+	hub.prepare_for_activation()
+
+
+func _prewarm_board_screen() -> void:
+	# BoardScreen builds a large amount of retained UI. Pay that construction cost
+	# while the user is already looking at the Hub, unless they immediately open a
+	# board. A short delay lets the hub present and handle its initial layout.
+	await get_tree().create_timer(1.0).timeout
+	if _board_screen == null and _current_screen == _hub_screen:
+		_ensure_board_screen()
+
+
+func _ensure_hub_screen() -> HubScreen:
+	if _hub_screen != null and is_instance_valid(_hub_screen):
+		return _hub_screen
+	_hub_screen = HubScreen.new()
+	_hub_screen.name = "HubScreen"
+	_hub_screen.visible = false
+	_hub_screen.process_mode = Node.PROCESS_MODE_DISABLED
+	var hub: HubScreen = _hub_screen
 	hub.board_open_requested.connect(_open_board)
 	hub.exit_requested.connect(_request_application_exit)
-	_replace_screen(hub)
-	hub.configure(repository, asset_library, settings, image_cache, pdf_media, video_media, audio_media, portable_packages, pdf_optimizer, module_registry, module_packages, note_repository, formula_render, app_audio)
+	add_child(hub)
+	move_child(hub, 0)
+	hub.configure(repository, asset_library, settings, image_cache, pdf_media, video_media, video_extract, audio_media, portable_packages, pdf_optimizer, module_registry, module_packages, note_repository, formula_render, app_audio)
+	return hub
+
+
+func _ensure_board_screen() -> BoardScreen:
+	if _board_screen != null and is_instance_valid(_board_screen):
+		return _board_screen
+	_board_screen = BoardScreen.new()
+	_board_screen.name = "BoardScreen"
+	_board_screen.visible = false
+	_board_screen.process_mode = Node.PROCESS_MODE_DISABLED
+	_board_screen.back_requested.connect(_return_to_hub)
+	add_child(_board_screen)
+	move_child(_board_screen, 0)
+	_board_screen.configure(session, settings, asset_library, image_cache, pdf_media, video_media, video_extract, audio_media, voice_recording, telemetry, pdf_optimizer, formula_render, formula_recognition, handwritten_math, power_status, module_registry, note_repository, app_audio, repository)
+	_board_screen.set_math_computation_service(math_computation)
+	return _board_screen
 
 
 func _open_board(board_id: String) -> void:
 	if _transition_blocker:
 		return
 	_transition_blocker = true
+	# The BoardScreen itself is prewarmed and configured once. Opening a board now
+	# stays focused on durable data loading + runtime materialization instead of also
+	# constructing the entire screen tree on the critical interaction path.
+	var board_screen: BoardScreen = _ensure_board_screen()
 	if not session.open_board(board_id):
 		_transition_blocker = false
 		return
+	if settings != null:
+		settings.record_recent_board(board_id)
 	if telemetry != null:
 		telemetry.set_monitoring_active(true)
 	if power_status != null:
 		power_status.set_monitoring_active(true)
-	var board_screen: BoardScreen = BoardScreen.new()
-	board_screen.name = "BoardScreen"
-	board_screen.back_requested.connect(_return_to_hub)
-	_replace_screen(board_screen)
-	board_screen.configure(session, settings, asset_library, image_cache, pdf_media, video_media, audio_media, voice_recording, telemetry, pdf_optimizer, formula_render, power_status, module_registry, note_repository, app_audio, repository)
+	board_screen.prepare_for_activation()
+	_activate_screen(board_screen)
 	_transition_blocker = false
 
 
@@ -613,13 +831,15 @@ func _flush_current_view_state() -> void:
 		(_current_screen as BoardScreen).flush_view_state()
 
 
-func _replace_screen(next_screen: Control) -> void:
-	if _current_screen != null and is_instance_valid(_current_screen):
-		_current_screen.queue_free()
-		_current_screen = null
+func _activate_screen(next_screen: Control) -> void:
 	if next_screen == null:
 		return
+	if _current_screen != null and is_instance_valid(_current_screen) and _current_screen != next_screen:
+		_current_screen.visible = false
+		_current_screen.process_mode = Node.PROCESS_MODE_DISABLED
 	next_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(next_screen)
+	next_screen.process_mode = Node.PROCESS_MODE_INHERIT
+	next_screen.visible = true
 	move_child(next_screen, 0)
 	_current_screen = next_screen
+	_sync_global_spatial_input_ownership()

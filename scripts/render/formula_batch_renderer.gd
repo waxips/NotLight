@@ -2,11 +2,15 @@
 class_name FormulaBatchRenderer
 extends Node2D
 
+signal frame_measured(entity_id: int, record_revision: int, original_bounds: Rect2, texture_size: Vector2)
+
 var _runtime: BoardRuntime
 var _service: FormulaRenderService
 var _visible_ids: PackedInt64Array = PackedInt64Array()
 var _hidden_ids: Dictionary = {}
 var _zoom: float = 1.0
+var _requested_texture_keys: Dictionary = {}
+var _waiting_for_backend: bool = false
 
 
 func rebuild(
@@ -49,32 +53,51 @@ func set_hidden_entity_ids(hidden_ids: Dictionary) -> void:
 	queue_redraw()
 
 
-func notify_texture_ready(_cache_key: String) -> void:
-	queue_redraw()
+func notify_texture_ready(cache_key: String) -> void:
+	# Editor previews and offscreen raster jobs also emit this shared signal.
+	# They should not invalidate every currently retained board formula.
+	if _waiting_for_backend or _requested_texture_keys.has(cache_key):
+		queue_redraw()
 
 
 func _draw() -> void:
+	_requested_texture_keys.clear()
+	_waiting_for_backend = false
 	if _runtime == null:
 		return
 	for entity_id: int in _visible_ids:
 		if _hidden_ids.has(entity_id) or not _runtime.model.formulas.contains(entity_id):
 			continue
-		_draw_formula(entity_id)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		var draw_bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			draw_bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
+		_draw_formula(entity_id, draw_bounds, world_bounds)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _draw_formula(entity_id: int) -> void:
-	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+func _draw_formula(entity_id: int, bounds: Rect2, world_bounds: Rect2) -> void:
 	var record: Dictionary = _runtime.model.formulas.get_record(entity_id)
 	var desired_extent: float = maxf(bounds.size.x, bounds.size.y) * _zoom
 	var texture: Texture2D = _service.request_texture(record, desired_extent) if _service != null else null
 	var cache_key: String = _service.cache_key_for_record(record, desired_extent) if _service != null else ""
+	if not cache_key.is_empty():
+		_requested_texture_keys[cache_key] = true
+	elif _service != null and not _service.backend_available():
+		_waiting_for_backend = true
 	var failure: String = _service.get_failure_message(cache_key) if _service != null and not cache_key.is_empty() else ""
 	if texture != null:
 		# Formula textures are neutral white alpha masks. Apply the canonical FormulaStore
 		# foreground here so color changes remain a cheap redraw and never recompile Typst.
 		var foreground: Color = _runtime.model.formulas.get_foreground(entity_id)
 		foreground.a = 1.0
-		var inset: float = minf(4.0, minf(bounds.size.x, bounds.size.y) * 0.04)
+		var inset: float = FormulaStore.frame_inset(bounds)
+		var texture_size: Vector2 = texture.get_size()
+		if FormulaStore.compact_frame(world_bounds, texture_size) != world_bounds:
+			frame_measured.emit(entity_id, _runtime.model.formulas.get_revision(entity_id), world_bounds, texture_size)
 		var fitted: Rect2 = _fit_texture_rect(texture, bounds.grow(-inset))
 		draw_texture_rect(texture, fitted, false, foreground)
 	else:

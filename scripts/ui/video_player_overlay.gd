@@ -27,8 +27,10 @@ var _cancel_optimize_button: Button
 var _source_info_label: Label
 var _user_seeking: bool = false
 var _resume_after_seek: bool = false
+var _scrub_assist: VideoScrubAssist
 var _remembered_volume: float = 0.82
 var _window_mode_before_fullscreen: int = DisplayServer.WINDOW_MODE_WINDOWED
+var _playback_generation: int = 0
 
 
 func _init() -> void:
@@ -41,6 +43,10 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	z_index = 1600
 	_build_ui()
+	_scrub_assist = VideoScrubAssist.new()
+	_scrub_assist.name = "VideoScrubAssist"
+	add_child(_scrub_assist)
+	_scrub_assist.bind_player(_video)
 	set_process(false)
 
 
@@ -56,6 +62,10 @@ func configure(video_media: VideoMediaService) -> void:
 		media.optimization_completed.connect(_on_optimization_completed)
 	if not media.optimization_failed.is_connected(_on_optimization_failed):
 		media.optimization_failed.connect(_on_optimization_failed)
+	if not media.metadata_ready.is_connected(_on_metadata_ready):
+		media.metadata_ready.connect(_on_metadata_ready)
+	if not media.playback_variant_changed.is_connected(_on_playback_variant_changed):
+		media.playback_variant_changed.connect(_on_playback_variant_changed)
 
 
 func open_asset(new_asset_id: String, new_display_name: String = "") -> void:
@@ -66,21 +76,27 @@ func open_asset(new_asset_id: String, new_display_name: String = "") -> void:
 		return
 	asset_id = clean_id
 	display_name = new_display_name.strip_edges()
-	var metadata: Dictionary = media.ensure_asset(asset_id)
+	var metadata: Dictionary = media.get_cached_metadata(asset_id)
 	if display_name.is_empty() and media.library != null:
 		var record: Dictionary = media.library.get_asset(asset_id)
 		display_name = str(record.get("display_name", NotLightL10n.text("asset.kind.video")))
 	duration = maxf(0.0, float(metadata.get("duration", 0.0)))
 	_title_label.text = display_name if not display_name.is_empty() else NotLightL10n.text("asset.kind.video")
-	_refresh_source_info(metadata)
+	if metadata.is_empty():
+		_source_info_label.text = ""
+	else:
+		_refresh_source_info(metadata)
 	_refresh_optimization_state(metadata)
 	visible = true
 	set_process(true)
 	grab_focus()
-	_load_stream(media.resolve_playback_path(asset_id))
+	_apply_playback_plan(metadata)
 
 
 func close_player() -> void:
+	_playback_generation += 1
+	if _scrub_assist != null:
+		_scrub_assist.cancel()
 	if _video != null:
 		_video.stop()
 		_video.stream = null
@@ -339,6 +355,25 @@ func _build_ui() -> void:
 	progress_row.add_child(_optimization_label)
 
 
+func _apply_playback_plan(metadata: Dictionary = {}) -> void:
+	if media == null or asset_id.is_empty():
+		return
+	var plan: Dictionary = media.playback_plan(asset_id, metadata)
+	if bool(plan.get("ready", false)):
+		_load_stream(str(plan.get("path", "")))
+		return
+	_video.stop()
+	_video.stream = null
+	_play_button.text = "▶"
+	var reason: String = str(plan.get("reason", ""))
+	if reason == "metadata":
+		NotLightL10n.bind_text(_state_label, "video.playback.checking")
+	elif reason == "compatibility":
+		NotLightL10n.bind_text(_state_label, "video.playback.preparing_compatibility")
+	else:
+		NotLightL10n.bind_text(_state_label, "runtime.ui.video_player_overlay.d8c705b0ae")
+
+
 func _load_stream(path: String) -> void:
 	_video.stop()
 	_video.stream = null
@@ -348,26 +383,31 @@ func _load_stream(path: String) -> void:
 	if path.is_empty() or not FileAccess.file_exists(path):
 		NotLightL10n.bind_text(_state_label, "runtime.ui.video_player_overlay.d8c705b0ae")
 		return
-	if not ClassDB.class_exists("FFmpegVideoStream"):
-		NotLightL10n.bind_text(_state_label, "runtime.ui.video_board_player.62c77f9c1d")
-		return
-	var instance: Object = ClassDB.instantiate("FFmpegVideoStream")
-	var stream_resource: VideoStream = instance as VideoStream
+	var stream_resource: VideoStream = media.create_playback_stream(path)
 	if stream_resource == null:
 		NotLightL10n.bind_text(_state_label, "runtime.ui.video_player_overlay.9149e258b0")
 		return
-	stream_resource.call("set_file", path)
-	# Critical: set the file BEFORE assigning the stream. Assigning an empty
-	# FFmpegVideoStream makes Godot call instantiate_playback() with no file.
 	_video.stream = stream_resource
-	call_deferred("_start_playback")
+	_playback_generation += 1
+	var generation: int = _playback_generation
+	call_deferred("_start_playback", generation)
 
 
-func _start_playback() -> void:
-	if not visible or _video.stream == null:
+func _start_playback(generation: int) -> void:
+	if generation != _playback_generation or not visible or _video.stream == null:
+		return
+	# Start the native decoder but hold the playback clock briefly. EIRTeam's
+	# decoder fills a tiny frame queue on its worker thread; this prevents a
+	# heavy first 4K frame from starting already behind the playback clock.
+	_video.play()
+	_video.paused = true
+	var metadata: Dictionary = media.get_cached_metadata(asset_id) if media != null else {}
+	var delay: float = media.playback_warmup_seconds(metadata) if media != null else 0.18
+	if delay > 0.0:
+		await get_tree().create_timer(delay).timeout
+	if generation != _playback_generation or not visible or _video.stream == null:
 		return
 	_video.paused = false
-	_video.play()
 	_play_button.text = "Ⅱ"
 	NotLightL10n.bind_text(_state_label, "runtime.ui.video_player_overlay.8c89c0a42a")
 
@@ -463,21 +503,24 @@ func _skip(seconds: float) -> void:
 func _on_seek_drag_started() -> void:
 	_user_seeking = true
 	_resume_after_seek = _video.stream != null and _video.is_playing() and not _video.paused
-	if _resume_after_seek:
-		_video.paused = true
+	if _scrub_assist != null:
+		_scrub_assist.begin()
 
 
 func _on_seek_drag_ended(_value_changed: bool) -> void:
 	_user_seeking = false
 	if _video.stream != null:
-		_video.stream_position = _seek.value
-		if _resume_after_seek:
-			_video.paused = false
+		if _scrub_assist != null:
+			_scrub_assist.commit(_seek.value)
+		else:
+			_video.stream_position = _seek.value
 	_resume_after_seek = false
 
 
 func _on_seek_value_changed(value: float) -> void:
 	if _user_seeking:
+		if _scrub_assist != null:
+			_scrub_assist.preview(value)
 		_time_label.text = NotLightL10n.text("ui.format.media_time_pair") % [_format_time(value), _format_time(duration)]
 
 
@@ -540,6 +583,15 @@ func _on_optimization_started(changed_asset_id: String) -> void:
 	NotLightL10n.bind_text(_optimization_label, "audio.status.preparing")
 
 
+func _on_playback_variant_changed(changed_asset_id: String, new_path: String, _variant: String) -> void:
+	if changed_asset_id != asset_id or not visible:
+		return
+	var position: float = _video.stream_position if _video.stream != null else 0.0
+	_load_stream(new_path)
+	if position > 0.0:
+		call_deferred("_seek_after_reload", position)
+
+
 func _on_optimization_progress(changed_asset_id: String, progress: float, message: String) -> void:
 	if changed_asset_id != asset_id:
 		return
@@ -554,13 +606,11 @@ func _on_optimization_completed(changed_asset_id: String, _optimized_path: Strin
 	_cancel_optimize_button.visible = false
 	_optimization_progress.value = 100.0
 	_optimization_label.text = NotLightL10n.text("runtime.ui.video_player_overlay.e148162956") % _format_bytes(saved_bytes)
-	var metadata: Dictionary = media.get_metadata(asset_id, true)
-	_refresh_source_info(metadata)
-	# Reload from the optimized variant while preserving the current position.
-	var position: float = _video.stream_position if _video.stream != null else 0.0
-	_load_stream(media.resolve_playback_path(asset_id))
-	if position > 0.0:
-		call_deferred("_seek_after_reload", position)
+	# Metadata refresh remains asynchronous; finishing a long encode must not
+	# introduce a synchronous ffprobe hitch on the UI thread.
+	media.request_metadata(asset_id, true)
+	# playback_variant_changed owns stream replacement for both successful
+	# compatibility preparation and direct-original fallback.
 
 
 func _seek_after_reload(position: float) -> void:
@@ -575,6 +625,20 @@ func _on_optimization_failed(changed_asset_id: String, message: String) -> void:
 	_cancel_optimize_button.visible = false
 	_optimization_progress.value = 0.0
 	_optimization_label.text = message
+	if _video.stream == null:
+		_apply_playback_plan(media.get_cached_metadata(asset_id))
+
+
+func _on_metadata_ready(changed_asset_id: String, metadata: Dictionary) -> void:
+	if changed_asset_id != asset_id or not visible:
+		return
+	duration = maxf(duration, float(metadata.get("duration", 0.0)))
+	if duration > 0.0:
+		_seek.max_value = duration
+	_refresh_source_info(metadata)
+	_refresh_optimization_state(metadata)
+	if _video.stream == null:
+		_apply_playback_plan(metadata)
 
 
 func _refresh_source_info(metadata: Dictionary) -> void:
@@ -589,8 +653,20 @@ func _refresh_source_info(metadata: Dictionary) -> void:
 		fps,
 		_format_bytes(original_size),
 	]
+	var pixel_format: String = str(metadata.get("pixel_format", "")).strip_edges()
+	var bitrate_mbps: float = float(metadata.get("bitrate", 0)) / 1000000.0
+	if not pixel_format.is_empty() or bitrate_mbps > 0.0:
+		text += NotLightL10n.text("ui.format.video_source_technical") % [pixel_format.to_upper() if not pixel_format.is_empty() else "—", bitrate_mbps]
+	var video_profile: String = str(metadata.get("video_profile", "")).strip_edges()
+	var video_level: int = int(metadata.get("video_level", 0))
+	if not video_profile.is_empty() or video_level > 0:
+		text += NotLightL10n.text("ui.format.video_source_profile") % [video_profile if not video_profile.is_empty() else "—", _format_video_level(video_level)]
 	if optimized_size > 0:
 		text += NotLightL10n.text("ui.format.arrow_target") % _format_bytes(optimized_size)
+	if media != null:
+		var compatibility_key: String = media.playback_compatibility_hint_key(metadata)
+		if not compatibility_key.is_empty():
+			text += "\n" + NotLightL10n.text(compatibility_key)
 	_source_info_label.text = text
 
 
@@ -607,6 +683,8 @@ func _refresh_optimization_state(metadata: Dictionary) -> void:
 	if optimized_size > 0:
 		var source_size: int = int(metadata.get("source_size", metadata.get("size", 0)))
 		_optimization_label.text = NotLightL10n.text("runtime.ui.video_player_overlay.46d9b90815") % _format_bytes(maxi(0, source_size - optimized_size))
+	elif media.classify_playback_complexity(metadata) >= VideoMediaService.PlaybackComplexity.HEAVY:
+		NotLightL10n.bind_text(_optimization_label, "video.playback.optimize_recommended")
 	else:
 		NotLightL10n.bind_text(_optimization_label, "runtime.ui.video_player_overlay.667a8e03d2")
 
@@ -619,6 +697,16 @@ func _format_time(seconds: float) -> String:
 	if hours > 0:
 		return NotLightL10n.text("ui.format.time_hms") % [hours, minutes, secs]
 	return NotLightL10n.text("ui.format.time_ms") % [minutes, secs]
+
+
+func _format_video_level(raw_level: int) -> String:
+	if raw_level <= 0:
+		return "—"
+	# FFmpeg reports common AVC/HEVC levels as integers such as 41/51. Unknown
+	# codec-specific encodings stay verbatim instead of being misrepresented.
+	if raw_level >= 10 and raw_level < 100:
+		return "%d.%d" % [raw_level / 10, raw_level % 10]
+	return str(raw_level)
 
 
 func _format_bytes(byte_count: int) -> String:

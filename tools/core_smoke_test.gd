@@ -128,6 +128,25 @@ func _initialize() -> void:
 	_check(runtime.model.connectors.get_color(connector_id).is_equal_approx(test_connector_color), "connector style redo lost color")
 	_check(runtime.model.connectors.get_direction(connector_id) == ConnectorStore.DIRECTION_BOTH, "connector style redo lost direction")
 
+	var direction_modes: PackedInt32Array = PackedInt32Array([
+		ConnectorStore.DIRECTION_NONE,
+		ConnectorStore.DIRECTION_FORWARD,
+		ConnectorStore.DIRECTION_REVERSE,
+		ConnectorStore.DIRECTION_BOTH,
+	])
+	for direction_mode: int in direction_modes:
+		var direction_before: Dictionary = runtime.model.connectors.get_record(connector_id)
+		var direction_after: Dictionary = direction_before.duplicate(true)
+		direction_after["direction"] = direction_mode
+		var direction_command: UpdateConnectorCommand = UpdateConnectorCommand.new(
+			connector_id,
+			direction_before,
+			direction_after,
+			"Тест направления стрелки"
+		)
+		_check(runtime.commands.execute(direction_command, runtime), "connector direction mode update failed: %d" % direction_mode)
+		_check(runtime.model.connectors.get_direction(connector_id) == direction_mode, "connector direction mode was not stored: %d" % direction_mode)
+
 	var before_bounds: Array[Rect2] = [runtime.model.get_entity_bounds(first_id)]
 	var after_bounds: Array[Rect2] = [Rect2(Vector2(260.0, 180.0), before_bounds[0].size)]
 	var transform_command: TransformEntitiesCommand = TransformEntitiesCommand.new(

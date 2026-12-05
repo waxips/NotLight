@@ -56,6 +56,7 @@ $required = @(
     "CORRESPONDING_SOURCE.md",
     "RELEASE_COMPLIANCE.md",
     "THIRD_PARTY_COMPONENTS.json",
+    "PYTHON_COMPUTE_SOURCE_INFO.md",
     "THIRD_PARTY_LICENSES\Godot-MIT.txt",
     "THIRD_PARTY_LICENSES\GODOT_COPYRIGHT.txt",
     "THIRD_PARTY_LICENSES\CC-BY-4.0.txt",
@@ -68,7 +69,19 @@ $required = @(
     "THIRD_PARTY_LICENSES\QPDF-NOTICE.md",
     "THIRD_PARTY_LICENSES\Typst-Apache-2.0.txt",
     "THIRD_PARTY_LICENSES\Typst-NOTICE.txt",
-    "THIRD_PARTY_LICENSES\MiTeX-Apache-2.0.txt"
+    "THIRD_PARTY_LICENSES\MiTeX-Apache-2.0.txt",
+    "THIRD_PARTY_LICENSES\Paddle-Apache-2.0.txt",
+    "tools\paddle_formula\sidecar\notlight_formula_ocr_sidecar.py",
+    "tools\paddle_formula\windows\README.md",
+    "tools\paddle_formula\windows\INSTALL_FORMULA_OCR.bat",
+    "tools\paddle_formula\windows\INSTALL_CPU_RUNTIME.ps1",
+    "tools\paddle_formula\windows\DOWNLOAD_MODEL.ps1",
+    "tools\paddle_formula\windows\CHECK_RUNTIME.ps1",
+    "tools\python_compute\sidecar\notlight_math_compute_sidecar.py",
+    "tools\python_compute\windows\INSTALL_COMPUTE_RUNTIME.bat",
+    "tools\python_compute\windows\INSTALL_RUNTIME.ps1",
+    "tools\python_compute\windows\CHECK_RUNTIME.ps1",
+    "tools\python_compute\windows\COMPUTE_RUNTIME_LOCK.txt"
 )
 foreach ($relative in $required) {
     $path = Join-Path $BuildDir $relative
@@ -170,5 +183,5 @@ finally {
 
 Write-Host ""
 Write-Host "NotLight exported Windows runtime smoke test: OK"
-Write-Host "Checked FFmpeg/ffprobe, Poppler PDF metadata/rendering, qpdf rewrite/check, and Typst+MiTeX SVG compilation."
+Write-Host "Checked FFmpeg/ffprobe, Poppler PDF metadata/rendering, qpdf rewrite/check, Typst+MiTeX SVG compilation, Paddle Formula OCR setup/sidecar presence, and Python/SymPy Compute setup/sidecar presence."
 Write-Host "Build directory: $BuildDir"

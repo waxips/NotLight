@@ -8,6 +8,7 @@ signal display_mode_requested(mode: int)
 signal color_picker_requested(anchor_rect: Rect2, current_color: Color)
 signal duplicate_requested
 signal delete_requested
+signal compute_requested(operation: StringName)
 
 const VIEWPORT_MARGIN: float = 16.0
 const TOP_UI_SAFE_Y: float = 92.0
@@ -29,6 +30,11 @@ var _mode_option: OptionButton
 var _color_button: Button
 var _current_color: Color = FormulaStore.DEFAULT_FOREGROUND
 var _updating: bool = false
+var _math_document: Dictionary = {}
+var _compute_button: Button
+var _compute_menu: MenuButton
+var _compute_menu_operations: Dictionary = {}
+var _preferred_compute_operation: StringName = &""
 
 
 static func palette() -> Array[Dictionary]:
@@ -61,6 +67,8 @@ func update_context(runtime: BoardRuntime, selected_ids: PackedInt64Array) -> vo
 	_has_context = true
 	_updating = true
 	var record: Dictionary = FormulaRenderService.normalize_record(runtime.model.formulas.get_record(entity_id))
+	_math_document = FormulaMathSemantics.document_for_record(record)
+	_refresh_compute_controls()
 	_select_mode(int(record.get("display_mode", FormulaStore.DEFAULT_DISPLAY_MODE)))
 	var raw_color: Variant = record.get("foreground", FormulaStore.DEFAULT_FOREGROUND)
 	_current_color = raw_color if raw_color is Color else FormulaStore.DEFAULT_FOREGROUND
@@ -105,11 +113,29 @@ func _build_ui() -> void:
 	edit_button.pressed.connect(func() -> void: edit_requested.emit())
 	row.add_child(edit_button)
 
+	_compute_button = Button.new()
+	_compute_button.theme_type_variation = "PrimaryButton"
+	_compute_button.custom_minimum_size = Vector2(104.0, 36.0)
+	NotLightL10n.bind_tooltip(_compute_button, "formula.compute.help")
+	_compute_button.pressed.connect(_on_primary_compute_pressed)
+	_compute_button.visible = false
+	row.add_child(_compute_button)
+
+	_compute_menu = MenuButton.new()
+	_compute_menu.text = "⋯"
+	_compute_menu.theme_type_variation = "GhostButton"
+	_compute_menu.custom_minimum_size = Vector2(42.0, 36.0)
+	NotLightL10n.bind_tooltip(_compute_menu, "formula.compute.more")
+	_compute_menu.get_popup().id_pressed.connect(_on_compute_menu_id_pressed)
+	_compute_menu.visible = false
+	row.add_child(_compute_menu)
+
 	_mode_option = OptionButton.new()
 	_mode_option.theme_type_variation = "SettingsOptionButton"
 	_mode_option.custom_minimum_size = Vector2(132.0, 36.0)
 	_mode_option.add_item(NotLightL10n.text("formula.mode.inline"), FormulaStore.DISPLAY_INLINE)
 	_mode_option.add_item(NotLightL10n.text("formula.mode.block"), FormulaStore.DISPLAY_BLOCK)
+	NotLightL10n.bind_tooltip(_mode_option, "formula.mode.help")
 	_mode_option.item_selected.connect(_on_mode_selected)
 	row.add_child(_mode_option)
 
@@ -144,6 +170,60 @@ func _build_ui() -> void:
 	delete_button.custom_minimum_size = Vector2(40.0, 36.0)
 	delete_button.pressed.connect(func() -> void: delete_requested.emit())
 	row.add_child(delete_button)
+
+
+func _refresh_compute_controls() -> void:
+	if _compute_button == null or _compute_menu == null:
+		return
+	_compute_menu_operations.clear()
+	_preferred_compute_operation = &""
+	var valid: bool = MathContractV1.is_valid_document(_math_document)
+	var popup: PopupMenu = _compute_menu.get_popup()
+	popup.clear()
+	# Computation is a first-class Formula capability, so keep its primary control
+	# discoverable even for a presentation-only formula. The disabled state tells
+	# the truth without making the feature disappear. Legacy plain-school formulas
+	# are resolved above and become enabled immediately without a re-save.
+	_compute_button.visible = true
+	_compute_button.disabled = not valid
+	_compute_menu.visible = valid
+	_compute_button.text = NotLightL10n.text("formula.compute.group")
+	if not valid:
+		NotLightL10n.bind_tooltip(_compute_button, "formula.compute.no_semantics_help")
+		return
+	NotLightL10n.bind_tooltip(_compute_button, "formula.compute.help")
+	_preferred_compute_operation = MathComputationOperation.preferred(_math_document)
+	_compute_button.text = _operation_label(_preferred_compute_operation)
+	var operations: Array[StringName] = [
+		MathComputationOperation.SOLVE,
+		MathComputationOperation.SIMPLIFY,
+		MathComputationOperation.FACTOR,
+		MathComputationOperation.EXPAND,
+		MathComputationOperation.EVALUATE,
+	]
+	var menu_id: int = 0
+	for operation: StringName in operations:
+		if not MathComputationOperation.available(operation, _math_document):
+			continue
+		popup.add_item(_operation_label(operation), menu_id)
+		_compute_menu_operations[menu_id] = operation
+		menu_id += 1
+
+
+func _on_primary_compute_pressed() -> void:
+	if not _preferred_compute_operation.is_empty():
+		compute_requested.emit(_preferred_compute_operation)
+
+
+func _on_compute_menu_id_pressed(id: int) -> void:
+	if not _compute_menu_operations.has(id):
+		return
+	var operation: StringName = _compute_menu_operations[id]
+	compute_requested.emit(operation)
+
+
+func _operation_label(operation: StringName) -> String:
+	return NotLightL10n.text(MathComputationOperation.label_key(operation))
 
 
 func _on_mode_selected(_index: int) -> void:

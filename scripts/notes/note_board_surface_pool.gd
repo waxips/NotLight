@@ -4,6 +4,7 @@ extends Control
 
 signal surface_error(message: String)
 signal asset_preview_requested(asset_id: String)
+signal video_extract_requested(asset_id: String, mode: int, position_seconds: float)
 
 const DEFAULT_MAX_ACTIVE_SURFACES: int = AppSettingsStore.DEFAULT_NOTE_WORKSPACE_SURFACES
 const MIN_ACTIVE_SURFACES: int = AppSettingsStore.MIN_NOTE_WORKSPACE_SURFACES
@@ -144,6 +145,7 @@ func activate(entity_id: int) -> bool:
 	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	surface.surface_error.connect(func(message: String) -> void: surface_error.emit(message))
 	surface.asset_preview_requested.connect(func(asset_id: String) -> void: asset_preview_requested.emit(asset_id))
+	surface.video_extract_requested.connect(func(asset_id: String, mode: int, position_seconds: float) -> void: video_extract_requested.emit(asset_id, mode, position_seconds))
 	content.add_child(surface)
 	var frame: Panel = Panel.new()
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -215,8 +217,9 @@ func _update_host_geometry(entity_id: int, record: Dictionary) -> void:
 	# buckets instead of recursively resizing Tree/CodeEdit/RichText/Containers on
 	# every eased zoom frame.
 	var screen_rect: Rect2 = BoardLiveSurfaceProjection.projected_rect(board_view, bounds)
+	var rotation: float = session.runtime.model.transforms.get_rotation(entity_id)
 	var viewport_rect: Rect2 = Rect2(Vector2.ZERO, size).grow(OFFSCREEN_MARGIN_PX)
-	var projected_host_rect: Rect2 = screen_rect.grow(DRAG_BORDER_PX)
+	var projected_host_rect: Rect2 = BoardLiveSurfaceProjection.projected_aabb(board_view, bounds, rotation).grow(DRAG_BORDER_PX)
 	host.visible = viewport_rect.intersects(projected_host_rect)
 	if not host.visible:
 		return
@@ -235,10 +238,12 @@ func _update_host_geometry(entity_id: int, record: Dictionary) -> void:
 			maxf(1.0, logical_content_size.x + DRAG_BORDER_PX * 2.0),
 			maxf(1.0, logical_content_size.y + DRAG_BORDER_PX * 2.0)
 		)
-		host.pivot_offset = Vector2.ZERO
+		host.pivot_offset = host.size * 0.5
 
 	host.scale = Vector2.ONE * transform_scale
-	host.position = screen_rect.position - Vector2.ONE * DRAG_BORDER_PX * transform_scale
+	host.rotation = rotation
+	host.pivot_offset = host.size * 0.5
+	host.position = BoardLiveSurfaceProjection.centered_control_position(screen_rect, host.size)
 
 	var close_button: Button = record.get("close_button") as Button
 	if close_button != null:

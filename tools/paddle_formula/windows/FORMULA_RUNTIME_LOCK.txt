@@ -1,0 +1,42 @@
+# NotLight Formula OCR v40.3 - pinned Windows CPython 3.10 dependency set
+#
+# PaddleX 3.0.3 itself leaves many dependency versions open-ended. These pins
+# match the PaddleX/PaddleOCR 3.0.3 release-era dependency family while keeping
+# NumPy on the conservative 1.26 ABI for PaddlePaddle 3.0.0 CPU on Windows.
+# The private runtime is rebuilt if this contract changes.
+
+paddlex[ocr]==3.0.3
+numpy==1.26.4
+chardet==5.2.0
+colorlog==6.9.0
+filelock==3.18.0
+huggingface-hub==0.33.1
+packaging==24.2
+pandas==2.3.0
+Pillow==11.2.1
+prettytable==3.16.0
+py-cpuinfo==9.0.0
+pydantic==2.11.7
+PyYAML==6.0.2
+requests==2.32.4
+ruamel.yaml==0.18.14
+typing-extensions==4.14.0
+ujson==5.10.0
+einops==0.8.1
+ftfy==6.3.1
+imagesize==1.4.1
+Jinja2==3.1.6
+lxml==6.0.0
+opencv-contrib-python==4.10.0.84
+openpyxl==3.1.5
+premailer==3.10.0
+pyclipper==1.3.0.post6
+pypdfium2==4.30.1
+regex==2024.11.6
+scikit-learn==1.7.0
+scipy==1.15.3
+shapely==2.1.1
+tiktoken==0.9.0
+tokenizers==0.21.2
+joblib==1.5.1
+threadpoolctl==3.6.0

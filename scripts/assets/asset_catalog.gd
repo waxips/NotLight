@@ -584,6 +584,7 @@ func _normalize_asset(source: Dictionary) -> Dictionary:
 		"display_name": display_name,
 		"description": _sanitize_description(str(source.get("description", ""))),
 		"tags": _sanitize_tags(source.get("tags", [])),
+		"liked": bool(source.get("liked", false)),
 		"original_filename": original_filename,
 		"extension": extension,
 		"kind": clampi(int(source.get("kind", fallback_kind)), AssetKinds.IMAGE, AssetKinds.NOTE),

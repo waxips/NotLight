@@ -85,9 +85,6 @@ $cacheRoot = Join-Path $tempRoot "package-cache"
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 New-Item -ItemType Directory -Path $cacheRoot | Out-Null
 try {
-    $formulaText = @'
-\frac{-b \pm \sqrt{b^2-4ac}}{2a}
-'@
     $wrapperText = @'
 #import "@local/mitex:0.2.7": mi, mitex
 #set page(width: auto, height: auto, margin: 16pt, fill: none)
@@ -95,27 +92,45 @@ try {
 #let source = read("formula.txt")
 #box(inset: 20pt)[#mitex(source)]
 '@
-    Write-Utf8NoBom (Join-Path $tempRoot "formula.txt") $formulaText.TrimEnd([char]13, [char]10)
     Write-Utf8NoBom (Join-Path $tempRoot "formula.typ") $wrapperText
 
-    $output = Join-Path $tempRoot "formula.svg"
-    $args = @(
-        "compile", "--format", "svg",
-        "--root", $tempRoot,
-        "--package-path", $PackageRoot,
-        "--package-cache-path", $cacheRoot,
-        "--ignore-system-fonts",
-        "--creation-timestamp", "0",
-        "--jobs", "1",
-        "--diagnostic-format", "short",
-        (Join-Path $tempRoot "formula.typ"), $output
+    $smokeFormulas = @(
+        [pscustomobject]@{
+            Name = "radical"
+            Source = '\frac{-b \pm \sqrt{b^2-4ac}}{2a}'
+        },
+        [pscustomobject]@{
+            Name = "native-system-cases"
+            Source = '\begin{cases}x+y & =3 \\ x-y & =1\end{cases}'
+        }
     )
-    $compileResult = Invoke-NativeMerged $typstExe.FullName $args
-    $compileOutput = $compileResult.Output
-    if ($compileResult.ExitCode -ne 0) { throw "Offline Typst+MiTeX smoke compile failed:`n$compileOutput" }
-    if (-not (Test-Path -LiteralPath $output -PathType Leaf)) { throw "Typst did not create the expected SVG." }
-    $svgHead = Get-Content -LiteralPath $output -Raw
-    if ($svgHead -notmatch '<svg\b') { throw "Typst output is not an SVG document." }
+    foreach ($smokeFormula in $smokeFormulas) {
+        Write-Utf8NoBom (Join-Path $tempRoot "formula.txt") ([string]$smokeFormula.Source)
+        $output = Join-Path $tempRoot ("formula-" + [string]$smokeFormula.Name + ".svg")
+        $args = @(
+            "compile", "--format", "svg",
+            "--root", $tempRoot,
+            "--package-path", $PackageRoot,
+            "--package-cache-path", $cacheRoot,
+            "--ignore-system-fonts",
+            "--creation-timestamp", "0",
+            "--jobs", "1",
+            "--diagnostic-format", "short",
+            (Join-Path $tempRoot "formula.typ"), $output
+        )
+        $compileResult = Invoke-NativeMerged $typstExe.FullName $args
+        $compileOutput = $compileResult.Output
+        if ($compileResult.ExitCode -ne 0) {
+            throw "Offline Typst+MiTeX smoke compile failed for $($smokeFormula.Name):`n$compileOutput"
+        }
+        if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
+            throw "Typst did not create the expected SVG for $($smokeFormula.Name)."
+        }
+        $svgHead = Get-Content -LiteralPath $output -Raw
+        if ($svgHead -notmatch '<svg\b') {
+            throw "Typst output for $($smokeFormula.Name) is not an SVG document."
+        }
+    }
 }
 finally {
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -127,6 +142,6 @@ Write-Host "Typst runtime OK: $($typstExe.FullName)"
 Write-Host "Typst version: $actualVersion"
 Write-Host "MiTeX local package: 0.2.7"
 Write-Host "MiTeX content digest: $actualPackageDigest"
-Write-Host "Offline/local-only SVG formula smoke compile: OK"
+Write-Host "Offline/local-only SVG formula smoke compiles (radical + native system cases): OK"
 Write-Host "Typst executable bytes: $typstBytes"
 Write-Host "MiTeX package bytes: $packageBytes"

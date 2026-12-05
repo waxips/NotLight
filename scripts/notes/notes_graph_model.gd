@@ -10,8 +10,8 @@ const NODE_MIN_RADIUS: float = 17.0
 const NODE_MAX_RADIUS: float = 34.0
 const NODE_CULL_MARGIN: float = 42.0
 const GRID_CELL: float = 180.0
-const MAX_NODES: int = 20000
-const MAX_EDGES: int = 120000
+const MAX_NODES: int = DenseGraphLimits.MAX_NODES
+const MAX_EDGES: int = DenseGraphLimits.MAX_EDGES
 const EDGE_TEXTUAL: int = 1
 const EDGE_EXPLICIT: int = 2
 const LAYOUT_NODE_GAP: float = 14.0
@@ -21,6 +21,7 @@ const MAX_COLLISION_RESOLVE_RINGS: int = 24
 
 var note_ids: PackedStringArray = PackedStringArray()
 var titles: PackedStringArray = PackedStringArray()
+var kinds: PackedInt32Array = PackedInt32Array()
 var positions: PackedVector2Array = PackedVector2Array()
 var hops: PackedByteArray = PackedByteArray()
 var degrees: PackedInt32Array = PackedInt32Array()
@@ -50,6 +51,7 @@ func rebuild(snapshot: Dictionary, preserved_positions: Dictionary = {}) -> void
 		var model_index: int = note_ids.size()
 		note_ids.append(note_id)
 		titles.append(str(node.get("title", NotLightL10n.text("asset.kind.note"))).strip_edges().left(160))
+		kinds.append(int(node.get("kind", AssetKinds.NOTE)))
 		var hop_value: int = clampi(int(node.get("hop", -1)), -1, 255)
 		hops.append(255 if hop_value < 0 else hop_value)
 		degrees.append(0)
@@ -119,6 +121,7 @@ func rebuild(snapshot: Dictionary, preserved_positions: Dictionary = {}) -> void
 func clear() -> void:
 	note_ids = PackedStringArray()
 	titles = PackedStringArray()
+	kinds = PackedInt32Array()
 	positions = PackedVector2Array()
 	hops = PackedByteArray()
 	degrees = PackedInt32Array()
@@ -159,6 +162,14 @@ func get_note_id(index: int) -> String:
 
 func get_title(index: int) -> String:
 	return titles[index] if index >= 0 and index < titles.size() else ""
+
+
+func get_kind(index: int) -> int:
+	return int(kinds[index]) if index >= 0 and index < kinds.size() else AssetKinds.OTHER
+
+
+func get_node_id(index: int) -> String:
+	return get_note_id(index)
 
 
 func get_hop(index: int) -> int:

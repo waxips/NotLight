@@ -44,7 +44,7 @@ func start(
 		close()
 		return false
 	_output_limit_bytes = maxi(1024, output_limit_bytes)
-	_timeout_msec = maxi(1000, timeout_msec)
+	_timeout_msec = 0 if timeout_msec <= 0 else maxi(1000, timeout_msec)
 	_started_msec = Time.get_ticks_msec()
 	_cancel_requested = false
 	_timed_out = false
@@ -63,7 +63,7 @@ func poll() -> Dictionary:
 	var process_running: bool = OS.is_process_running(_pid)
 	if process_running:
 		_drain_available()
-	if not _finished and not _cancel_requested and Time.get_ticks_msec() - _started_msec >= _timeout_msec:
+	if not _finished and not _cancel_requested and _timeout_msec > 0 and Time.get_ticks_msec() - _started_msec >= _timeout_msec:
 		_timed_out = true
 		_cancel_requested = true
 	# A kill request can fail transiently. Retry while polling rather than leaving
@@ -159,6 +159,44 @@ func is_running() -> bool:
 
 func process_id() -> int:
 	return _pid
+
+
+func write_line(text: String) -> bool:
+	return write_bytes((text + "\n").to_utf8_buffer(), true)
+
+
+func write_bytes(bytes: PackedByteArray, flush_after: bool = true) -> bool:
+	if _pid <= 0 or _finished or _stdio == null or not _stdio.is_open():
+		return false
+	if bytes.is_empty():
+		if flush_after:
+			_stdio.flush()
+		return _stdio.get_error() == OK
+	var written: bool = _stdio.store_buffer(bytes)
+	if flush_after:
+		_stdio.flush()
+	return written and _stdio.get_error() == OK
+
+
+func write_framed_payload(header: Dictionary, payload: PackedByteArray) -> bool:
+	if header.is_empty() or payload.is_empty():
+		return false
+	var header_bytes: PackedByteArray = (JSON.stringify(header) + "\n").to_utf8_buffer()
+	if not write_bytes(header_bytes, false):
+		return false
+	return write_bytes(payload, true)
+
+
+func take_stdout_text() -> String:
+	var text: String = _decode_text_capture(_stdout_capture)
+	_stdout_capture = PackedByteArray()
+	return text
+
+
+func take_stderr_text() -> String:
+	var text: String = _decode_text_capture(_stderr_capture)
+	_stderr_capture = PackedByteArray()
+	return text
 
 
 func close() -> void:

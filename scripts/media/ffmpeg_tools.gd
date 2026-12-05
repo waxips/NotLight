@@ -39,18 +39,24 @@ static func probe(path: String, check_available: bool = true) -> Dictionary:
 	if executable.is_empty() or (check_available and not _can_run(executable)):
 		return {"ok": false, "error": NotLightL10n.text("runtime.media.ffmpeg_tools.71bfe815ea")}
 	var output: Array = []
-	var native_path: String = _native_path(path)
-	var arguments: PackedStringArray = PackedStringArray([
-		"-v", "error",
-		"-show_entries",
-		"format=duration,size,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,pix_fmt",
-		"-of", "json",
-		native_path,
-	])
-	var code: int = OS.execute(executable, arguments, output, true, false)
+	var code: int = OS.execute(executable, probe_arguments(path), output, true, false)
 	if code != 0 or output.is_empty():
 		return {"ok": false, "error": NotLightL10n.text("runtime.media.ffmpeg_tools.62b8dcbb85") % code}
-	var parsed: Variant = JSON.parse_string(str(output[0]))
+	return parse_probe_output(str(output[0]))
+
+
+static func probe_arguments(path: String) -> PackedStringArray:
+	return PackedStringArray([
+		"-v", "error",
+		"-show_entries",
+		"format=duration,size,bit_rate,format_name:stream=index,codec_type,codec_name,profile,level,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,pix_fmt",
+		"-of", "json",
+		_native_path(path),
+	])
+
+
+static func parse_probe_output(output_text: String) -> Dictionary:
+	var parsed: Variant = JSON.parse_string(output_text)
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return {"ok": false, "error": NotLightL10n.text("runtime.media.ffmpeg_tools.03d631b13a")}
 
@@ -61,6 +67,8 @@ static func probe(path: String, check_available: bool = true) -> Dictionary:
 		"bitrate": 0,
 		"format": "",
 		"video_codec": "",
+		"video_profile": "",
+		"video_level": 0,
 		"audio_codec": "",
 		"width": 0,
 		"height": 0,
@@ -87,6 +95,8 @@ static func probe(path: String, check_available: bool = true) -> Dictionary:
 			var codec_type: String = str(stream_data.get("codec_type", ""))
 			if codec_type == "video" and str(result.get("video_codec", "")).is_empty():
 				result["video_codec"] = str(stream_data.get("codec_name", ""))
+				result["video_profile"] = str(stream_data.get("profile", ""))
+				result["video_level"] = int(stream_data.get("level", 0))
 				result["width"] = int(stream_data.get("width", 0))
 				result["height"] = int(stream_data.get("height", 0))
 				result["fps"] = _parse_fraction(str(stream_data.get("avg_frame_rate", stream_data.get("r_frame_rate", "0/1"))))

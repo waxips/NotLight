@@ -263,6 +263,60 @@ static func _configure_buttons(theme: Theme) -> void:
 	)
 	_set_button_colors(theme, &"VideoOverlayPrimaryButton", Color.WHITE, Color.WHITE, Color.WHITE, Color.WHITE, Color("#98a39b"))
 
+	# Media controls that live on NotLight's light surfaces (Notes embeds and the
+	# Extract workspace) must not reuse the white-on-dark video-overlay chrome.
+	# Keeping these as Theme variations gives every inline media surface the same
+	# compact hit targets, contrast and hover language without screen-local styles.
+	_add_variation(theme, &"MediaIconButton", &"Button")
+	var media_icon_normal: StyleBoxFlat = _box(semantic_color("surface"), Color(semantic_color("border"), 0.92), 1, 10, 10, 10, 10)
+	var media_icon_hover: StyleBoxFlat = _box(_surface_hover(), semantic_color("border_strong"), 1, 10, 10, 10, 10)
+	var media_icon_pressed: StyleBoxFlat = _box(semantic_color("accent_soft"), semantic_color("accent"), 1, 10, 10, 10, 10)
+	media_icon_normal.content_margin_left = 7.0
+	media_icon_normal.content_margin_right = 7.0
+	media_icon_normal.content_margin_top = 6.0
+	media_icon_normal.content_margin_bottom = 6.0
+	media_icon_hover.content_margin_left = 7.0
+	media_icon_hover.content_margin_right = 7.0
+	media_icon_hover.content_margin_top = 6.0
+	media_icon_hover.content_margin_bottom = 6.0
+	media_icon_pressed.content_margin_left = 7.0
+	media_icon_pressed.content_margin_right = 7.0
+	media_icon_pressed.content_margin_top = 6.0
+	media_icon_pressed.content_margin_bottom = 6.0
+	_set_button_styles(theme, &"MediaIconButton", media_icon_normal, media_icon_hover, media_icon_pressed, focus, disabled)
+	_set_button_colors(theme, &"MediaIconButton", semantic_color("text"), semantic_color("text"), semantic_color("accent"), semantic_color("text"), semantic_color("disabled_text"))
+	theme.set_color("icon_normal_color", "MediaIconButton", semantic_color("text"))
+	theme.set_color("icon_hover_color", "MediaIconButton", semantic_color("accent"))
+	theme.set_color("icon_pressed_color", "MediaIconButton", semantic_color("accent"))
+	theme.set_color("icon_disabled_color", "MediaIconButton", semantic_color("disabled_text"))
+	theme.set_constant("icon_max_width", "MediaIconButton", 20)
+	theme.set_font_size("font_size", "MediaIconButton", 16)
+
+	_add_variation(theme, &"MediaPrimaryIconButton", &"Button")
+	var media_primary_normal: StyleBoxFlat = _box(semantic_color("accent"), semantic_color("accent"), 1, 10, 10, 10, 10)
+	var media_primary_hover: StyleBoxFlat = _box(semantic_color("accent_hover"), semantic_color("accent_hover"), 1, 10, 10, 10, 10)
+	var media_primary_pressed: StyleBoxFlat = _box(_accent_pressed(), _accent_pressed(), 1, 10, 10, 10, 10)
+	media_primary_normal.content_margin_left = 7.0
+	media_primary_normal.content_margin_right = 7.0
+	media_primary_normal.content_margin_top = 6.0
+	media_primary_normal.content_margin_bottom = 6.0
+	media_primary_hover.content_margin_left = 7.0
+	media_primary_hover.content_margin_right = 7.0
+	media_primary_hover.content_margin_top = 6.0
+	media_primary_hover.content_margin_bottom = 6.0
+	media_primary_pressed.content_margin_left = 7.0
+	media_primary_pressed.content_margin_right = 7.0
+	media_primary_pressed.content_margin_top = 6.0
+	media_primary_pressed.content_margin_bottom = 6.0
+	_set_button_styles(theme, &"MediaPrimaryIconButton", media_primary_normal, media_primary_hover, media_primary_pressed, focus, disabled)
+	_set_button_colors(theme, &"MediaPrimaryIconButton", semantic_color("text_on_accent"), semantic_color("text_on_accent"), semantic_color("text_on_accent"), semantic_color("text_on_accent"), semantic_color("disabled_text"))
+	theme.set_color("icon_normal_color", "MediaPrimaryIconButton", semantic_color("text_on_accent"))
+	theme.set_color("icon_hover_color", "MediaPrimaryIconButton", semantic_color("text_on_accent"))
+	theme.set_color("icon_pressed_color", "MediaPrimaryIconButton", semantic_color("text_on_accent"))
+	theme.set_color("icon_disabled_color", "MediaPrimaryIconButton", semantic_color("disabled_text"))
+	theme.set_constant("icon_max_width", "MediaPrimaryIconButton", 20)
+	theme.set_font_size("font_size", "MediaPrimaryIconButton", 16)
+
 	_add_variation(theme, &"SettingsNavButton", &"Button")
 	_set_button_styles(
 		theme,
@@ -452,6 +506,22 @@ static func _configure_panels(theme: Theme) -> void:
 	video_viewport.content_margin_top = 0.0
 	video_viewport.content_margin_bottom = 0.0
 	theme.set_stylebox("panel", "VideoViewportPanel", video_viewport)
+
+	_add_variation(theme, &"MediaTransportPanel", &"PanelContainer")
+	var media_transport: StyleBoxFlat = _box(semantic_color("surface_alt"), Color(semantic_color("border"), 0.92), 1, 12, 12, 12, 12)
+	media_transport.content_margin_left = 8.0
+	media_transport.content_margin_right = 8.0
+	media_transport.content_margin_top = 6.0
+	media_transport.content_margin_bottom = 6.0
+	theme.set_stylebox("panel", "MediaTransportPanel", media_transport)
+
+	_add_variation(theme, &"MediaScrubPill", &"PanelContainer")
+	var media_scrub_pill: StyleBoxFlat = _box(Color(0.025, 0.035, 0.03, 0.88), Color(1.0, 1.0, 1.0, 0.18), 1, 99, 99, 99, 99)
+	media_scrub_pill.content_margin_left = 10.0
+	media_scrub_pill.content_margin_right = 10.0
+	media_scrub_pill.content_margin_top = 5.0
+	media_scrub_pill.content_margin_bottom = 5.0
+	theme.set_stylebox("panel", "MediaScrubPill", media_scrub_pill)
 
 	_add_variation(theme, &"SoftPanel", &"PanelContainer")
 	var soft: StyleBoxFlat = _box(semantic_color("surface_alt"), semantic_color("border"), 1, 14, 14, 14, 14)
@@ -703,21 +773,50 @@ static func _configure_panels(theme: Theme) -> void:
 	note_board_sidebar.content_margin_bottom = 8.0
 	theme.set_stylebox("panel", "NoteBoardWorkspaceSidebar", note_board_sidebar)
 
-	_add_variation(theme, &"NoteTabButton", &"Button")
-	var note_tab_normal: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 8, 8, 0, 0)
-	var note_tab_hover: StyleBoxFlat = _box(semantic_color("surface"), Color.TRANSPARENT, 0, 8, 8, 0, 0)
-	var note_tab_focus: StyleBoxFlat = _box(Color.TRANSPARENT, Color(semantic_color("accent"), 0.38), 1, 8, 8, 0, 0)
-	_set_button_styles(theme, &"NoteTabButton", note_tab_normal, note_tab_hover, note_tab_hover, note_tab_focus, note_tab_normal)
-	_set_button_colors(theme, &"NoteTabButton", semantic_color("text_muted"), semantic_color("text"), semantic_color("text"), semantic_color("text"), semantic_color("disabled_text"))
-	theme.set_font_size("font_size", "NoteTabButton", 12)
+	_add_variation(theme, &"NoteTabChip", &"PanelContainer")
+	var note_tab_chip: StyleBoxFlat = _box(Color(semantic_color("surface_alt"), 0.54), Color(semantic_color("border"), 0.74), 1, 7, 7, 7, 7)
+	note_tab_chip.content_margin_left = 2.0
+	note_tab_chip.content_margin_right = 2.0
+	note_tab_chip.content_margin_top = 1.0
+	note_tab_chip.content_margin_bottom = 1.0
+	theme.set_stylebox("panel", "NoteTabChip", note_tab_chip)
 
-	_add_variation(theme, &"NoteActiveTabButton", &"Button")
-	var note_active_tab: StyleBoxFlat = _box(semantic_color("accent_soft"), Color.TRANSPARENT, 0, 8, 8, 0, 0)
-	note_active_tab.border_width_bottom = 2
-	note_active_tab.border_color = semantic_color("accent")
-	_set_button_styles(theme, &"NoteActiveTabButton", note_active_tab, note_active_tab, note_active_tab, note_tab_focus, note_active_tab)
-	_set_button_colors(theme, &"NoteActiveTabButton", semantic_color("accent"), semantic_color("accent"), semantic_color("accent"), semantic_color("accent"), semantic_color("disabled_text"))
-	theme.set_font_size("font_size", "NoteActiveTabButton", 12)
+	_add_variation(theme, &"NoteActiveTabChip", &"PanelContainer")
+	var note_active_tab_chip: StyleBoxFlat = _box(semantic_color("accent_soft"), Color(semantic_color("accent"), 0.34), 1, 7, 7, 7, 7)
+	note_active_tab_chip.border_width_bottom = 2
+	note_active_tab_chip.border_color = Color(semantic_color("accent"), 0.90)
+	note_active_tab_chip.content_margin_left = 2.0
+	note_active_tab_chip.content_margin_right = 2.0
+	note_active_tab_chip.content_margin_top = 1.0
+	note_active_tab_chip.content_margin_bottom = 1.0
+	theme.set_stylebox("panel", "NoteActiveTabChip", note_active_tab_chip)
+
+	_add_variation(theme, &"NoteTabTextButton", &"Button")
+	var note_tab_text_normal: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 5, 5, 5, 5)
+	var note_tab_text_hover: StyleBoxFlat = _box(Color(semantic_color("surface"), 0.58), Color.TRANSPARENT, 0, 5, 5, 5, 5)
+	_set_button_styles(theme, &"NoteTabTextButton", note_tab_text_normal, note_tab_text_hover, note_tab_text_hover, note_tab_text_normal, note_tab_text_normal)
+	_set_button_colors(theme, &"NoteTabTextButton", semantic_color("text_muted"), semantic_color("text"), semantic_color("text"), semantic_color("text"), semantic_color("disabled_text"))
+	theme.set_font_size("font_size", "NoteTabTextButton", 12)
+
+	_add_variation(theme, &"NoteActiveTabTextButton", &"Button")
+	_set_button_styles(theme, &"NoteActiveTabTextButton", note_tab_text_normal, note_tab_text_hover, note_tab_text_hover, note_tab_text_normal, note_tab_text_normal)
+	_set_button_colors(theme, &"NoteActiveTabTextButton", semantic_color("accent"), semantic_color("accent"), semantic_color("accent"), semantic_color("accent"), semantic_color("disabled_text"))
+	theme.set_font_size("font_size", "NoteActiveTabTextButton", 12)
+
+	_add_variation(theme, &"NoteTabCloseButton", &"Button")
+	var note_tab_close_normal: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 5, 5, 5, 5)
+	var note_tab_close_hover: StyleBoxFlat = _box(Color(semantic_color("surface"), 0.76), Color.TRANSPARENT, 0, 5, 5, 5, 5)
+	_set_button_styles(theme, &"NoteTabCloseButton", note_tab_close_normal, note_tab_close_hover, note_tab_close_hover, note_tab_close_normal, note_tab_close_normal)
+	_set_button_colors(theme, &"NoteTabCloseButton", semantic_color("text_muted"), semantic_color("text"), semantic_color("text"), semantic_color("text"), semantic_color("disabled_text"))
+	theme.set_constant("icon_max_width", "NoteTabCloseButton", 12)
+
+	_add_variation(theme, &"NoteTabHistoryButton", &"Button")
+	var note_tab_history_normal: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 6, 6, 6, 6)
+	var note_tab_history_hover: StyleBoxFlat = _box(Color(semantic_color("surface_alt"), 0.82), Color(semantic_color("border"), 0.72), 1, 6, 6, 6, 6)
+	var note_tab_history_disabled: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 6, 6, 6, 6)
+	_set_button_styles(theme, &"NoteTabHistoryButton", note_tab_history_normal, note_tab_history_hover, note_tab_history_hover, note_tab_history_normal, note_tab_history_disabled)
+	_set_button_colors(theme, &"NoteTabHistoryButton", semantic_color("text_muted"), semantic_color("text"), semantic_color("text"), semantic_color("text"), Color(semantic_color("disabled_text"), 0.58))
+	theme.set_constant("icon_max_width", "NoteTabHistoryButton", 14)
 
 	_add_variation(theme, &"NoteResourceEmbedPanel", &"PanelContainer")
 	var note_resource_embed: StyleBoxFlat = _box(semantic_color("surface_alt"), Color(semantic_color("border"), 0.86), 1, 12, 12, 12, 12)
@@ -987,9 +1086,32 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_stylebox("read_only", "NoteInlineMarkdownEdit", note_inline_normal)
 	theme.set_color("font_color", "NoteInlineMarkdownEdit", semantic_color("text"))
 	theme.set_color("font_readonly_color", "NoteInlineMarkdownEdit", semantic_color("text_muted"))
+	theme.set_color("font_placeholder_color", "NoteInlineMarkdownEdit", Color(semantic_color("text_muted"), 0.96))
 	theme.set_color("caret_color", "NoteInlineMarkdownEdit", semantic_color("accent"))
 	theme.set_color("selection_color", "NoteInlineMarkdownEdit", Color(semantic_color("accent"), 0.20))
 	theme.set_font_size("font_size", "NoteInlineMarkdownEdit", 15)
+
+	# Hybrid editing deliberately keeps the same visual plane as rendered Markdown.
+	# Focus is communicated by the caret/selection, not by turning the block into a
+	# card with a border. This is the live-preview contract used by prose/math blocks.
+	_add_variation(theme, &"NoteHybridInlineEdit", &"TextEdit")
+	var note_hybrid_inline: StyleBoxFlat = _box(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, 0, 0, 0)
+	note_hybrid_inline.content_margin_left = 0.0
+	note_hybrid_inline.content_margin_right = 0.0
+	note_hybrid_inline.content_margin_top = 0.0
+	note_hybrid_inline.content_margin_bottom = 0.0
+	theme.set_stylebox("normal", "NoteHybridInlineEdit", note_hybrid_inline)
+	theme.set_stylebox("focus", "NoteHybridInlineEdit", note_hybrid_inline)
+	theme.set_stylebox("read_only", "NoteHybridInlineEdit", note_hybrid_inline)
+	theme.set_color("font_color", "NoteHybridInlineEdit", semantic_color("text"))
+	theme.set_color("font_readonly_color", "NoteHybridInlineEdit", semantic_color("text_muted"))
+	theme.set_color("font_placeholder_color", "NoteHybridInlineEdit", Color(semantic_color("text_muted"), 0.96))
+	theme.set_color("caret_color", "NoteHybridInlineEdit", semantic_color("accent"))
+	theme.set_color("selection_color", "NoteHybridInlineEdit", Color(semantic_color("accent"), 0.20))
+	var note_hybrid_font: Font = theme.get_font("normal_font", "NoteRichText")
+	if note_hybrid_font != null:
+		theme.set_font("font", "NoteHybridInlineEdit", note_hybrid_font)
+	theme.set_font_size("font_size", "NoteHybridInlineEdit", 15)
 
 	_add_variation(theme, &"NoteCodeEdit", &"CodeEdit")
 	var note_code_normal: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border"), 1, 9, 9, 9, 9)
@@ -1025,6 +1147,22 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_color("font_hover_color", "PopupMenu", semantic_color("text"))
 	theme.set_stylebox("panel", "PopupMenu", _box(semantic_color("surface"), semantic_color("border"), 1, 12, 12, 12, 12))
 	theme.set_stylebox("hover", "PopupMenu", _box(semantic_color("accent_soft"), Color.TRANSPARENT, 0, 8, 8, 8, 8))
+
+	_add_variation(theme, &"NoteContextMenu", &"PopupMenu")
+	var note_context_panel: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border_strong"), 1, 8, 8, 8, 8)
+	note_context_panel.content_margin_left = 5.0
+	note_context_panel.content_margin_right = 5.0
+	note_context_panel.content_margin_top = 5.0
+	note_context_panel.content_margin_bottom = 5.0
+	theme.set_stylebox("panel", "NoteContextMenu", note_context_panel)
+	theme.set_stylebox("hover", "NoteContextMenu", _box(semantic_color("accent_soft"), Color.TRANSPARENT, 0, 6, 6, 6, 6))
+	theme.set_color("font_color", "NoteContextMenu", semantic_color("text"))
+	theme.set_color("font_hover_color", "NoteContextMenu", semantic_color("text"))
+	theme.set_font_size("font_size", "NoteContextMenu", 13)
+	theme.set_constant("item_start_padding", "NoteContextMenu", 8)
+	theme.set_constant("item_end_padding", "NoteContextMenu", 8)
+	theme.set_constant("v_separation", "NoteContextMenu", 4)
+	theme.set_constant("icon_max_width", "NoteContextMenu", 16)
 
 
 static func _configure_ranges(theme: Theme) -> void:

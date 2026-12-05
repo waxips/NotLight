@@ -1,3 +1,5 @@
+param([switch]$SkipOcr, [switch]$SkipCompute, [switch]$IncludeSeshat)
+
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
@@ -28,7 +30,7 @@ function Replace-Directory([string]$Source, [string]$Destination) {
     Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force
 }
 
-$Temp = Join-Path ([System.IO.Path]::GetTempPath()) ("notlight-deps-" + [Guid]::NewGuid().ToString("N"))
+$Temp = Join-Path $Root (".notlight-setup-temp-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $Temp | Out-Null
 
 try {
@@ -65,7 +67,7 @@ try {
     # Poppler has its own pinned downloader + dependency-closure reducer.
     & (Join-Path $Root "tools\poppler\refresh_windows_runtime.ps1") -ProjectRoot $Root
 
-    # Typst 0.15.1 Windows compiler. MiTeX package material is already committed.
+    # Typst 0.15.1 Windows compiler; MiTeX is restored below if absent.
     $TypstUrl = "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip"
     $TypstSha = "19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736"
     $TypstZip = Join-Path $Temp "typst-x86_64-pc-windows-msvc.zip"
@@ -78,6 +80,62 @@ try {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $TypstTarget) | Out-Null
     Copy-Item -LiteralPath $TypstExe.FullName -Destination $TypstTarget -Force
     Write-Host "Typst 0.15.1 restored."
+
+    # qpdf is absent from source-only archives; verify the pinned official package.
+    $QpdfZip = Join-Path $Temp "qpdf-12.4.0-msvc64.zip"
+    $QpdfExtract = Join-Path $Temp "qpdf"
+    Get-VerifiedArchive "https://github.com/qpdf/qpdf/releases/download/v12.4.0/qpdf-12.4.0-msvc64.zip" "5bcb25353f7e6df92b5625dbcfe52a5c34a2a5fba2d1a8b98b8a6a0972c3ff72" $QpdfZip
+    Expand-Archive -LiteralPath $QpdfZip -DestinationPath $QpdfExtract -Force
+    $QpdfBin = Join-Path $Root "tools\qpdf\windows\bin"
+    New-Item -ItemType Directory -Force -Path $QpdfBin | Out-Null
+    foreach ($Name in @("qpdf.exe", "qpdf30.dll")) {
+        $File = Get-ChildItem -LiteralPath $QpdfExtract -Filter $Name -File -Recurse | Select-Object -First 1
+        if ($null -eq $File) { throw "Pinned qpdf archive missing $Name" }
+        Copy-Item -LiteralPath $File.FullName -Destination (Join-Path $QpdfBin $Name) -Force
+    }
+    & (Join-Path $Root "tools\check_qpdf_windows.ps1") -ArchivePath $QpdfZip
+
+    # MiTeX archive registry metadata can vary: existing audited preparation
+    # validates the layout and writes a deterministic content digest.
+    $MitexRoot = Join-Path $Root "tools\typst\packages\local\mitex\0.2.7"
+    if (-not (Test-Path -LiteralPath (Join-Path $MitexRoot "mitex.wasm") -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $MitexRoot ".NOTLIGHT_MITEX_PACKAGE_INFO.json") -PathType Leaf)) {
+        $MitexArchive = Join-Path $Temp "mitex-0.2.7.tar.gz"
+        Invoke-WebRequest -UseBasicParsing -Uri "https://packages.typst.org/preview/mitex-0.2.7.tar.gz" -OutFile $MitexArchive
+        & (Join-Path $Root "tools\prepare_mitex_windows.ps1") -ArchivePath $MitexArchive -Force
+    }
+
+    & (Join-Path $Root "tools\check_formula_runtime_windows.ps1") -TypstArchivePath $TypstZip
+
+    # Paddle Formula OCR. This installer provisions its own application-local
+    # CPython runtime; a system Python installation is intentionally not required.
+    $PaddleInstaller = Join-Path $Root "tools\paddle_formula\windows\INSTALL_CPU_RUNTIME.ps1"
+    if (-not (Test-Path -LiteralPath $PaddleInstaller -PathType Leaf)) {
+        throw "Paddle Formula OCR installer is missing: $PaddleInstaller"
+    }
+    if (-not $SkipOcr) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PaddleInstaller
+        if ($LASTEXITCODE -ne 0) { throw "Paddle Formula OCR setup failed." }
+        Write-Host "Paddle Formula OCR runtime restored."
+    }
+
+    # Structured Math Compute. This is a separate private CPython capability;
+    # it never reuses Paddle Formula OCR's Python and never falls back to PATH.
+    $ComputeInstaller = Join-Path $Root "tools\python_compute\windows\INSTALL_RUNTIME.ps1"
+    if (-not (Test-Path -LiteralPath $ComputeInstaller -PathType Leaf)) {
+        throw "Python Compute Runtime installer is missing: $ComputeInstaller"
+    }
+    # Separate native PowerShell processes isolate installer environment changes;
+    # LASTEXITCODE belongs to the immediately preceding child process.
+    if (-not $SkipCompute) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ComputeInstaller
+        if ($LASTEXITCODE -ne 0) { throw "Python Compute Runtime setup failed." }
+        Write-Host "Python Compute Runtime restored."
+    }
+    if ($IncludeSeshat) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "tools\seshat\install_windows.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "Seshat setup failed." }
+    }
 
     Write-Host ""
     Write-Host "NotLight downloaded dependencies are ready."

@@ -271,7 +271,7 @@ func _copy_embed_syntax() -> void:
 	var syntax: String = NoteModuleEmbed.syntax_for_module(module_id)
 	if syntax.is_empty():
 		return
-	DisplayServer.clipboard_set(syntax)
+	ClipboardService.copy_text(syntax)
 	_set_preview_note(NotLightL10n.text("modules.library.embed.copied", {"syntax": syntax}), false)
 
 

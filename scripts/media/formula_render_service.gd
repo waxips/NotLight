@@ -8,7 +8,7 @@ signal render_failed(cache_key: String, message: String, detail: String)
 
 const CACHE_ROOT: String = "user://notlight/cache/formulas"
 const JOB_ROOT: String = CACHE_ROOT + "/.jobs"
-const WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v4-vector-guard-band"
+const WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v9-native-system-brace"
 const VECTOR_CONTRACT_VERSION: String = "typst-svg-white-mask-godot-tint-v2"
 const MAX_PENDING_JOBS: int = 8
 const MAX_WAITING_REQUESTS: int = 64
@@ -21,6 +21,8 @@ const VERSION_TIMEOUT_MSEC: int = 4000
 const PROCESS_OUTPUT_LIMIT_BYTES: int = 128 * 1024
 const MAX_FAILURE_RECORDS: int = 2048
 const MAX_SVG_BYTES: int = 4 * 1024 * 1024
+const FORMULA_PAGE_MARGIN_PT: float = 16.0
+const FORMULA_BOX_INSET_PT: float = 20.0
 const MAX_MEMORY_CACHE_BYTES: int = 64 * 1024 * 1024
 const MAX_DISK_CACHE_BYTES: int = 96 * 1024 * 1024
 const MAX_DISK_CACHE_FILES: int = 768
@@ -226,18 +228,10 @@ func pending_job_count() -> int:
 
 
 static func normalize_record(record: Dictionary) -> Dictionary:
-	var foreground_value: Variant = record.get("foreground", FormulaStore.DEFAULT_FOREGROUND)
-	var foreground: Color = FormulaStore.DEFAULT_FOREGROUND
-	if foreground_value is Color:
-		foreground = foreground_value as Color
-	else:
-		foreground = Color.from_string(str(foreground_value), FormulaStore.DEFAULT_FOREGROUND)
-	return {
-		"source_latex": FormulaStore.normalize_source(str(record.get("source_latex", ""))),
-		"display_mode": FormulaStore.normalize_display_mode(int(record.get("display_mode", FormulaStore.DEFAULT_DISPLAY_MODE))),
-		"font_scale": clampf(float(record.get("font_scale", FormulaStore.DEFAULT_FONT_SCALE)), FormulaStore.MIN_FONT_SCALE, FormulaStore.MAX_FONT_SCALE),
-		"foreground": foreground,
-	}
+	# Rendering consumes presentation fields, but domain normalization deliberately
+	# preserves an optional Math Contract payload so editor/command round-trips do
+	# not erase semantic Formula identity. Cache keys still use presentation only.
+	return FormulaStore.normalize_record(record)
 
 
 func _begin_initialization() -> void:
@@ -550,7 +544,9 @@ func _start_compile_stage() -> void:
 	var output_path: String = temp_directory.path_join("formula.svg")
 	var package_cache_path: String = temp_directory.path_join("package-cache")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(package_cache_path))
-	if not _write_text_file(source_path, FormulaStore.normalize_source(source)):
+	var render_plan: Dictionary = SchoolMathLatexRenderNormalizer.render_plan(FormulaStore.normalize_source(source))
+	var render_source: String = str(render_plan.get("source", source))
+	if not _write_text_file(source_path, render_source):
 		_finish_active_failure(NotLightL10n.text("formula.error.temp_write"), "source")
 		return
 	if not _write_text_file(wrapper_path, _build_typst_document(record)):
@@ -733,11 +729,11 @@ func _build_typst_document(record: Dictionary) -> String:
 	# Render a neutral white alpha mask. Formula color is a lightweight Godot
 	# draw-time tint, so opening/dragging the color picker cannot trigger Typst.
 	return """#import \"%s\": mi, mitex
-#set page(width: auto, height: auto, margin: 16pt, fill: none)
+#set page(width: auto, height: auto, margin: %.2fpt, fill: none)
 #set text(size: %.2fpt, fill: rgb(\"#FFFFFF\"))
 #let source = read(\"formula.txt\")
-#box(inset: 20pt)[#%s]
-""" % [TypstMiTexTools.expected_local_import(), 18.0 * scale, render_call]
+#box(inset: %.2fpt)[#%s]
+""" % [TypstMiTexTools.expected_local_import(), FORMULA_PAGE_MARGIN_PT, 18.0 * scale, FORMULA_BOX_INSET_PT, render_call]
 
 
 func _validate_source(source: String) -> String:

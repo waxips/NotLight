@@ -152,12 +152,14 @@ func _add_direction_button(
 	button.toggle_mode = true
 	button.button_group = group
 	_prepare_button(button, "IconButton", Vector2(42.0, 40.0))
-	button.toggled.connect(func(enabled: bool) -> void:
-		if enabled and not _updating:
-			direction_requested.emit(direction)
-	)
+	button.toggled.connect(_on_direction_button_toggled.bind(direction))
 	_direction_buttons[direction] = button
 	row.add_child(button)
+
+
+func _on_direction_button_toggled(enabled: bool, direction: int) -> void:
+	if enabled and not _updating:
+		direction_requested.emit(direction)
 
 
 func _prepare_button(button: BaseButton, variation: String, minimum_size: Vector2) -> void:

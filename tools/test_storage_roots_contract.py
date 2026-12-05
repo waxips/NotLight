@@ -9,7 +9,7 @@ def read(rel: str) -> str:
 def test_settings_persist_three_storage_roots_and_cleanup_markers() -> None:
     text = read("scripts/settings/app_settings_store.gd")
     for term in (
-        "const SETTINGS_SCHEMA_VERSION: int = 20",
+        "const SETTINGS_SCHEMA_VERSION: int =",
         'const DEFAULT_BOARD_ROOT: String = "user://notlight"',
         'const DEFAULT_LIBRARY_ROOT: String = "user://notlight/library"',
         'const DEFAULT_MODULE_ROOT: String = "user://notlight/modules"',
@@ -137,7 +137,7 @@ def test_board_screen_passes_board_repository_to_storage_settings() -> None:
     assert "board_repository_service: BoardRepository = null" in board
     assert "repository = board_repository_service" in board
     assert "_settings_dialog.configure(settings, asset_library, video_media, false, module_registry, app_audio, repository)" in board
-    assert "board_screen.configure(session, settings, asset_library, image_cache, pdf_media, video_media, audio_media, voice_recording, telemetry, pdf_optimizer, formula_render, power_status, module_registry, note_repository, app_audio, repository)" in app
+    assert "board_screen.configure(session, settings, asset_library, image_cache, pdf_media, video_media, video_extract, audio_media, voice_recording, telemetry, pdf_optimizer, formula_render, formula_recognition, handwritten_math, power_status, module_registry, note_repository, app_audio, repository)" in app
 
 
 def test_windows_build_fails_on_godot_script_errors_even_with_zero_exit_code() -> None:

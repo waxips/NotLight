@@ -116,6 +116,48 @@ License copies are stored at `THIRD_PARTY_LICENSES/Typst-Apache-2.0.txt` and `TH
 
 The large `typst.exe` binary is not committed to the source repository or included in the public Windows ZIP. First-run setup downloads the pinned official Typst archive on the recipient machine and verifies its SHA-256. The small MiTeX package material is included with its Apache-2.0 license and provenance.
 
+
+## Paddle Formula OCR — PaddlePaddle 3.0.0 + PaddleX 3.0.3 + PP-FormulaNet_plus-S
+
+NotLight can optionally recognize a mathematical expression from an in-memory clipboard
+screenshot using a project-local CPU runtime. The runtime is deliberately **not bundled**
+in the source archive; Windows setup installs/downloads it into
+`tools/paddle_formula/windows/` and verifies the selected model weights.
+
+- CPython 3.10.11 x64 — Python Software Foundation license; downloaded application-locally from the official NuGet `python` package
+- PaddlePaddle 3.0.0 — Apache-2.0
+- PaddleX 3.0.3 with the OCR extra — Apache-2.0
+- PaddleOCR Python package — **not installed**
+- PP-FormulaNet_plus-S — Apache-2.0
+- Model revision: `3d46f557e3a1752f4bf81202395af3b5ecfadfd2`
+- Model `inference.pdiparams` SHA-256: `e464f94412feaa98f8791eacc84684f887b3569e30e80c52b8112e9cf7d4069b`
+- License copy: `THIRD_PARTY_LICENSES/Paddle-Apache-2.0.txt`
+- Exact runtime/data-boundary record: `tools/paddle_formula/SOURCE_INFO.md`
+
+The NotLight sidecar is GPL-3.0-or-later project code. It calls PaddleX's public direct
+formula predictor with an explicit local model directory. It does not install PaddleOCR's
+unrelated IE/multimodal extras. After setup, runtime networking is blocked; PaddleX is
+given a local Windows font so it cannot lazily download visualization fonts. OCR-only
+clipboard screenshots are transferred in memory and are not imported into NotLight's
+Resource Library.
+
+## Python Compute Runtime — CPython 3.13.15 + SymPy 1.14.0 + mpmath 1.3.0
+
+NotLight performs its first structured school-mathematics computations through a separate
+application-local runtime under `tools/python_compute/windows/`. This runtime is independent
+from Formula OCR and is not bundled in the public Windows ZIP; first-run setup downloads
+and SHA-verifies the exact upstream artifacts on the recipient machine.
+
+- CPython 3.13.15 x64 embeddable — Python Software Foundation license
+- SymPy 1.14.0 — BSD-3-Clause
+- mpmath 1.3.0 — BSD-3-Clause
+- Exact artifact URLs and SHA-256 values: `tools/python_compute/SOURCE_INFO.md`
+
+The NotLight compute sidecar is GPL-3.0-or-later project code. It accepts only the bounded
+NotLight Math Contract v1 JSON AST, constructs SymPy objects explicitly, blocks networking,
+and does not evaluate raw user-provided Python/SymPy source text. The installed runtime is
+kept private and is intentionally excluded from the public bootstrap ZIP.
+
 ## NotLight ambient phrase reference catalog (CC0-1.0)
 
 `localization/ambient/phrases.json` is retained as an author/reference catalog for the Hub ambient phrases. The running application resolves those phrases through the normal localization catalogs instead of loading this JSON file directly. The phrase texts in the reference catalog are dedicated under **CC0-1.0**.
@@ -150,3 +192,9 @@ Suggested attribution: “Hypnothis” by Kevin MacLeod (incompetech.com), licen
 - **Changes:** no intentional creative modification is documented by the project; if a future release trims, normalizes, loops, remixes or otherwise modifies the work, this line must be updated to describe the change.
 
 Suggested attribution: “Night Cave” by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0.
+
+
+## Optional handwritten-math runtime
+
+The experimental Handwritten Open LaTeX adapter can invoke a **user-selected local Seshat runtime**. Seshat is not bundled in this source archive or in NotLight durable data. The application itself performs no runtime download; the separately invoked `INSTALL_SESHAT_WINDOWS.bat` / `tools/seshat/install_windows.ps1` helper can explicitly download pinned upstream Seshat source and official Boost 1.54.0 headers, verify the Boost archive SHA-256, and build a local Windows runtime on the user's machine. The NotLight Windows build profile intentionally supports only the SCGINK input path used by `InkExpression`: the temporary build source removes Seshat's unused InkML/Xerces input adapter, so Xerces is not linked or shipped. Recognition/model/RNNLIB/grammar code remains Seshat. Boost headers are temporary build inputs and are not copied into the installed runtime. Upstream: <https://github.com/falvaro/seshat>. Seshat is licensed under GNU GPL v3; a copy is retained at `THIRD_PARTY_LICENSES/Seshat-GPLv3.txt`.
+

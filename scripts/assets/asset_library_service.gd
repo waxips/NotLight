@@ -4,8 +4,10 @@ extends Node
 
 signal library_changed
 signal asset_metadata_changed(asset_id: String)
+signal asset_like_changed(asset_id: String, liked: bool)
 signal folders_changed
 signal references_changed
+signal resource_relations_changed
 signal import_progress(job_id: String, source_path: String, progress: float)
 signal import_finished(asset_id: String, duplicate: bool)
 signal import_job_finished(job_id: String, asset_id: String, duplicate: bool)
@@ -29,6 +31,8 @@ const USAGE_UNUSED: int = 2
 var catalog: AssetCatalog = AssetCatalog.new()
 var blobs: AssetBlobStore = AssetBlobStore.new()
 var references: AssetReferenceIndex = AssetReferenceIndex.new()
+var resource_relations: ResourceRelationStore = ResourceRelationStore.new()
+var resource_graph_layout: ResourceGraphLayoutStore = ResourceGraphLayoutStore.new()
 var importer: AssetImportPipeline
 var preflight: AssetImportPreflightService
 var repository: BoardRepository
@@ -52,6 +56,12 @@ func setup(board_repository: BoardRepository, library_root: String = ROOT_DIR) -
 		return false
 	if not catalog.setup(_root_dir.path_join(CATALOG_FILE)):
 		_fail(catalog.get_last_error())
+		return false
+	if not resource_relations.setup(_root_dir):
+		_fail(resource_relations.get_last_error())
+		return false
+	if not resource_graph_layout.setup(_root_dir):
+		_fail(resource_graph_layout.get_last_error())
 		return false
 	importer = AssetImportPipeline.new()
 	importer.name = "AssetImportPipeline"
@@ -92,6 +102,172 @@ func get_root_directory() -> String:
 	return _root_dir
 
 
+func resource_relation_snapshot() -> Dictionary:
+	var nodes: Array[Dictionary] = []
+	var valid_ids: Dictionary = {}
+	if not _initialized:
+		return {"nodes": nodes, "edges": [], "positions": {}, "truncated": false}
+	var assets: Array[Dictionary] = catalog.list_assets_readonly()
+	var truncated: bool = assets.size() > DenseGraphLimits.MAX_NODES
+	for asset_index: int in range(mini(assets.size(), DenseGraphLimits.MAX_NODES)):
+		var asset: Dictionary = assets[asset_index]
+		var asset_id: String = str(asset.get("id", "")).strip_edges()
+		if asset_id.is_empty():
+			continue
+		valid_ids[asset_id] = true
+		var title: String = str(asset.get("display_name", asset.get("original_name", asset_id))).strip_edges()
+		if title.is_empty():
+			title = asset_id
+		nodes.append({
+			"id": asset_id,
+			"title": title,
+			"kind": int(asset.get("kind", AssetKinds.OTHER)),
+		})
+	# Reconciliation must use the full catalog, not the bounded visual subset.
+	var all_valid_ids: Dictionary = {}
+	for asset: Dictionary in assets:
+		var resource_id: String = str(asset.get("id", "")).strip_edges()
+		if not resource_id.is_empty():
+			all_valid_ids[resource_id] = true
+	if resource_relations.reconcile(all_valid_ids):
+		resource_relations_changed.emit()
+	var edges: Array[Dictionary] = []
+	for relation: Dictionary in resource_relations.list_relations():
+		if edges.size() >= DenseGraphLimits.MAX_EDGES:
+			truncated = true
+			break
+		var source_id: String = str(relation.get("source", ""))
+		var target_id: String = str(relation.get("target", ""))
+		if not valid_ids.has(source_id) or not valid_ids.has(target_id):
+			continue
+		edges.append({
+			"source": source_id,
+			"target": target_id,
+			"explicit": true,
+		})
+	return {"nodes": nodes, "edges": edges, "positions": resource_graph_layout.position_snapshot(), "truncated": truncated}
+
+
+func has_resource_relation(source_id: String, target_id: String) -> bool:
+	return _initialized and resource_relations.contains(source_id, target_id)
+
+
+func resource_relation_snapshot_local(center_id: String, hops: int = 2) -> Dictionary:
+	var clean_center: String = center_id.strip_edges()
+	if not _initialized or clean_center.is_empty() or catalog.get_asset(clean_center).is_empty():
+		return {"nodes": [], "edges": [], "positions": {}, "truncated": false}
+	var bounded_hops: int = clampi(hops, 1, 3)
+	var full: Dictionary = resource_relation_snapshot()
+	var adjacency: Dictionary = {}
+	for raw_edge: Variant in (full.get("edges", []) as Array):
+		if raw_edge is not Dictionary:
+			continue
+		var edge: Dictionary = raw_edge as Dictionary
+		var source_id: String = str(edge.get("source", ""))
+		var target_id: String = str(edge.get("target", ""))
+		if source_id.is_empty() or target_id.is_empty():
+			continue
+		var source_neighbors: PackedStringArray = adjacency.get(source_id, PackedStringArray()) as PackedStringArray
+		if not source_neighbors.has(target_id):
+			source_neighbors.append(target_id)
+		adjacency[source_id] = source_neighbors
+		var target_neighbors: PackedStringArray = adjacency.get(target_id, PackedStringArray()) as PackedStringArray
+		if not target_neighbors.has(source_id):
+			target_neighbors.append(source_id)
+		adjacency[target_id] = target_neighbors
+	var included: Dictionary = {clean_center: 0}
+	var frontier: PackedStringArray = PackedStringArray()
+	frontier.append(clean_center)
+	for depth: int in range(1, bounded_hops + 1):
+		var next_frontier: PackedStringArray = PackedStringArray()
+		for current_id: String in frontier:
+			var neighbors: PackedStringArray = adjacency.get(current_id, PackedStringArray()) as PackedStringArray
+			for neighbor_id: String in neighbors:
+				if included.has(neighbor_id) or included.size() >= DenseGraphLimits.MAX_NODES:
+					continue
+				included[neighbor_id] = depth
+				next_frontier.append(neighbor_id)
+		frontier = next_frontier
+		if frontier.is_empty():
+			break
+	var nodes: Array[Dictionary] = []
+	for raw_node: Variant in (full.get("nodes", []) as Array):
+		if raw_node is not Dictionary:
+			continue
+		var node: Dictionary = (raw_node as Dictionary).duplicate(true)
+		var node_id: String = str(node.get("id", ""))
+		if not included.has(node_id):
+			continue
+		node["hop"] = int(included[node_id])
+		nodes.append(node)
+	var edges: Array[Dictionary] = []
+	for raw_edge: Variant in (full.get("edges", []) as Array):
+		if raw_edge is not Dictionary:
+			continue
+		var edge: Dictionary = raw_edge as Dictionary
+		if included.has(str(edge.get("source", ""))) and included.has(str(edge.get("target", ""))):
+			edges.append(edge.duplicate(true))
+	var positions: Dictionary = {}
+	var all_positions: Dictionary = full.get("positions", {}) as Dictionary
+	for raw_id: Variant in included.keys():
+		var resource_id: String = str(raw_id)
+		if all_positions.has(resource_id):
+			positions[resource_id] = all_positions[resource_id]
+	return {"nodes": nodes, "edges": edges, "positions": positions, "truncated": bool(full.get("truncated", false))}
+
+
+func add_resource_relation(source_id: String, target_id: String) -> bool:
+	if not _require_ready():
+		return false
+	if catalog.get_asset(source_id.strip_edges()).is_empty() or catalog.get_asset(target_id.strip_edges()).is_empty():
+		_fail(NotLightL10n.text("resource_graph.error.resource_missing"))
+		return false
+	if not resource_relations.add_relation(source_id, target_id):
+		_fail(resource_relations.get_last_error())
+		return false
+	resource_relations_changed.emit()
+	return true
+
+
+func remove_resource_relation(source_id: String, target_id: String) -> bool:
+	if not _require_ready():
+		return false
+	if not resource_relations.remove_relation(source_id, target_id):
+		_fail(resource_relations.get_last_error())
+		return false
+	resource_relations_changed.emit()
+	return true
+
+
+func set_resource_graph_position(resource_id: String, position: Vector2) -> bool:
+	if not _require_ready() or catalog.get_asset(resource_id.strip_edges()).is_empty():
+		return false
+	if not resource_graph_layout.set_position(resource_id, position):
+		_fail(resource_graph_layout.get_last_error())
+		return false
+	return true
+
+
+func set_resource_graph_positions(positions: Dictionary) -> bool:
+	if not _require_ready():
+		return false
+	var valid_positions: Dictionary = {}
+	for raw_id: Variant in positions.keys():
+		if valid_positions.size() >= DenseGraphLimits.MAX_NODES:
+			break
+		var resource_id: String = str(raw_id).strip_edges()
+		var raw_position: Variant = positions.get(raw_id)
+		if resource_id.is_empty() or raw_position is not Vector2:
+			continue
+		if catalog.get_asset(resource_id).is_empty():
+			continue
+		valid_positions[resource_id] = raw_position as Vector2
+	if not resource_graph_layout.set_positions_batch(valid_positions):
+		_fail(resource_graph_layout.get_last_error())
+		return false
+	return true
+
+
 func make_catalog_snapshot() -> Dictionary:
 	return catalog.make_snapshot() if _initialized else {}
 
@@ -102,6 +278,7 @@ func apply_catalog_import_batch(folder_records: Array[Dictionary], asset_records
 	if not catalog.apply_import_batch(folder_records, asset_records):
 		_fail(catalog.get_last_error())
 		return false
+	_reconcile_resource_relations()
 	refresh_references()
 	folders_changed.emit()
 	library_changed.emit()
@@ -114,6 +291,7 @@ func restore_catalog_snapshot(snapshot: Dictionary) -> bool:
 	if not catalog.restore_snapshot(snapshot):
 		_fail(catalog.get_last_error())
 		return false
+	_reconcile_resource_relations()
 	refresh_references()
 	folders_changed.emit()
 	library_changed.emit()
@@ -231,6 +409,37 @@ func update_asset_details(asset_id: String, description: String, tags: PackedStr
 	# Notes consumer through the coarse library_changed signal on each autosave.
 	# Metadata-aware UI can refresh exactly the surfaces that depend on search/tags.
 	asset_metadata_changed.emit(asset_id)
+	return true
+
+
+func is_asset_liked(asset_id: String) -> bool:
+	if not _initialized:
+		return false
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty():
+		return false
+	var record: Dictionary = catalog.get_asset(clean_id)
+	return not record.is_empty() and bool(record.get("liked", false))
+
+
+func set_asset_liked(asset_id: String, liked: bool) -> bool:
+	if not _require_ready():
+		return false
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty():
+		return false
+	var record: Dictionary = catalog.get_asset(clean_id)
+	if record.is_empty():
+		_fail(NotLightL10n.text("runtime.assets.asset_library_service.81b3052c16"))
+		return false
+	if bool(record.get("liked", false)) == liked:
+		return true
+	if not catalog.update_asset(clean_id, {"liked": liked}):
+		_fail(catalog.get_last_error())
+		return false
+	# Like is durable Resource metadata, but only Feed and the two Library views
+	# render it. A dedicated signal avoids rebuilding unrelated Boards/Notes/media.
+	asset_like_changed.emit(clean_id, liked)
 	return true
 
 
@@ -932,6 +1141,7 @@ func delete_assets(asset_ids: PackedStringArray, allow_used: bool = false) -> Di
 	if not catalog.remove_assets(unique_ids):
 		_fail(catalog.get_last_error())
 		return {}
+	_reconcile_resource_relations()
 	for removed_record: Dictionary in records:
 		if int(removed_record.get("kind", AssetKinds.OTHER)) == AssetKinds.NOTE:
 			references.remove_note_embed_refs(str(removed_record.get("id", "")))
@@ -968,12 +1178,25 @@ func delete_asset(asset_id: String, allow_used: bool = false) -> bool:
 	if not catalog.remove_assets(ids):
 		_fail(catalog.get_last_error())
 		return false
+	_reconcile_resource_relations()
 	if int(asset.get("kind", AssetKinds.OTHER)) == AssetKinds.NOTE:
 		references.remove_note_embed_refs(asset_id)
 	blobs.delete_cache_for_asset(asset_id)
 	_delete_blob_if_unreferenced(asset)
 	library_changed.emit()
 	return true
+
+
+func _reconcile_resource_relations() -> void:
+	var valid_ids: Dictionary = {}
+	for asset: Dictionary in catalog.list_assets_readonly():
+		var asset_id: String = str(asset.get("id", "")).strip_edges()
+		if not asset_id.is_empty():
+			valid_ids[asset_id] = true
+	var relations_changed: bool = resource_relations.reconcile(valid_ids)
+	var layout_changed: bool = resource_graph_layout.reconcile(valid_ids)
+	if relations_changed or layout_changed:
+		resource_relations_changed.emit()
 
 
 func cleanup_unused() -> Dictionary:
@@ -999,6 +1222,8 @@ func cleanup_unused() -> Dictionary:
 	if not ids.is_empty() and not catalog.remove_assets(ids):
 		_fail(catalog.get_last_error())
 		return {}
+	if not ids.is_empty():
+		_reconcile_resource_relations()
 	var bytes_freed: int = 0
 	var blob_delete_failures: int = 0
 	for asset: Dictionary in removable:

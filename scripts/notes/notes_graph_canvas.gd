@@ -6,6 +6,15 @@ signal note_open_requested(note_id: String)
 signal selection_changed(note_id: String)
 signal relation_create_requested(source_note_id: String, target_note_id: String)
 signal relation_remove_requested(source_note_id: String, target_note_id: String)
+signal node_open_requested(node_id: String)
+signal node_selection_changed(node_id: String)
+signal node_hover_changed(node_id: String)
+signal node_position_changed(node_id: String, position: Vector2)
+signal layout_positions_changed(positions: Dictionary)
+signal edge_create_requested(source_id: String, target_id: String)
+signal edge_remove_requested(source_id: String, target_id: String)
+signal cursor_navigation_changed(enabled: bool)
+signal link_mode_changed(enabled: bool)
 
 const SCOPE_GLOBAL: int = 0
 const SCOPE_LOCAL: int = 1
@@ -26,6 +35,10 @@ const NODE_DRAG_THRESHOLD_PIXELS: float = 5.0
 const RESET_LAYOUT_DURATION_SECONDS: float = 0.62
 const MAX_RESET_ANIMATED_NODES: int = 1800
 const RESET_ERUPTION_RADIUS: float = 24.0
+const THUMBNAIL_MIN_ZOOM: float = 0.42
+const THUMBNAIL_ASPECT: float = 1.28
+const SPATIAL_RING_COUNT: int = 4
+const SPATIAL_RING_SEGMENTS: int = 112
 
 var repository: NoteRepository
 var app_settings: AppSettingsStore
@@ -55,6 +68,25 @@ var _scope: int = SCOPE_GLOBAL
 var _local_center_id: String = ""
 var _local_hops: int = 2
 var _snapshot_truncated: bool = false
+var _external_snapshot_mode: bool = false
+var _external_snapshot: Dictionary = {}
+var _cursor_navigation: CursorSpatialNavigation = CursorSpatialNavigation.new()
+var _text_namespace: String = "notes.graph"
+var _hint_key: String = "notes.graph.hint"
+var _lod_key: String = "notes.graph.lod"
+var _empty_title_key: String = "notes.graph.empty_title"
+var _empty_body_key: String = "notes.graph.empty_body"
+var _interaction_suspended: bool = false
+var _link_mode_enabled: bool = false
+var _link_source_index: int = -1
+var _pending_link_target_index: int = -1
+var _link_decision_pie: GestureDecisionPie
+var _gesture_open_armed: bool = false
+var _node_thumbnails: Dictionary = {}
+var _thumbnail_mode_enabled: bool = false
+var _visual_time: float = 0.0
+var _zoom_value_overlay: GestureValueOverlay
+var _zoom_gesture_original: float = 1.0
 
 
 func _ready() -> void:
@@ -62,17 +94,248 @@ func _ready() -> void:
 	focus_mode = Control.FOCUS_ALL
 	_font = ThemeDB.fallback_font
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
+	_cursor_navigation.configure(Vector2.ONE, 90.0, 1080.0, 0.22, 1.65)
+	_cursor_navigation.set_enabled(false)
+	_link_decision_pie = GestureDecisionPie.new()
+	_link_decision_pie.confirmed.connect(_confirm_link_gesture)
+	_link_decision_pie.cancelled.connect(_cancel_link_gesture)
+	add_child(_link_decision_pie)
+	_zoom_value_overlay = GestureValueOverlay.new()
+	_zoom_value_overlay.name = "GraphZoomGestureValueOverlay"
+	_zoom_value_overlay.value_previewed.connect(_on_zoom_gesture_previewed)
+	_zoom_value_overlay.value_committed.connect(_on_zoom_gesture_committed)
+	_zoom_value_overlay.value_cancelled.connect(_on_zoom_gesture_cancelled)
+	add_child(_zoom_value_overlay)
 	set_process(false)
 
 
+func set_text_namespace(text_namespace: String) -> void:
+	var clean_namespace: String = text_namespace.strip_edges()
+	_text_namespace = clean_namespace if not clean_namespace.is_empty() else "notes.graph"
+	if _text_namespace == "resource_graph":
+		_hint_key = "resource_graph.hint"
+		_lod_key = "resource_graph.lod"
+		_empty_title_key = "resource_graph.empty_title"
+		_empty_body_key = "resource_graph.empty_body"
+	else:
+		_hint_key = "notes.graph.hint"
+		_lod_key = "notes.graph.lod"
+		_empty_title_key = "notes.graph.empty_title"
+		_empty_body_key = "notes.graph.empty_body"
+	queue_redraw()
+
+
+func set_external_snapshot(snapshot: Dictionary, preserve_positions: bool = true) -> void:
+	_external_snapshot_mode = true
+	_external_snapshot = snapshot.duplicate(true)
+	_scope = SCOPE_GLOBAL
+	_local_center_id = ""
+	_rebuild(preserve_positions)
+
+
+func clear_external_snapshot_mode() -> void:
+	_external_snapshot_mode = false
+	_external_snapshot.clear()
+
+
+func set_interaction_suspended(suspended: bool) -> void:
+	_interaction_suspended = suspended
+	_cursor_navigation.set_input_suspended(suspended)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE if suspended else Control.MOUSE_FILTER_STOP
+	if suspended:
+		_panning = false
+		_cancel_node_drag(false)
+		_connecting_from = -1
+		_link_source_index = -1
+		_pending_link_target_index = -1
+		if _link_decision_pie != null:
+			_link_decision_pie.close()
+		if _zoom_value_overlay != null and _zoom_value_overlay.is_open():
+			_zoom_value_overlay.close_without_signal()
+		_gesture_open_armed = false
+		set_process(false)
+	elif _cursor_navigation.enabled or _layout_animation_active or not camera_position.is_equal_approx(_target_camera_position) or not is_equal_approx(zoom, _target_zoom):
+		set_process(true)
+
+
+
+func get_hovered_node_id() -> String:
+	return model.get_node_id(hovered_index) if hovered_index >= 0 else ""
+
+
+func get_selected_node_id() -> String:
+	return model.get_node_id(selected_index) if selected_index >= 0 else ""
+
+
+func get_interaction_node_id() -> String:
+	var hovered: String = get_hovered_node_id()
+	return hovered if not hovered.is_empty() else get_selected_node_id()
+
+
+func set_link_mode_enabled(enabled: bool) -> void:
+	if _link_mode_enabled == enabled:
+		return
+	_link_mode_enabled = enabled
+	_link_source_index = -1
+	_pending_link_target_index = -1
+	if _link_decision_pie != null:
+		_link_decision_pie.close()
+	_connecting_from = -1
+	_cancel_node_drag(false)
+	link_mode_changed.emit(enabled)
+	queue_redraw()
+
+
+func toggle_link_mode() -> bool:
+	set_link_mode_enabled(not _link_mode_enabled)
+	return _link_mode_enabled
+
+
+func start_link_from_node(node_id: String) -> bool:
+	var clean_id: String = node_id.strip_edges()
+	var index: int = model.get_index(clean_id)
+	if clean_id.is_empty() or index < 0:
+		return false
+	if not _link_mode_enabled:
+		set_link_mode_enabled(true)
+	_link_source_index = index
+	_connecting_from = -1
+	_set_selected_index(index, true)
+	queue_redraw()
+	return true
+
+
+func is_link_mode_enabled() -> bool:
+	return _link_mode_enabled
+
+
+func has_link_source() -> bool:
+	return _link_mode_enabled and _link_source_index >= 0 and _link_source_index < model.size()
+
+
+func is_link_confirmation_ready() -> bool:
+	return has_link_source() and _pending_link_target_index >= 0 and _pending_link_target_index != _link_source_index
+
+
+func set_thumbnail_mode_enabled(enabled: bool) -> void:
+	if _thumbnail_mode_enabled == enabled:
+		return
+	_thumbnail_mode_enabled = enabled
+	queue_redraw()
+
+
+func is_thumbnail_mode_enabled() -> bool:
+	return _thumbnail_mode_enabled
+
+
+func set_node_thumbnail(node_id: String, texture: Texture2D) -> void:
+	var clean_id: String = node_id.strip_edges()
+	if clean_id.is_empty():
+		return
+	if texture == null:
+		_node_thumbnails.erase(clean_id)
+	else:
+		_node_thumbnails[clean_id] = texture
+	queue_redraw()
+
+
+func clear_node_thumbnails() -> void:
+	_node_thumbnails.clear()
+	queue_redraw()
+
+
+func visible_node_ids(maximum_count: int = 96) -> PackedStringArray:
+	var result: PackedStringArray = PackedStringArray()
+	if model.size() <= 0 or size.x <= 1.0 or size.y <= 1.0:
+		return result
+	var candidates: PackedInt32Array = model.query_rect(_visible_graph_rect().grow(NotesGraphModel.NODE_CULL_MARGIN))
+	var bounded: PackedInt32Array = _bounded_indices(candidates, maxi(1, maximum_count))
+	for index: int in bounded:
+		result.append(model.get_node_id(index))
+	return result
+
+func action_adjust_zoom() -> bool:
+	if _zoom_value_overlay == null or _interaction_suspended:
+		return false
+	_zoom_gesture_original = _target_zoom
+	_zoom_value_overlay.open_value(
+		"spatial_navigation.zoom_title",
+		MIN_ZOOM * 100.0,
+		MAX_ZOOM * 100.0,
+		1.0,
+		_target_zoom * 100.0,
+		"ui.format.percent_zero"
+	)
+	return true
+
+
+func is_value_gesture_active() -> bool:
+	return _zoom_value_overlay != null and _zoom_value_overlay.is_open()
+
+
+func target_zoom() -> float:
+	return _target_zoom
+
+
+func _on_zoom_gesture_previewed(value: float) -> void:
+	_zoom_target_at(size * 0.5, value / 100.0)
+
+
+func _on_zoom_gesture_committed(value: float) -> void:
+	_zoom_target_at(size * 0.5, value / 100.0)
+	_zoom_gesture_original = _target_zoom
+
+
+func _on_zoom_gesture_cancelled(_original_value: float) -> void:
+	_zoom_target_at(size * 0.5, _zoom_gesture_original)
+
+
+func set_cursor_navigation_enabled(enabled: bool) -> void:
+	if _cursor_navigation.enabled == enabled:
+		return
+	_cursor_navigation.set_enabled(enabled)
+	_gesture_open_armed = false
+	_cancel_node_drag(false)
+	cursor_navigation_changed.emit(enabled)
+	set_process(enabled or _layout_animation_active or not camera_position.is_equal_approx(_target_camera_position) or not is_equal_approx(zoom, _target_zoom))
+	queue_redraw()
+
+
+func toggle_cursor_navigation() -> bool:
+	set_cursor_navigation_enabled(not _cursor_navigation.enabled)
+	return _cursor_navigation.enabled
+
+
+func is_cursor_navigation_enabled() -> bool:
+	return _cursor_navigation.enabled
+
+
+func set_cursor_navigation_speed_scale(value: float) -> void:
+	_cursor_navigation.set_speed_scale(value)
+
+
+func configure_cursor_navigation_settings(settings: AppSettingsStore) -> void:
+	if app_settings != null and app_settings.settings_changed.is_connected(_on_cursor_navigation_settings_changed):
+		app_settings.settings_changed.disconnect(_on_cursor_navigation_settings_changed)
+	app_settings = settings
+	if app_settings != null:
+		if not app_settings.settings_changed.is_connected(_on_cursor_navigation_settings_changed):
+			app_settings.settings_changed.connect(_on_cursor_navigation_settings_changed)
+		_apply_cursor_navigation_settings(app_settings.get_snapshot())
+	else:
+		_cursor_navigation.set_speed_scale(AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)
+
+
 func configure(note_repository: NoteRepository, settings: AppSettingsStore = null) -> void:
+	_external_snapshot_mode = false
+	_external_snapshot.clear()
 	if repository != null:
 		if repository.relation_index_changed.is_connected(_on_repository_changed):
 			repository.relation_index_changed.disconnect(_on_repository_changed)
 		if repository.notes_changed.is_connected(_on_repository_changed):
 			repository.notes_changed.disconnect(_on_repository_changed)
 	repository = note_repository
-	app_settings = settings
+	configure_cursor_navigation_settings(settings)
 	if repository != null:
 		if not repository.relation_index_changed.is_connected(_on_repository_changed):
 			repository.relation_index_changed.connect(_on_repository_changed)
@@ -160,6 +423,7 @@ func focus_note(note_id: String, emit_selection: bool = true) -> void:
 	set_process(true)
 	if emit_selection:
 		selection_changed.emit(note_id)
+		node_selection_changed.emit(note_id)
 	queue_redraw()
 
 
@@ -193,6 +457,7 @@ func reset_layout(animate: bool = true) -> void:
 	if not animate or model.size() > MAX_RESET_ANIMATED_NODES:
 		model.apply_positions(target_by_id)
 		_positions = model.export_positions()
+		layout_positions_changed.emit(_positions.duplicate(true))
 		_layout_animation_active = false
 		queue_redraw()
 		call_deferred("fit_all")
@@ -229,6 +494,12 @@ func _cancel_node_drag(resolve_overlap: bool = true) -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _interaction_suspended:
+		return
+	if _link_decision_pie != null and _link_decision_pie.is_active():
+		if _link_decision_pie.handle_input(event):
+			accept_event()
+			return
 	if event is InputEventMagnifyGesture:
 		var magnify: InputEventMagnifyGesture = event as InputEventMagnifyGesture
 		var factor: float = pow(maxf(magnify.factor, 0.01), _zoom_sensitivity())
@@ -264,10 +535,10 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 				var source: int = int(model.source_indices[edge_index])
 				var target: int = int(model.target_indices[edge_index])
 				relation_remove_requested.emit(model.get_note_id(source), model.get_note_id(target))
+				edge_remove_requested.emit(model.get_node_id(source), model.get_node_id(target))
 				accept_event()
 				return
-	var space_pan: bool = event.button_index == MOUSE_BUTTON_LEFT and Input.is_action_pressed("board_pan")
-	var pointer_pan: bool = event.button_index == MOUSE_BUTTON_MIDDLE or event.button_index == MOUSE_BUTTON_RIGHT or space_pan
+	var pointer_pan: bool = event.button_index == MOUSE_BUTTON_MIDDLE or event.button_index == MOUSE_BUTTON_RIGHT
 	if pointer_pan:
 		if event.pressed:
 			_panning = true
@@ -277,49 +548,161 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			_panning = false
 		accept_event()
 		return
-	if event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			grab_focus()
-			var world: Vector2 = screen_to_graph(event.position)
-			var hit: int = model.hit_test(world)
-			if event.shift_pressed and hit >= 0:
-				_cancel_node_drag(false)
-				_connecting_from = hit
-				_connection_pointer = world
-				queue_redraw()
-				accept_event()
-				return
-			if hit >= 0:
-				selected_index = hit
-				selection_changed.emit(model.get_note_id(hit))
-				_drag_candidate_index = hit
-				_dragging_index = -1
-				_drag_press_screen = event.position
-				_drag_offset_world = model.positions[hit] - world
-				if event.double_click:
-					_cancel_node_drag(false)
-					note_open_requested.emit(model.get_note_id(hit))
-			else:
-				_cancel_node_drag(false)
-				selected_index = -1
-				selection_changed.emit("")
-			queue_redraw()
-		else:
-			if _connecting_from >= 0:
-				var target: int = model.hit_test(screen_to_graph(event.position))
-				if target >= 0 and target != _connecting_from:
-					relation_create_requested.emit(model.get_note_id(_connecting_from), model.get_note_id(target))
-				_connecting_from = -1
-			elif _dragging_index >= 0:
-				var resolved: Vector2 = model.resolve_non_overlapping_position(_dragging_index, model.positions[_dragging_index])
-				model.set_position(_dragging_index, resolved)
-				_positions = model.export_positions()
+	if event.button_index != MOUSE_BUTTON_LEFT:
+		return
+	var world: Vector2 = screen_to_graph(event.position)
+	var hit: int = model.hit_test(world)
+	if event.pressed:
+		grab_focus()
+		if event.shift_pressed and hit >= 0:
 			_cancel_node_drag(false)
+			_connecting_from = hit
+			_connection_pointer = world
+			_set_selected_index(hit, true)
 			queue_redraw()
+			accept_event()
+			return
+		if _link_mode_enabled:
+			_handle_link_mode_click(hit)
+			accept_event()
+			return
+		if _cursor_navigation.enabled:
+			# In motor-navigation mode LMB becomes an open gesture instead of a node
+			# drag. Hold anywhere, acquire a node by hover, release to open it. Freeze
+			# cursor navigation to regain conventional click/drag manipulation.
+			_gesture_open_armed = true
+			if hit >= 0:
+				_set_hovered_index(hit)
+				_set_selected_index(hit, true)
+			queue_redraw()
+			accept_event()
+			return
+		if hit >= 0:
+			_set_selected_index(hit, true)
+			_drag_candidate_index = hit
+			_dragging_index = -1
+			_drag_press_screen = event.position
+			_drag_offset_world = model.positions[hit] - world
+			if event.double_click:
+				_cancel_node_drag(false)
+				_emit_open(hit)
+		else:
+			_cancel_node_drag(false)
+			_set_selected_index(-1, true)
+		queue_redraw()
 		accept_event()
 		return
+	if _gesture_open_armed:
+		_gesture_open_armed = false
+		var open_index: int = hovered_index if hovered_index >= 0 else hit
+		if open_index >= 0:
+			_set_selected_index(open_index, true)
+			_emit_open(open_index)
+		queue_redraw()
+		accept_event()
+		return
+	if _connecting_from >= 0:
+		var target: int = model.hit_test(world)
+		if target >= 0 and target != _connecting_from:
+			_emit_relation_create(_connecting_from, target)
+		_connecting_from = -1
+	elif _dragging_index >= 0:
+		var moved_index: int = _dragging_index
+		var resolved: Vector2 = model.resolve_non_overlapping_position(moved_index, model.positions[moved_index])
+		model.set_position(moved_index, resolved)
+		_positions = model.export_positions()
+		node_position_changed.emit(model.get_node_id(moved_index), resolved)
+	_cancel_node_drag(false)
+	queue_redraw()
+	accept_event()
+
+
+func _handle_link_mode_click(hit: int) -> void:
+	_pending_link_target_index = -1
+	if _link_decision_pie != null:
+		_link_decision_pie.close()
+	if hit < 0:
+		_link_source_index = -1
+		queue_redraw()
+		return
+	_set_selected_index(hit, true)
+	if _link_source_index < 0:
+		_link_source_index = hit
+		queue_redraw()
+		return
+	if hit == _link_source_index:
+		_link_source_index = -1
+		queue_redraw()
+		return
+	_emit_relation_create(_link_source_index, hit)
+	_link_source_index = -1
+	queue_redraw()
+
+
+func _confirm_link_gesture() -> void:
+	if not is_link_confirmation_ready():
+		return
+	var source_index: int = _link_source_index
+	var target_index: int = _pending_link_target_index
+	_emit_relation_create(source_index, target_index)
+	# Gesture-only link chaining: the confirmed target becomes the next source.
+	# Conventional click linking remains one-shot, so the expert path gains speed
+	# without surprising users of the visible UI.
+	_link_source_index = target_index
+	_pending_link_target_index = -1
+	_set_selected_index(target_index, true)
+	queue_redraw()
+
+
+func _cancel_link_gesture() -> void:
+	# Cancel is an exit gesture for the whole linking modal state. This remains
+	# available even when there is no source/hover target, so the decision trigger never becomes
+	# a dead key merely because the pointer is over empty graph space.
+	set_link_mode_enabled(false)
+
+
+func _emit_relation_create(source_index: int, target_index: int) -> void:
+	if source_index < 0 or target_index < 0 or source_index == target_index:
+		return
+	relation_create_requested.emit(model.get_note_id(source_index), model.get_note_id(target_index))
+	edge_create_requested.emit(model.get_node_id(source_index), model.get_node_id(target_index))
+
+
+func _emit_open(index: int) -> void:
+	if index < 0 or index >= model.size():
+		return
+	note_open_requested.emit(model.get_note_id(index))
+	node_open_requested.emit(model.get_node_id(index))
+
+
+func _set_selected_index(index: int, emit_signal: bool) -> void:
+	var normalized: int = index if index >= 0 and index < model.size() else -1
+	selected_index = normalized
+	if emit_signal:
+		var node_id: String = model.get_node_id(normalized) if normalized >= 0 else ""
+		selection_changed.emit(node_id)
+		node_selection_changed.emit(node_id)
+
+
+func _set_hovered_index(index: int) -> void:
+	var normalized: int = index if index >= 0 and index < model.size() else -1
+	if hovered_index == normalized:
+		return
+	hovered_index = normalized
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if hovered_index >= 0 else Control.CURSOR_ARROW
+	node_hover_changed.emit(model.get_node_id(hovered_index) if hovered_index >= 0 else "")
+	if hovered_index >= 0:
+		set_process(true)
+	queue_redraw()
+
+
 func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 	var world: Vector2 = screen_to_graph(event.position)
+	if _link_mode_enabled and _link_source_index >= 0:
+		var candidate: int = model.hit_test(world)
+		_pending_link_target_index = candidate if candidate >= 0 and candidate != _link_source_index else -1
+		_set_hovered_index(candidate)
+		queue_redraw()
 	if _panning:
 		var pointer_delta: Vector2 = (event.position - _pan_start_screen) * _camera_sensitivity()
 		_target_camera_position = _pan_start_camera - pointer_delta / maxf(_target_zoom, 0.001)
@@ -328,37 +711,68 @@ func _handle_mouse_motion(event: InputEventMouseMotion) -> void:
 		return
 	if _connecting_from >= 0:
 		_connection_pointer = world
+		_set_hovered_index(model.hit_test(world))
 		queue_redraw()
 		accept_event()
 		return
-	if _drag_candidate_index >= 0:
+	if _drag_candidate_index >= 0 and not _cursor_navigation.enabled and not _link_mode_enabled:
 		if _dragging_index < 0 and event.position.distance_to(_drag_press_screen) >= NODE_DRAG_THRESHOLD_PIXELS:
 			_dragging_index = _drag_candidate_index
 			mouse_default_cursor_shape = Control.CURSOR_MOVE
 		if _dragging_index >= 0:
 			model.set_position(_dragging_index, world + _drag_offset_world)
-			hovered_index = _dragging_index
+			_set_hovered_index(_dragging_index)
 			queue_redraw()
 			accept_event()
 			return
 	var next_hover: int = model.hit_test(world)
-	if next_hover != hovered_index:
-		hovered_index = next_hover
-		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if hovered_index >= 0 else Control.CURSOR_ARROW
-		queue_redraw()
+	_set_hovered_index(next_hover)
+	# Spatial navigation turns hover into the current motor target. Conventional
+	# graph interaction remains click-to-select when cursor navigation is frozen.
+	if _cursor_navigation.enabled and next_hover >= 0 and next_hover != selected_index:
+		_set_selected_index(next_hover, true)
+	if _gesture_open_armed and next_hover >= 0:
+		_set_selected_index(next_hover, true)
 
 
 func _handle_key(event: InputEventKey) -> void:
+	if _link_mode_enabled and _link_decision_pie != null:
+		var gesture_bindings: InteractionGestureBindings = InteractionConfigCatalog.gesture_bindings()
+		if gesture_bindings.matches_decision_trigger(event):
+			# Link Mode owns the configured decision trigger even over empty graph space. With a valid target,
+			# ↑ confirms and ↓ cancels. Without a target, confirmation is disabled
+			# and a short trigger tap/release itself becomes a quick exit affordance.
+			var confirmation_ready: bool = is_link_confirmation_ready()
+			_link_decision_pie.set_choice_availability(confirmation_ready, true)
+			if _link_decision_pie.handle_input(event):
+				if not event.pressed and not confirmation_ready and _link_mode_enabled:
+					set_link_mode_enabled(false)
+				accept_event()
+				return
 	if not event.pressed or event.echo:
 		return
 	if event.keycode == KEY_F:
 		fit_all()
 		accept_event()
+	elif event.keycode == KEY_C and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed:
+		toggle_cursor_navigation()
+		accept_event()
+	elif event.keycode == KEY_L and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed:
+		toggle_link_mode()
+		accept_event()
 	elif event.keycode == KEY_ENTER and selected_index >= 0:
-		note_open_requested.emit(model.get_note_id(selected_index))
+		_emit_open(selected_index)
 		accept_event()
 	elif event.keycode == KEY_ESCAPE:
-		_connecting_from = -1
+		if _link_mode_enabled:
+			set_link_mode_enabled(false)
+		else:
+			_connecting_from = -1
+			_link_source_index = -1
+			_pending_link_target_index = -1
+			if _link_decision_pie != null:
+				_link_decision_pie.close()
+		_gesture_open_armed = false
 		_cancel_node_drag(true)
 		queue_redraw()
 		accept_event()
@@ -383,12 +797,19 @@ func _draw() -> void:
 		var start: Vector2 = graph_to_screen(model.positions[_connecting_from])
 		var finish: Vector2 = graph_to_screen(_connection_pointer)
 		draw_dashed_line(start, finish, NotLightTheme.semantic_color("accent"), 2.0, 7.0, true, true)
+	if _link_source_index >= 0 and _link_source_index < model.size():
+		var link_start: Vector2 = graph_to_screen(model.positions[_link_source_index])
+		var link_finish: Vector2 = get_local_mouse_position()
+		if _pending_link_target_index >= 0 and _pending_link_target_index < model.size():
+			link_finish = graph_to_screen(model.positions[_pending_link_target_index])
+		draw_dashed_line(link_start, link_finish, Color(NotLightTheme.semantic_color("accent"), 0.88), 2.4, 8.0, true, true)
 	_draw_interaction_hint(all_visible_nodes.size(), visible_nodes.size())
 
 
 func _draw_background() -> void:
 	var background: Color = NotLightTheme.semantic_color("board_background")
 	draw_rect(Rect2(Vector2.ZERO, size), background, true)
+	_draw_spatial_horizon()
 	if zoom < 0.34:
 		return
 	var step: float = DOT_GRID_STEP * zoom
@@ -445,6 +866,8 @@ func _draw_node(index: int) -> void:
 		return
 	var selected: bool = index == selected_index
 	var hovered: bool = index == hovered_index
+	var link_source: bool = index == _link_source_index
+	var link_target: bool = index == _pending_link_target_index and _link_source_index >= 0
 	var hop: int = model.get_hop(index)
 	var accent: Color = NotLightTheme.semantic_color("accent")
 	var fill: Color = NotLightTheme.semantic_color("surface")
@@ -463,22 +886,84 @@ func _draw_node(index: int) -> void:
 		border = NotLightTheme.semantic_color("border_strong")
 	if hovered and hop != 0:
 		fill = NotLightTheme.semantic_color("accent_soft")
-	if selected:
-		draw_circle(center, radius + 6.0, Color(accent, 0.16), true)
-		draw_circle(center, radius + 2.0, accent, false, 2.2, true)
-	draw_circle(center, radius, fill, true)
-	draw_circle(center, radius, border, false, 1.4 if not selected else 2.0, true)
-	var center_dot: Color = NotLightTheme.semantic_color("text_on_accent") if hop == 0 else accent
-	draw_circle(center, maxf(2.0, radius * 0.14), Color(center_dot, 0.88), true)
+	var pulse: float = 0.5 + sin(_visual_time * 4.0 + float(index) * 0.17) * 0.5
+	if selected or hovered or link_source or link_target:
+		var aura_radius: float = radius + (9.0 if hovered else 6.0) + pulse * (2.5 if hovered else 1.0)
+		draw_arc(center, aura_radius, 0.0, TAU, 48, Color(accent, 0.46 if link_target else (0.30 if hovered else 0.18)), 1.4, true)
+		if selected or link_source or link_target:
+			draw_arc(center, radius + 3.0, -PI * 0.25, PI * 1.25, 48, accent, 2.2, true)
+		_draw_node_crosshair(center, radius + 11.0, Color(accent, 0.82 if link_target else (0.34 if not link_source else 0.68)))
+	var node_id: String = model.get_node_id(index)
+	var texture_value: Variant = _node_thumbnails.get(node_id)
+	var can_draw_thumbnail: bool = _thumbnail_mode_enabled and zoom >= THUMBNAIL_MIN_ZOOM and texture_value is Texture2D and model.get_kind(index) != AssetKinds.NOTE
+	if can_draw_thumbnail:
+		_draw_thumbnail_node(center, radius, texture_value as Texture2D, selected or hovered, accent, border)
+	else:
+		draw_circle(center, radius, fill, true)
+		draw_circle(center, radius, border, false, 1.4 if not selected else 2.0, true)
+		var center_dot: Color = NotLightTheme.semantic_color("text_on_accent") if hop == 0 else accent
+		draw_circle(center, maxf(2.0, radius * 0.14), Color(center_dot, 0.88), true)
+		var node_kind: int = model.get_kind(index)
+		if node_kind != AssetKinds.NOTE and radius >= 11.0:
+			var symbol: String = AssetKinds.symbol(node_kind)
+			draw_string(_font, center + Vector2(-10.0, 5.0), symbol, HORIZONTAL_ALIGNMENT_CENTER, 20.0, 11, NotLightTheme.semantic_color("text"))
 	if not _should_draw_label(index):
 		return
 	var title: String = model.get_title(index)
 	var font_size: int = clampi(int(round(13.0 * clampf(zoom, 0.85, 1.35))), 11, 16)
-	var label_width: float = 210.0
-	var baseline: Vector2 = center + Vector2(radius + 8.0, float(font_size) * 0.35)
-	var outline: Color = Color(NotLightTheme.semantic_color("board_background"), 0.94)
+	var label_width: float = 220.0 if hovered or selected else 190.0
+	var baseline: Vector2 = center + Vector2(radius + 10.0, float(font_size) * 0.35)
+	var outline: Color = Color(NotLightTheme.semantic_color("board_background"), 0.96)
+	if hovered or selected:
+		var label_height: float = float(font_size) + 12.0
+		draw_rect(Rect2(baseline + Vector2(-5.0, -float(font_size) - 3.0), Vector2(label_width + 10.0, label_height)), Color(NotLightTheme.semantic_color("surface"), 0.84), true)
 	draw_string_outline(_font, baseline, title, HORIZONTAL_ALIGNMENT_LEFT, label_width, font_size, 4, outline)
 	draw_string(_font, baseline, title, HORIZONTAL_ALIGNMENT_LEFT, label_width, font_size, NotLightTheme.semantic_color("text"))
+
+
+func _draw_thumbnail_node(center: Vector2, radius: float, texture: Texture2D, emphasized: bool, accent: Color, border: Color) -> void:
+	var width: float = maxf(radius * 2.45, 42.0)
+	var height: float = width / THUMBNAIL_ASPECT
+	var rect: Rect2 = Rect2(center - Vector2(width, height) * 0.5, Vector2(width, height))
+	draw_rect(rect.grow(3.0), Color(NotLightTheme.semantic_color("surface"), 0.96), true)
+	var texture_size: Vector2 = texture.get_size()
+	var scale: float = minf(rect.size.x / maxf(texture_size.x, 1.0), rect.size.y / maxf(texture_size.y, 1.0))
+	var draw_size: Vector2 = texture_size * scale
+	var texture_rect: Rect2 = Rect2(rect.get_center() - draw_size * 0.5, draw_size)
+	draw_texture_rect(texture, texture_rect, false, Color.WHITE)
+	draw_rect(rect.grow(3.0), accent if emphasized else border, false, 2.2 if emphasized else 1.2, true)
+
+
+func _draw_node_crosshair(center: Vector2, radius: float, color: Color) -> void:
+	var inner: float = maxf(3.0, radius - 3.0)
+	var outer: float = radius + 4.0
+	for direction: Vector2 in [Vector2.RIGHT, Vector2.DOWN, Vector2.LEFT, Vector2.UP]:
+		draw_line(center + direction * inner, center + direction * outer, color, 1.0, true)
+
+
+func _draw_spatial_horizon() -> void:
+	if size.x < 320.0 or size.y < 240.0:
+		return
+	var accent: Color = NotLightTheme.semantic_color("accent")
+	var center: Vector2 = size * 0.5
+	var base_radius: float = minf(size.x, size.y) * 0.18
+	for ring_index: int in range(SPATIAL_RING_COUNT):
+		var radius: float = base_radius + float(ring_index) * minf(size.x, size.y) * 0.085
+		var alpha: float = 0.065 - float(ring_index) * 0.010
+		draw_arc(center, radius, -PI * 0.08, PI * 1.08, SPATIAL_RING_SEGMENTS, Color(accent, alpha), 1.0, true)
+	for tick_index: int in range(32):
+		var angle: float = TAU * float(tick_index) / 32.0
+		var direction: Vector2 = Vector2.from_angle(angle)
+		var inner: float = base_radius - (8.0 if tick_index % 4 == 0 else 4.0)
+		var outer: float = base_radius + (8.0 if tick_index % 4 == 0 else 4.0)
+		draw_line(center + direction * inner, center + direction * outer, Color(accent, 0.09), 1.0, true)
+	if _cursor_navigation.enabled:
+		var pointer: Vector2 = get_local_mouse_position()
+		var direction: Vector2 = pointer - center
+		if direction.length() > 8.0:
+			var ray_end: Vector2 = center + direction.normalized() * minf(direction.length(), base_radius - 12.0)
+			draw_line(center, ray_end, Color(accent, 0.14), 1.2, true)
+		draw_arc(center, base_radius * 0.34, 0.0, TAU, 64, Color(accent, 0.10), 1.0, true)
 
 
 func _should_draw_label(index: int) -> bool:
@@ -492,15 +977,23 @@ func _should_draw_label(index: int) -> bool:
 func _draw_interaction_hint(total_visible: int, drawn_visible: int) -> void:
 	if size.x < 520.0 or size.y < 180.0:
 		return
-	var hint: String = NotLightL10n.text("notes.graph.hint")
+	var hint_key: String = _hint_key
+	if _link_mode_enabled:
+		if _link_source_index >= 0:
+			hint_key = "resource_graph.link_mode.source_armed_hint" if _text_namespace == "resource_graph" else "notes.graph.link_mode.source_armed_hint"
+		else:
+			hint_key = "resource_graph.link_mode.canvas_hint" if _text_namespace == "resource_graph" else "notes.graph.link_mode.canvas_hint"
+	elif _cursor_navigation.enabled:
+		hint_key = "resource_graph.cursor_open_hint" if _text_namespace == "resource_graph" else "notes.graph.cursor_open_hint"
+	var hint: String = NotLightL10n.text(hint_key)
 	if total_visible > drawn_visible:
-		hint = NotLightL10n.text("ui.format.two_parts_spaced") % [hint, NotLightL10n.text("notes.graph.lod", {"visible": drawn_visible, "total": total_visible})]
+		hint = NotLightL10n.text("ui.format.two_parts_spaced") % [hint, NotLightL10n.text(_lod_key, {"visible": drawn_visible, "total": total_visible})]
 	draw_string(_font, Vector2(18.0, size.y - 18.0), hint, HORIZONTAL_ALIGNMENT_LEFT, maxf(1.0, size.x - 36.0), 12, Color(NotLightTheme.semantic_color("text_muted"), 0.86))
 
 
 func _draw_empty_state() -> void:
-	var title: String = NotLightL10n.text("notes.graph.empty_title")
-	var body: String = NotLightL10n.text("notes.graph.empty_body")
+	var title: String = NotLightL10n.text(_empty_title_key)
+	var body: String = NotLightL10n.text(_empty_body_key)
 	var center: Vector2 = size * 0.5
 	draw_circle(center + Vector2(0.0, -54.0), 18.0, NotLightTheme.semantic_color("accent_soft"), true)
 	draw_circle(center + Vector2(0.0, -54.0), 18.0, NotLightTheme.semantic_color("accent"), false, 1.5, true)
@@ -521,7 +1014,12 @@ func _visible_graph_rect() -> Rect2:
 
 
 func _process(delta: float) -> void:
+	_visual_time += minf(maxf(delta, 0.0), 0.05)
 	var layout_changed: bool = false
+	if not _interaction_suspended and _cursor_navigation.is_input_active() and not _link_mode_enabled and not _panning and _dragging_index < 0 and _connecting_from < 0 and is_visible_in_tree():
+		var travel: Vector2 = _cursor_navigation.displacement(get_local_mouse_position(), Rect2(Vector2.ZERO, size), delta)
+		if not travel.is_zero_approx():
+			_target_camera_position += travel / maxf(_target_zoom, 0.001)
 	if _layout_animation_active:
 		_layout_animation_elapsed += maxf(0.0, delta)
 		var t: float = clampf(_layout_animation_elapsed / RESET_LAYOUT_DURATION_SECONDS, 0.0, 1.0)
@@ -534,6 +1032,7 @@ func _process(delta: float) -> void:
 		if t >= 1.0:
 			_layout_animation_active = false
 			_positions = model.export_positions()
+			layout_positions_changed.emit(_positions.duplicate(true))
 			call_deferred("fit_all")
 	var response: float = 1.0 - exp(-_camera_response() * delta)
 	var previous_camera: Vector2 = camera_position
@@ -548,9 +1047,9 @@ func _process(delta: float) -> void:
 		camera_position = _target_camera_position
 	if settled_zoom:
 		zoom = _target_zoom
-	if layout_changed or not camera_position.is_equal_approx(previous_camera) or not is_equal_approx(zoom, previous_zoom):
+	if layout_changed or hovered_index >= 0 or _link_source_index >= 0 or not camera_position.is_equal_approx(previous_camera) or not is_equal_approx(zoom, previous_zoom):
 		queue_redraw()
-	if settled_camera and settled_zoom and not _layout_animation_active:
+	if settled_camera and settled_zoom and not _layout_animation_active and not _cursor_navigation.enabled and hovered_index < 0 and _link_source_index < 0:
 		set_process(false)
 
 
@@ -652,11 +1151,26 @@ func _bounded_indices(source: PackedInt32Array, maximum_count: int) -> PackedInt
 	return result
 
 
+func _on_cursor_navigation_settings_changed(snapshot: Dictionary) -> void:
+	_apply_cursor_navigation_settings(snapshot)
+
+
+func _apply_cursor_navigation_settings(snapshot: Dictionary) -> void:
+	var speed_scale: float = clampf(
+		float(snapshot.get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)),
+		AppSettingsStore.MIN_SPATIAL_LIBRARY_SCROLL_SPEED,
+		AppSettingsStore.MAX_SPATIAL_LIBRARY_SCROLL_SPEED
+	)
+	_cursor_navigation.set_speed_scale(speed_scale)
+
+
 func _on_locale_changed(_locale: String) -> void:
 	queue_redraw()
 
 
 func _on_repository_changed() -> void:
+	if _external_snapshot_mode:
+		return
 	if _scope == SCOPE_LOCAL and (repository == null or not repository.contains(_local_center_id)):
 		_scope = SCOPE_GLOBAL
 		_local_center_id = ""
@@ -669,13 +1183,22 @@ func _rebuild(preserve_positions: bool = true) -> void:
 	_positions = model.export_positions() if preserve_positions else {}
 	var selected_id: String = model.get_note_id(selected_index)
 	var snapshot: Dictionary = {}
-	if repository != null:
+	if _external_snapshot_mode:
+		snapshot = _external_snapshot
+		var persisted_positions: Variant = snapshot.get("positions", {})
+		if persisted_positions is Dictionary:
+			for raw_id: Variant in (persisted_positions as Dictionary).keys():
+				var node_id: String = str(raw_id)
+				if not _positions.has(node_id) and (persisted_positions as Dictionary)[raw_id] is Vector2:
+					_positions[node_id] = (persisted_positions as Dictionary)[raw_id]
+	elif repository != null:
 		if _scope == SCOPE_LOCAL and not _local_center_id.is_empty():
 			snapshot = repository.local_relation_snapshot(_local_center_id, _local_hops)
 		else:
 			snapshot = repository.relation_snapshot()
 	_snapshot_truncated = bool(snapshot.get("truncated", false))
 	model.rebuild(snapshot, _positions)
+	_prune_node_thumbnails()
 	if _scope == SCOPE_LOCAL and not _local_center_id.is_empty():
 		selected_index = model.get_index(_local_center_id)
 	elif not selected_id.is_empty():
@@ -683,4 +1206,13 @@ func _rebuild(preserve_positions: bool = true) -> void:
 	else:
 		selected_index = -1
 	hovered_index = -1
+	node_hover_changed.emit("")
 	queue_redraw()
+
+
+func _prune_node_thumbnails() -> void:
+	if _node_thumbnails.is_empty():
+		return
+	for raw_id: Variant in _node_thumbnails.keys():
+		if model.get_index(str(raw_id)) < 0:
+			_node_thumbnails.erase(raw_id)

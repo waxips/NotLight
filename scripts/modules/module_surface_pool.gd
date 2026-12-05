@@ -245,8 +245,9 @@ func _update_host_geometry(entity_id: int, record: Dictionary) -> void:
 	# hierarchy for every eased camera tick is unnecessary: retain a quantized
 	# logical resolution and let CanvasItem scaling carry intermediate zoom frames.
 	var screen_rect: Rect2 = BoardLiveSurfaceProjection.projected_rect(board_view, bounds)
+	var rotation: float = session.runtime.model.transforms.get_rotation(entity_id)
 	var viewport_rect: Rect2 = Rect2(Vector2.ZERO, size).grow(OFFSCREEN_MARGIN_PX)
-	var projected_host_rect: Rect2 = screen_rect.grow(DRAG_BORDER_PX)
+	var projected_host_rect: Rect2 = BoardLiveSurfaceProjection.projected_aabb(board_view, bounds, rotation).grow(DRAG_BORDER_PX)
 	host.visible = viewport_rect.intersects(projected_host_rect)
 	if not host.visible:
 		return
@@ -265,10 +266,12 @@ func _update_host_geometry(entity_id: int, record: Dictionary) -> void:
 			maxf(1.0, logical_content_size.x + DRAG_BORDER_PX * 2.0),
 			maxf(1.0, logical_content_size.y + DRAG_BORDER_PX * 2.0)
 		)
-		host.pivot_offset = Vector2.ZERO
+		host.pivot_offset = host.size * 0.5
 
 	host.scale = Vector2.ONE * transform_scale
-	host.position = screen_rect.position - Vector2.ONE * DRAG_BORDER_PX * transform_scale
+	host.rotation = rotation
+	host.pivot_offset = host.size * 0.5
+	host.position = BoardLiveSurfaceProjection.centered_control_position(screen_rect, host.size)
 
 	var close_button: Button = record.get("close_button") as Button
 	if close_button != null:

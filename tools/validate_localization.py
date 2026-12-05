@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Validate the centralized Russian localization baseline for NotLight.
+"""Validate all four complete first-party NotLight locale bundles.
 
-Russian is the completeness/canonical source for first-party UI copy. Existing
-non-Russian bundles are retained as translation work-in-progress and are allowed
-to fall back to Russian when a newer key is not translated yet.
+Russian defines the canonical keys and placeholder contract. The release guard
+requires every shipped language to implement that same contract.
 """
 from __future__ import annotations
 
@@ -199,15 +198,30 @@ def main() -> int:
     for locale in ("be", "en", "uk"):
         path = LOCALE_DIR / f"{locale}.json"
         if not path.is_file():
+            failures.append(f"required locale file missing: {locale}.json")
             continue
         try:
             optional_bundles[locale] = load(path)
         except Exception as exc:
-            failures.append(f"invalid optional {locale}.json: {exc}")
+            failures.append(f"invalid {locale}.json: {exc}")
 
     for key, value in russian.items():
         if not value.strip() or value.strip() == key:
             failures.append(f"ru key {key} has empty/technical value")
+
+    for locale, bundle in optional_bundles.items():
+        missing_keys = set(russian) - set(bundle)
+        extra_keys = set(bundle) - set(russian)
+        if missing_keys:
+            failures.append(f"{locale}: {len(missing_keys)} missing keys: " + ", ".join(sorted(missing_keys)[:30]))
+        if extra_keys:
+            failures.append(f"{locale}: {len(extra_keys)} unexpected keys: " + ", ".join(sorted(extra_keys)[:30]))
+        for key in set(russian) & set(bundle):
+            value = bundle[key]
+            if not value.strip() or value.strip() == key:
+                failures.append(f"{locale} key {key} has empty/technical value")
+            if placeholders(russian[key]) != placeholders(value):
+                failures.append(f"{locale} key {key} has mismatched placeholders")
 
     # Language-picker labels are endonyms: every UI locale must show each
     # language in that language's own canonical name, independent of the current
@@ -307,7 +321,7 @@ def main() -> int:
     print("- Russian canonical completeness baseline: passed")
     if optional_bundles:
         coverage = ", ".join(f"{loc}={len(bundle)}" for loc, bundle in sorted(optional_bundles.items()))
-        print(f"- optional retained locale bundles parsed: {coverage}")
+        print(f"- complete locale bundles validated: {coverage}")
     print("- runtime/UI hardcode guard: passed")
     print("- scene/resource hardcode guard: passed")
     print("- board tool-rail tooltip binding regression: passed")

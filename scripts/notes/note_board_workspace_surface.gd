@@ -4,10 +4,12 @@ extends Control
 
 signal surface_error(message: String)
 signal asset_preview_requested(asset_id: String)
+signal video_extract_requested(asset_id: String, mode: int, position_seconds: float)
 
-const MODE_PREVIEW: int = 0
-const MODE_SOURCE: int = 1
-const MODE_GRAPH: int = 2
+const MODE_PREVIEW: int = NoteWorkspaceMode.READING
+const MODE_SOURCE: int = NoteWorkspaceMode.MARKDOWN
+const MODE_HYBRID: int = NoteWorkspaceMode.HYBRID
+const MODE_GRAPH: int = NoteWorkspaceMode.GRAPH
 const SOURCE_SAVE_DELAY_SECONDS: float = 0.45
 const SEARCH_DELAY_SECONDS: float = 0.12
 const SIDEBAR_FULL_WIDTH: float = 210.0
@@ -18,11 +20,11 @@ var formula_service: FormulaRenderService
 var app_settings: AppSettingsStore
 var session: BoardSession
 var entity_id: int = 0
-var _tabs: PackedStringArray = PackedStringArray()
-var _active_tab: int = 0
+var _tabs: NoteWorkspaceTabSession = NoteWorkspaceTabSession.new()
+var _view_memory: NoteWorkspaceViewMemory = NoteWorkspaceViewMemory.new()
 var _current_note_id: String = ""
 var _current_content: String = ""
-var _mode: int = MODE_PREVIEW
+var _mode: int = MODE_HYBRID
 var _source_loading: bool = false
 var _source_dirty: bool = false
 var _content_loading: bool = false
@@ -31,7 +33,7 @@ var _navigation: NotesNavigationTree
 var _search: LineEdit
 var _folder_create_row: HBoxContainer
 var _folder_name_edit: LineEdit
-var _tabs_row: HBoxContainer
+var _tab_bar: NoteWorkspaceTabBar
 var _title_label: Label
 var _preview: NotePreviewEditor
 var _source: CodeEdit
@@ -40,6 +42,7 @@ var _preview_host: Control
 var _source_host: Control
 var _graph_host: Control
 var _preview_button: Button
+var _hybrid_button: Button
 var _source_button: Button
 var _graph_button: Button
 var _graph_scope_global: Button
@@ -72,6 +75,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_flush_preview()
+	_preview.deactivate_live_surfaces()
 	_flush_source()
 	_disconnect_repository()
 	NotLightL10n.disconnect_locale_changed(_on_locale_changed)
@@ -106,7 +110,10 @@ func configure(
 	_preview.configure(formula_service, asset_library, image_cache, video_media, audio_media, pdf_media, app_settings, module_registry)
 	if not _preview.asset_preview_requested.is_connected(_on_asset_preview_requested):
 		_preview.asset_preview_requested.connect(_on_asset_preview_requested)
+	if not _preview.video_extract_requested.is_connected(_on_video_extract_requested):
+		_preview.video_extract_requested.connect(_on_video_extract_requested)
 	_graph.configure(repository, app_settings)
+	_tab_bar.configure(repository)
 	_navigation.configure(repository)
 	sync_from_store()
 
@@ -114,15 +121,15 @@ func configure(
 func sync_from_store() -> void:
 	if session == null or entity_id <= 0 or not session.runtime.model.note_portals.contains(entity_id):
 		return
-	_tabs = session.runtime.model.note_portals.get_workspace_tabs(entity_id)
-	if _tabs.is_empty():
+	var stored_tabs: PackedStringArray = session.runtime.model.note_portals.get_workspace_tabs(entity_id)
+	if stored_tabs.is_empty():
 		var fallback: String = session.runtime.model.note_portals.get_note_id(entity_id)
 		if not fallback.is_empty():
-			_tabs.append(fallback)
-	_active_tab = clampi(session.runtime.model.note_portals.get_workspace_active_index(entity_id), 0, maxi(0, _tabs.size() - 1))
+			stored_tabs.append(fallback)
+	_tabs.configure(stored_tabs, session.runtime.model.note_portals.get_workspace_active_index(entity_id))
 	_rebuild_tabs()
-	if not _tabs.is_empty():
-		_open_note(_tabs[_active_tab], false)
+	if not _tabs.active_note_id().is_empty():
+		_load_current_note(_tabs.active_note_id())
 	_refresh_navigation()
 
 
@@ -162,18 +169,19 @@ func _build_ui() -> void:
 	title_row.add_child(_title_label)
 	_preview_button = _mode_button("notes.mode.preview", MODE_PREVIEW)
 	title_row.add_child(_preview_button)
+	_hybrid_button = _mode_button("notes.mode.hybrid", MODE_HYBRID)
+	title_row.add_child(_hybrid_button)
 	_source_button = _mode_button("notes.mode.source", MODE_SOURCE)
 	title_row.add_child(_source_button)
 	_graph_button = _mode_button("notes.mode.graph", MODE_GRAPH)
 	title_row.add_child(_graph_button)
-	var tabs_clip: ScrollContainer = ScrollContainer.new()
-	tabs_clip.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	tabs_clip.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	tabs_clip.custom_minimum_size = Vector2(0.0, 36.0)
-	top_stack.add_child(tabs_clip)
-	_tabs_row = HBoxContainer.new()
-	_tabs_row.add_theme_constant_override("separation", 4)
-	tabs_clip.add_child(_tabs_row)
+	_tab_bar = NoteWorkspaceTabBar.new()
+	_tab_bar.custom_minimum_size = Vector2(0.0, 36.0)
+	_tab_bar.tab_activated.connect(_activate_tab)
+	_tab_bar.tab_closed.connect(_close_tab)
+	_tab_bar.history_back_requested.connect(_navigate_tab_history_back)
+	_tab_bar.history_forward_requested.connect(_navigate_tab_history_forward)
+	top_stack.add_child(_tab_bar)
 
 	var body: HBoxContainer = HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -282,12 +290,15 @@ func _build_ui() -> void:
 	content.add_child(_graph_host)
 	_graph = NotesGraphCanvas.new()
 	_graph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_graph.note_open_requested.connect(func(note_id: String) -> void: _open_note(note_id, true))
+	_graph.note_open_requested.connect(func(note_id: String) -> void:
+		_open_note(note_id, true)
+		_set_mode(MODE_HYBRID)
+	)
 	_graph.relation_create_requested.connect(_create_relation)
 	_graph.relation_remove_requested.connect(_remove_relation)
 	_graph_host.add_child(_graph)
 	_build_graph_toolbar()
-	_set_mode(MODE_PREVIEW)
+	_set_mode(MODE_HYBRID)
 
 
 func _build_graph_toolbar() -> void:
@@ -333,6 +344,18 @@ func _build_graph_toolbar() -> void:
 		hop_button.pressed.connect(_set_graph_hops.bind(hops))
 		_graph_hop_buttons.append(hop_button)
 		row.add_child(hop_button)
+	var cursor_button: Button = Button.new()
+	NotLightL10n.bind_text(cursor_button, "spatial_navigation.cursor_pan")
+	cursor_button.theme_type_variation = "GhostButton"
+	cursor_button.toggle_mode = true
+	cursor_button.focus_mode = Control.FOCUS_NONE
+	cursor_button.set_pressed_no_signal(_graph.is_cursor_navigation_enabled())
+	cursor_button.pressed.connect(func() -> void: _graph.set_cursor_navigation_enabled(cursor_button.button_pressed))
+	_graph.cursor_navigation_changed.connect(func(enabled: bool) -> void:
+		if is_instance_valid(cursor_button):
+			cursor_button.set_pressed_no_signal(enabled)
+	)
+	row.add_child(cursor_button)
 	var reset_button: Button = Button.new()
 	reset_button.icon = load("res://assets/icons/reset.svg") as Texture2D
 	reset_button.theme_type_variation = "CompactIconButton"
@@ -372,6 +395,7 @@ func _refresh_graph_toolbar() -> void:
 func _mode_button(key: String, mode: int) -> Button:
 	var button: Button = Button.new()
 	NotLightL10n.bind_text(button, key)
+	NotLightL10n.bind_tooltip(button, key + ".hint")
 	button.theme_type_variation = "GhostButton"
 	button.toggle_mode = true
 	button.focus_mode = Control.FOCUS_NONE
@@ -393,20 +417,27 @@ func _focus_source_offset(source_offset: int) -> void:
 
 func _set_mode(mode: int) -> void:
 	_flush_preview()
-	if _mode == MODE_PREVIEW and mode != MODE_PREVIEW:
-		_preview.deactivate_module_embeds()
-	if _mode == MODE_SOURCE and mode != MODE_SOURCE:
+	var next_mode: int = NoteWorkspaceMode.normalize(mode)
+	var was_rendered: bool = NoteWorkspaceMode.is_rendered(_mode)
+	var will_be_rendered: bool = NoteWorkspaceMode.is_rendered(next_mode)
+	if was_rendered and not will_be_rendered:
+		_preview.deactivate_live_surfaces()
+	if _mode == MODE_SOURCE and next_mode != MODE_SOURCE:
 		_flush_source()
-	_mode = clampi(mode, MODE_PREVIEW, MODE_GRAPH)
+	_mode = next_mode
+	_preview.set_hybrid_editing_enabled(_mode == MODE_HYBRID)
 	if _preview_host == null:
 		return
-	_preview_host.visible = _mode == MODE_PREVIEW
+	_preview_host.visible = will_be_rendered
 	_source_host.visible = _mode == MODE_SOURCE
 	_graph_host.visible = _mode == MODE_GRAPH
 	_preview_button.set_pressed_no_signal(_mode == MODE_PREVIEW)
+	_hybrid_button.set_pressed_no_signal(_mode == MODE_HYBRID)
 	_source_button.set_pressed_no_signal(_mode == MODE_SOURCE)
 	_graph_button.set_pressed_no_signal(_mode == MODE_GRAPH)
-	if _mode == MODE_GRAPH:
+	if will_be_rendered:
+		_preview.set_markdown(_current_content)
+	elif _mode == MODE_GRAPH:
 		_apply_graph_scope()
 		_graph.call_deferred("fit_all")
 
@@ -416,26 +447,14 @@ func _open_note(note_id: String, new_tab: bool) -> void:
 		return
 	_flush_preview()
 	_flush_source()
-	if new_tab:
-		var existing: int = _tabs.find(note_id)
-		if existing < 0:
-			if _tabs.size() >= NotePortalStore.MAX_WORKSPACE_TABS:
-				surface_error.emit(NotLightL10n.text("notes.tabs.limit", {"count": NotePortalStore.MAX_WORKSPACE_TABS}))
-				return
-			_tabs.append(note_id)
-			existing = _tabs.size() - 1
-		_active_tab = existing
-	else:
-		if _tabs.is_empty():
-			_tabs.append(note_id)
-			_active_tab = 0
-		else:
-			_tabs[_active_tab] = note_id
-			_tabs = _deduplicate_tabs(_tabs, _active_tab)
-			_active_tab = maxi(0, _tabs.find(note_id))
+	var result: int = _tabs.open(note_id, new_tab)
+	if result == NoteWorkspaceTabSession.OPEN_LIMIT_REACHED:
+		surface_error.emit(NotLightL10n.text("notes.tabs.limit", {"count": NoteWorkspaceContract.MAX_TABS}))
+		return
 	_commit_workspace_state()
 	_rebuild_tabs()
-	_load_current_note(note_id)
+	if note_id != _current_note_id:
+		_load_current_note(note_id)
 
 
 func _load_current_note(note_id: String) -> void:
@@ -459,78 +478,55 @@ func _load_current_note(note_id: String) -> void:
 
 
 func _rebuild_tabs() -> void:
-	if _tabs_row == null:
-		return
-	for child: Node in _tabs_row.get_children():
-		child.queue_free()
-	for index: int in range(_tabs.size()):
-		var note_id: String = _tabs[index]
-		var note: Dictionary = repository.get_note(note_id) if repository != null else {}
-		var title: String = str(note.get("display_name", NotLightL10n.text("notes.untitled")))
-		var tab: Button = Button.new()
-		tab.text = title
-		tab.theme_type_variation = "NoteActiveTabButton" if index == _active_tab else "NoteTabButton"
-		tab.focus_mode = Control.FOCUS_NONE
-		tab.custom_minimum_size = Vector2(88.0, 30.0)
-		tab.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		tab.pressed.connect(_activate_tab.bind(index))
-		_tabs_row.add_child(tab)
-		if _tabs.size() > 1:
-			var close: Button = Button.new()
-			close.icon = load("res://assets/icons/close.svg") as Texture2D
-			close.theme_type_variation = "CompactIconButton"
-			close.custom_minimum_size = Vector2(27.0, 27.0)
-			close.focus_mode = Control.FOCUS_NONE
-			NotLightL10n.bind_tooltip(close, "notes.tabs.close")
-			close.pressed.connect(_close_tab.bind(index))
-			_tabs_row.add_child(close)
+	if _tab_bar != null:
+		_tab_bar.set_state(_tabs.tabs(), _tabs.active_index())
+		_tab_bar.set_navigation_state(_tabs.can_go_back(), _tabs.can_go_forward())
 
 
 func _activate_tab(index: int) -> void:
-	if index < 0 or index >= _tabs.size() or index == _active_tab:
-		return
 	_flush_preview()
 	_flush_source()
-	_active_tab = index
+	if not _tabs.activate(index):
+		return
 	_commit_workspace_state()
 	_rebuild_tabs()
-	_load_current_note(_tabs[_active_tab])
+	_load_current_note(_tabs.active_note_id())
 
 
 func _close_tab(index: int) -> void:
-	if _tabs.size() <= 1 or index < 0 or index >= _tabs.size():
-		return
 	_flush_preview()
 	_flush_source()
-	_tabs.remove_at(index)
-	if index < _active_tab:
-		_active_tab -= 1
-	elif index == _active_tab:
-		_active_tab = mini(_active_tab, _tabs.size() - 1)
+	if not _tabs.close(index):
+		return
 	_commit_workspace_state()
 	_rebuild_tabs()
-	_load_current_note(_tabs[_active_tab])
+	_load_current_note(_tabs.active_note_id())
+
+
+func _navigate_tab_history_back() -> void:
+	_flush_preview()
+	_flush_source()
+	if not _tabs.go_back():
+		return
+	_commit_workspace_state()
+	_rebuild_tabs()
+	_load_current_note(_tabs.active_note_id())
+
+
+func _navigate_tab_history_forward() -> void:
+	_flush_preview()
+	_flush_source()
+	if not _tabs.go_forward():
+		return
+	_commit_workspace_state()
+	_rebuild_tabs()
+	_load_current_note(_tabs.active_note_id())
 
 
 func _commit_workspace_state() -> void:
 	if session == null or entity_id <= 0:
 		return
-	session.runtime.model.note_portals.set_workspace_state(entity_id, _tabs, _active_tab)
-
-
-func _deduplicate_tabs(source: PackedStringArray, preferred_index: int) -> PackedStringArray:
-	var result: PackedStringArray = PackedStringArray()
-	var seen: Dictionary = {}
-	var preferred: String = source[preferred_index] if preferred_index >= 0 and preferred_index < source.size() else ""
-	for index: int in range(source.size()):
-		var value: String = source[index]
-		if value.is_empty() or seen.has(value):
-			continue
-		seen[value] = true
-		result.append(value)
-	if not preferred.is_empty() and result.find(preferred) < 0:
-		result.append(preferred)
-	return result
+	session.runtime.model.note_portals.set_workspace_state(entity_id, _tabs.tabs(), _tabs.active_index())
 
 
 func _refresh_navigation() -> void:
@@ -551,6 +547,7 @@ func _create_note_from_sidebar() -> void:
 		return
 	_refresh_navigation()
 	_open_note(note_id, true)
+	_set_mode(MODE_HYBRID)
 
 
 func _toggle_folder_create() -> void:
@@ -599,10 +596,12 @@ func _on_navigation_note_selected(note_id: String) -> void:
 	if note_id == _current_note_id:
 		return
 	_open_note(note_id, false)
+	_set_mode(MODE_HYBRID)
 
 
 func _on_navigation_note_open_requested(note_id: String, open_in_new_tab: bool) -> void:
-	_open_note(note_id, true if open_in_new_tab else false)
+	_open_note(note_id, open_in_new_tab)
+	_set_mode(MODE_HYBRID)
 
 
 func _on_navigation_note_move_requested(note_id: String, folder_id: String) -> void:
@@ -644,19 +643,28 @@ func _flush_source() -> void:
 
 func _flush_preview() -> void:
 	if _preview != null:
+		if not _current_note_id.is_empty() and repository != null and repository.contains(_current_note_id):
+			_view_memory.capture(_current_note_id, _preview, _source)
 		_preview.flush_pending_edits()
 
 
-func _on_preview_replace_requested(start_offset: int, end_offset: int, replacement: String, keep_live_editor: bool) -> void:
+func _on_preview_replace_requested(start_offset: int, end_offset: int, replacement: String, keep_live_editor: bool, expected_source: String) -> void:
 	if repository == null or _current_note_id.is_empty():
 		return
 	if start_offset < 0 or end_offset < start_offset or end_offset > _current_content.length():
 		surface_error.emit(NotLightL10n.text("notes.error.stale_edit"))
+		_preview.set_markdown(_current_content)
 		return
-	_current_content = _current_content.substr(0, start_offset) + replacement + _current_content.substr(end_offset)
-	if not repository.request_save(_current_note_id, _current_content):
+	if _current_content.substr(start_offset, end_offset - start_offset) != expected_source:
+		surface_error.emit(NotLightL10n.text("notes.error.stale_edit"))
+		_preview.set_markdown(_current_content)
+		return
+	var next_content: String = _current_content.substr(0, start_offset) + replacement + _current_content.substr(end_offset)
+	if not repository.request_save(_current_note_id, next_content):
 		surface_error.emit(repository.get_last_error())
+		_preview.set_markdown(_current_content)
 		return
+	_current_content = next_content
 	if not keep_live_editor:
 		_preview.set_markdown(_current_content)
 	_source_loading = true
@@ -664,12 +672,13 @@ func _on_preview_replace_requested(start_offset: int, end_offset: int, replaceme
 	_source_loading = false
 
 
-func _open_wikilink(target: String) -> void:
+func _open_wikilink(target: String, open_in_new_tab: bool) -> void:
 	if repository == null:
 		return
 	var note_id: String = repository.resolve_title(target)
 	if not note_id.is_empty():
-		_open_note(note_id, true)
+		_open_note(note_id, open_in_new_tab)
+		_set_mode(MODE_HYBRID)
 
 
 func _create_relation(source_id: String, target_id: String) -> void:
@@ -686,6 +695,10 @@ func _on_asset_preview_requested(asset_id: String) -> void:
 	asset_preview_requested.emit(asset_id)
 
 
+func _on_video_extract_requested(asset_id: String, mode: int, position_seconds: float) -> void:
+	video_extract_requested.emit(asset_id, mode, position_seconds)
+
+
 func _on_content_loaded(note_id: String, content: String) -> void:
 	if note_id == _current_note_id:
 		_apply_content(note_id, content)
@@ -700,7 +713,8 @@ func _apply_content(note_id: String, content: String) -> void:
 	_source.text = content
 	_source_loading = false
 	_source_dirty = false
-	_preview.set_markdown(content, false)
+	_preview.set_markdown_progressive(content, false)
+	_view_memory.restore(note_id, _preview, _source)
 
 
 func _on_content_load_failed(note_id: String, message: String) -> void:
@@ -724,19 +738,22 @@ func _on_note_changed(note_id: String) -> void:
 
 
 func _on_notes_changed() -> void:
-	var valid_tabs: PackedStringArray = PackedStringArray()
-	for note_id: String in _tabs:
-		if repository != null and repository.contains(note_id):
-			valid_tabs.append(note_id)
-	if valid_tabs.is_empty() and repository != null:
-		var notes: Array[Dictionary] = repository.list_notes()
-		if not notes.is_empty():
-			valid_tabs.append(str(notes[0].get("id", "")))
-	if valid_tabs != _tabs and not valid_tabs.is_empty():
-		_tabs = valid_tabs
-		_active_tab = clampi(_active_tab, 0, _tabs.size() - 1)
+	var valid_ids: PackedStringArray = PackedStringArray()
+	if repository != null:
+		for note: Dictionary in repository.list_notes():
+			var note_id: String = str(note.get("id", ""))
+			if not note_id.is_empty():
+				valid_ids.append(note_id)
+	_view_memory.retain(valid_ids)
+	var changed: bool = _tabs.retain(valid_ids)
+	if _tabs.active_note_id().is_empty() and not valid_ids.is_empty():
+		_tabs.open(valid_ids[0], false)
+		changed = true
+	if changed:
 		_commit_workspace_state()
-		_load_current_note(_tabs[_active_tab])
+		var active_note_id: String = _tabs.active_note_id()
+		if not active_note_id.is_empty() and active_note_id != _current_note_id:
+			_load_current_note(active_note_id)
 	_rebuild_tabs()
 	_refresh_navigation()
 

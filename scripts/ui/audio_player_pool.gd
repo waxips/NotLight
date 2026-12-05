@@ -84,6 +84,10 @@ func activate(entity_id: int, asset_id: String) -> bool:
 		"bounds_size": Vector2.ZERO,
 	}
 	_update_player_layout(entity_id, player)
+	# Child Containers can report their final minimum size one layout pass after the
+	# player is first materialized. Recenter once after that pass so first activation
+	# and warm reactivation project to exactly the same board rectangle.
+	call_deferred("_refresh_player_layout_deferred", entity_id)
 	return true
 
 
@@ -105,6 +109,76 @@ func deactivate_all() -> void:
 
 func active_count() -> int:
 	return _players.size()
+
+
+
+func is_active(entity_id: int) -> bool:
+	return _players.has(entity_id) and is_instance_valid(_players[entity_id])
+
+
+func playback_duration(entity_id: int) -> float:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	return player.playback_duration() if player != null else 0.0
+
+
+func playback_position(entity_id: int) -> float:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	return player.playback_position() if player != null else 0.0
+
+
+func seek_to(entity_id: int, seconds: float) -> bool:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	return player != null and player.seek_to(seconds)
+
+
+func volume_normalized(entity_id: int) -> float:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	return player.volume_normalized() if player != null else 0.0
+
+
+func set_volume_normalized(entity_id: int, value: float) -> bool:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	return player != null and player.set_volume_normalized(value)
+
+
+func toggle_playback(entity_id: int, asset_id: String) -> bool:
+	if is_active(entity_id):
+		var player: AudioBoardPlayer = _player_for(entity_id)
+		if player == null:
+			return false
+		player.toggle_play()
+		return true
+	return activate(entity_id, asset_id)
+
+
+func toggle_repeat(entity_id: int) -> bool:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	if player == null:
+		return false
+	return player.toggle_repeat()
+
+
+func set_repeat_enabled(entity_id: int, enabled: bool) -> bool:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	if player == null:
+		return false
+	player.set_repeat_enabled(enabled)
+	return true
+
+
+func _player_for(entity_id: int) -> AudioBoardPlayer:
+	if not _players.has(entity_id):
+		return null
+	var player: AudioBoardPlayer = _players[entity_id] as AudioBoardPlayer
+	return player if player != null and is_instance_valid(player) else null
+
+
+func _refresh_player_layout_deferred(entity_id: int) -> void:
+	var player: AudioBoardPlayer = _player_for(entity_id)
+	if player != null:
+		_update_player_layout(entity_id, player)
+
+
 
 
 
@@ -134,8 +208,9 @@ func _update_player_layout(entity_id: int, player: AudioBoardPlayer) -> void:
 		player.visible = false
 		return
 	var screen_rect: Rect2 = BoardLiveSurfaceProjection.projected_rect(board_view, bounds)
+	var rotation: float = board_view._runtime.model.transforms.get_rotation(entity_id)
 	var viewport_rect: Rect2 = Rect2(Vector2.ZERO, size).grow(80.0)
-	player.visible = screen_rect.intersects(viewport_rect)
+	player.visible = BoardLiveSurfaceProjection.projected_aabb(board_view, bounds, rotation).intersects(viewport_rect)
 	if not player.visible:
 		return
 
@@ -156,9 +231,11 @@ func _update_player_layout(entity_id: int, player: AudioBoardPlayer) -> void:
 			maxf(1.0, bounds.size.x * layout_zoom),
 			maxf(1.0, bounds.size.y * layout_zoom)
 		)
-		player.pivot_offset = Vector2.ZERO
+		player.pivot_offset = player.size * 0.5
 	player.scale = Vector2.ONE * transform_scale
-	player.position = screen_rect.position
+	player.rotation = rotation
+	player.pivot_offset = player.size * 0.5
+	player.position = BoardLiveSurfaceProjection.centered_control_position(screen_rect, player.size)
 	player.set_inline_screen_size(screen_rect.size)
 
 

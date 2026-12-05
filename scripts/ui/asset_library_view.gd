@@ -9,6 +9,9 @@ signal asset_insert_requested(asset_id: String)
 signal note_workspace_insert_requested(asset_id: String)
 signal asset_preview_requested(asset_id: String)
 signal notes_graph_requested
+signal resource_graph_requested
+signal spatial_requested
+signal feed_requested
 
 var compact_mode: bool = false
 var library: AssetLibraryService
@@ -65,6 +68,8 @@ var _progress_label: Label
 var _progress_bar: ProgressBar
 var _import_cancel_button: Button
 var _load_more_button: Button
+var _scroll: ScrollContainer
+var _cursor_navigation: CursorSpatialNavigation = CursorSpatialNavigation.new()
 var _search_debounce: Timer
 var _selected_folder_id: String = AssetLibraryService.FOLDER_ANY
 var _pending_asset_id: String = ""
@@ -73,6 +78,11 @@ var _pending_folder_parent_id: String = ""
 var _folder_dialog_mode: int = 0
 var _cleanup_stage: int = 0
 var _visible_asset_limit: int = 120
+var _refresh_pending: bool = false
+var _folders_refresh_pending: bool = false
+var _card_materialization_queue: Array[Dictionary] = []
+var _card_materialization_index: int = 0
+var _card_materialization_total: int = 0
 
 const FULL_PAGE_SIZE: int = 120
 const COMPACT_PAGE_SIZE: int = 48
@@ -85,6 +95,7 @@ const FULL_CARD_SEPARATION: float = 12.0
 const FULL_GRID_CONTENT_GUTTER: float = 28.0
 const FULL_MIN_COLUMNS_WITH_INSPECTOR: int = 2
 const FULL_MIN_COLUMNS_WITH_FOLDER_AND_INSPECTOR: int = 3
+const CARD_MATERIALIZATION_BATCH: int = 10
 const FOLDER_DIALOG_NONE: int = 0
 const FOLDER_DIALOG_CREATE: int = 1
 const FOLDER_DIALOG_RENAME: int = 2
@@ -92,8 +103,12 @@ const FOLDER_DIALOG_RENAME: int = 2
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	focus_mode = Control.FOCUS_ALL
 	clip_contents = true
 	_visible_asset_limit = COMPACT_PAGE_SIZE if compact_mode else FULL_PAGE_SIZE
+	_cursor_navigation.configure(Vector2(0.0, 1.0))
+	_cursor_navigation.set_enabled(false)
+	set_process(false)
 	_build_ui()
 	_build_dialogs()
 	_search_debounce = Timer.new()
@@ -114,6 +129,18 @@ func set_compact_mode(enabled: bool) -> void:
 	compact_mode = enabled
 
 
+func resume_deferred_refresh() -> void:
+	# A retained Hub can stay hidden for a long board session. Service signals still
+	# arrive while hidden, so defer expensive card/tree materialization until the
+	# view becomes relevant again.
+	if _folders_refresh_pending:
+		_folders_refresh_pending = false
+		_refresh_folders()
+	elif _refresh_pending:
+		_refresh_pending = false
+		_refresh()
+
+
 func configure(
 	asset_library: AssetLibraryService,
 	cache: ImageAssetCache = null,
@@ -130,7 +157,13 @@ func configure(
 	audio_media = audio_service
 	pdf_media = pdf_service
 	pdf_optimizer = pdf_optimization_service
+	if settings != null and settings.settings_changed.is_connected(_on_settings_changed):
+		settings.settings_changed.disconnect(_on_settings_changed)
 	settings = app_settings
+	if settings != null:
+		_cursor_navigation.set_speed_scale(float(settings.get_snapshot().get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)))
+		if not settings.settings_changed.is_connected(_on_settings_changed):
+			settings.settings_changed.connect(_on_settings_changed)
 	portable_packages = package_service
 	_apply_page_budget()
 	if _inspector != null:
@@ -143,6 +176,8 @@ func configure(
 		library.library_changed.connect(_on_library_changed)
 	if not library.asset_metadata_changed.is_connected(_on_asset_metadata_changed):
 		library.asset_metadata_changed.connect(_on_asset_metadata_changed)
+	if not library.asset_like_changed.is_connected(_on_asset_like_changed):
+		library.asset_like_changed.connect(_on_asset_like_changed)
 	if not library.folders_changed.is_connected(_refresh_folders):
 		library.folders_changed.connect(_refresh_folders)
 	if not library.references_changed.is_connected(_refresh):
@@ -170,9 +205,158 @@ func configure(
 	_refresh()
 
 
+func focus_context() -> void:
+	grab_focus()
+
+
 func focus_search() -> void:
 	if _search_edit != null:
 		_search_edit.grab_focus()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not compact_mode or not is_visible_in_tree() or event is not InputEventKey:
+		return
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_ESCAPE:
+		request_close.emit()
+		get_viewport().set_input_as_handled()
+
+
+func get_selected_asset_id() -> String:
+	return _selected_asset_id
+
+
+func get_preview_sequence_ids() -> PackedStringArray:
+	# The preview sequence intentionally exposes only media kinds handled by
+	# AssetPreviewOverlay. Notes keep their own workspace navigation semantics.
+	var result: PackedStringArray = PackedStringArray()
+	if library == null:
+		return result
+	for asset_id: String in _current_asset_order:
+		var asset: Dictionary = library.get_asset(asset_id)
+		var kind: int = int(asset.get("kind", AssetKinds.OTHER))
+		if kind in [AssetKinds.IMAGE, AssetKinds.PDF, AssetKinds.VIDEO, AssetKinds.AUDIO]:
+			result.append(asset_id)
+	return result
+
+
+func clear_interaction_selection() -> bool:
+	var had_selection: bool = not _selected_asset_id.is_empty() or not _selected_asset_ids.is_empty()
+	_selected_asset_id = ""
+	_clear_bulk_selection(false)
+	_refresh_card_selection()
+	_refresh_bulk_bar()
+	return had_selection
+
+
+func is_cursor_navigation_enabled() -> bool:
+	return _cursor_navigation.enabled
+
+
+func set_spatial_input_suspended(suspended: bool) -> void:
+	_cursor_navigation.set_input_suspended(suspended)
+	_update_processing_state()
+
+
+func action_toggle_cursor_navigation() -> bool:
+	if not compact_mode or _scroll == null:
+		return false
+	_cursor_navigation.toggle_enabled()
+	_update_processing_state()
+	return true
+
+
+func action_reset_filters() -> bool:
+	if _kind_filter == null or _usage_filter == null:
+		return false
+	var kind_index: int = _find_option_metadata(_kind_filter, AssetKinds.ANY)
+	var usage_index: int = _find_option_metadata(_usage_filter, AssetLibraryService.USAGE_ALL)
+	if kind_index < 0 or usage_index < 0:
+		return false
+	_kind_filter.select(kind_index)
+	_usage_filter.select(usage_index)
+	_reset_paging_and_refresh()
+	return true
+
+
+func _find_option_metadata(option: OptionButton, value: int) -> int:
+	if option == null:
+		return -1
+	for index: int in range(option.item_count):
+		if int(option.get_item_metadata(index)) == value:
+			return index
+	return -1
+
+
+func action_set_kind_filter(kind: int) -> bool:
+	if _kind_filter == null:
+		return false
+	for index: int in range(_kind_filter.item_count):
+		if int(_kind_filter.get_item_metadata(index)) == kind:
+			_kind_filter.select(index)
+			_reset_paging_and_refresh()
+			return true
+	return false
+
+
+func action_set_usage_filter(usage: int) -> bool:
+	if _usage_filter == null:
+		return false
+	for index: int in range(_usage_filter.item_count):
+		if int(_usage_filter.get_item_metadata(index)) == usage:
+			_usage_filter.select(index)
+			_reset_paging_and_refresh()
+			return true
+	return false
+
+
+func select_interaction_asset(asset_id: String) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or library == null or library.get_asset(clean_id).is_empty():
+		return false
+	if _selected_asset_id == clean_id:
+		return true
+	_selected_asset_id = clean_id
+	_refresh_card_selection()
+	return true
+
+
+func open_import_dialog() -> void:
+	_open_import_dialog()
+
+
+func _process(delta: float) -> void:
+	if not _card_materialization_queue.is_empty():
+		if is_visible_in_tree():
+			_materialize_next_card_batch()
+		else:
+			_cancel_card_materialization(true)
+	if not compact_mode or not _cursor_navigation.enabled or _scroll == null or not is_visible_in_tree():
+		_update_processing_state()
+		return
+	var rect: Rect2 = _scroll.get_global_rect()
+	var mouse: Vector2 = get_viewport().get_mouse_position()
+	if not rect.has_point(mouse):
+		_cursor_navigation.sample(rect.get_center(), rect)
+		_update_processing_state()
+		return
+	var displacement: Vector2 = _cursor_navigation.displacement(mouse, rect, delta)
+	if absf(displacement.y) > 0.01:
+		var bar: VScrollBar = _scroll.get_v_scroll_bar()
+		var maximum: float = maxf(0.0, bar.max_value - bar.page) if bar != null else 0.0
+		_scroll.scroll_vertical = int(round(clampf(float(_scroll.scroll_vertical) + displacement.y, 0.0, maximum)))
+	_update_processing_state()
+
+
+func _update_processing_state() -> void:
+	var needs_cards: bool = not _card_materialization_queue.is_empty()
+	var needs_cursor: bool = compact_mode and _cursor_navigation.is_input_active()
+	set_process(needs_cards or needs_cursor)
+
+
+func _on_settings_changed(snapshot: Dictionary) -> void:
+	_cursor_navigation.set_speed_scale(float(snapshot.get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)))
 
 
 func _build_ui() -> void:
@@ -237,6 +421,18 @@ func _build_header(parent: VBoxContainer) -> void:
 		import_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		import_button.pressed.connect(_open_import_dialog)
 		parent.add_child(import_button)
+		var feed_button: Button = _make_feed_button()
+		feed_button.custom_minimum_size = Vector2(0.0, 38.0)
+		parent.add_child(feed_button)
+		var spatial_button: Button = _make_spatial_button()
+		spatial_button.custom_minimum_size = Vector2(0.0, 38.0)
+		parent.add_child(spatial_button)
+		var resource_graph_button: Button = Button.new()
+		NotLightL10n.bind_text(resource_graph_button, "resource_graph.open")
+		resource_graph_button.theme_type_variation = "GhostButton"
+		resource_graph_button.custom_minimum_size = Vector2(0.0, 38.0)
+		resource_graph_button.pressed.connect(func() -> void: resource_graph_requested.emit())
+		parent.add_child(resource_graph_button)
 		var graph_button: Button = Button.new()
 		NotLightL10n.bind_text(graph_button, "notes.graph.open")
 		graph_button.theme_type_variation = "GhostButton"
@@ -270,6 +466,18 @@ func _build_header(parent: VBoxContainer) -> void:
 	import_button.custom_minimum_size = Vector2(154.0, 40.0)
 	import_button.pressed.connect(_open_import_dialog)
 	row.add_child(import_button)
+	var feed_button: Button = _make_feed_button()
+	feed_button.custom_minimum_size = Vector2(106.0, 40.0)
+	row.add_child(feed_button)
+	var spatial_button: Button = _make_spatial_button()
+	spatial_button.custom_minimum_size = Vector2(168.0, 40.0)
+	row.add_child(spatial_button)
+	var resource_graph_button: Button = Button.new()
+	NotLightL10n.bind_text(resource_graph_button, "resource_graph.open")
+	resource_graph_button.theme_type_variation = "GhostButton"
+	resource_graph_button.custom_minimum_size = Vector2(142.0, 40.0)
+	resource_graph_button.pressed.connect(func() -> void: resource_graph_requested.emit())
+	row.add_child(resource_graph_button)
 	var graph_button: Button = Button.new()
 	NotLightL10n.bind_text(graph_button, "notes.graph.open")
 	graph_button.theme_type_variation = "GhostButton"
@@ -285,6 +493,26 @@ func _build_header(parent: VBoxContainer) -> void:
 	_refresh_exchange_menu_labels()
 	_exchange_button.get_popup().id_pressed.connect(_on_exchange_menu_action)
 	row.add_child(_exchange_button)
+
+
+func _make_feed_button() -> Button:
+	var button: Button = Button.new()
+	NotLightL10n.bind_text(button, "feed.open")
+	NotLightL10n.bind_tooltip(button, "feed.open_help")
+	button.icon = load("res://assets/icons/feed.svg") as Texture2D
+	button.theme_type_variation = "GhostButton"
+	button.pressed.connect(func() -> void: feed_requested.emit())
+	return button
+
+
+func _make_spatial_button() -> Button:
+	var button: Button = Button.new()
+	NotLightL10n.bind_text(button, "spatial_library.open")
+	NotLightL10n.bind_tooltip(button, "spatial_library.open_help")
+	button.icon = load("res://assets/icons/workspace.svg") as Texture2D
+	button.theme_type_variation = "GhostButton"
+	button.pressed.connect(func() -> void: spatial_requested.emit())
+	return button
 
 
 func _build_filters(parent: VBoxContainer) -> void:
@@ -509,15 +737,15 @@ func _build_asset_area(parent: HBoxContainer) -> void:
 		area.add_child(_count_label)
 	else:
 		_build_bulk_bar(area)
-	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	area.add_child(scroll)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	area.add_child(_scroll)
 	var margin: MarginContainer = MarginContainer.new()
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	margin.add_theme_constant_override("margin_right", 8)
 	margin.add_theme_constant_override("margin_bottom", 8)
-	scroll.add_child(margin)
+	_scroll.add_child(margin)
 	var stack: VBoxContainer = VBoxContainer.new()
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stack.add_theme_constant_override("separation", 12)
@@ -755,6 +983,11 @@ func _build_dialogs() -> void:
 func _refresh() -> void:
 	if library == null or _grid == null:
 		return
+	if not is_visible_in_tree():
+		_refresh_pending = true
+		return
+	_refresh_pending = false
+	_cancel_card_materialization(false)
 	for child: Node in _grid.get_children():
 		_grid.remove_child(child)
 		child.queue_free()
@@ -777,35 +1010,16 @@ func _refresh() -> void:
 	var total: int = int(page.get("total", 0))
 	_current_asset_order = PackedStringArray()
 	_prune_bulk_selection()
-	var shown: int = 0
 	for raw_asset: Variant in raw_assets:
 		if raw_asset is not Dictionary:
 			continue
-		var card: AssetLibraryCard = AssetLibraryCard.new()
-		card.rename_requested.connect(_open_rename_asset_dialog)
-		card.move_requested.connect(_open_move_asset_dialog)
-		card.delete_requested.connect(_open_delete_asset_dialog)
-		card.insert_requested.connect(func(asset_id: String) -> void: asset_insert_requested.emit(asset_id))
-		card.workspace_insert_requested.connect(func(asset_id: String) -> void: note_workspace_insert_requested.emit(asset_id))
-		card.message_requested.connect(func(message: String) -> void: _show_error(message, false))
-		card.inspect_requested.connect(_open_inspector)
-		card.preview_requested.connect(func(asset_id: String) -> void: asset_preview_requested.emit(asset_id))
-		card.bulk_select_requested.connect(_on_bulk_select_requested)
-		_grid.add_child(card)
-		card.configure(raw_asset as Dictionary, not compact_mode, compact_mode, image_cache, video_media, audio_media, pdf_media, pdf_optimizer, not compact_mode)
-		_current_asset_order.append(card.asset_id)
-		var bulk_selected: bool = _selected_asset_ids.has(card.asset_id)
-		card.set_bulk_selected(bulk_selected)
-		card.set_selected(card.asset_id == _selected_asset_id or bulk_selected)
-		shown += 1
-	_count_label.text = (
-		NotLightL10n.text("library.resources", {"count": total})
-		if shown >= total
-		else NotLightL10n.text("library.resources_shown", {"shown": shown, "total": total})
-	)
-	if _load_more_button != null:
-		_load_more_button.visible = shown < total
-		_load_more_button.text = NotLightL10n.text("common.show_more_remaining", {"count": maxi(0, total - shown)})
+		var record: Dictionary = raw_asset as Dictionary
+		_card_materialization_queue.append(record)
+		var queued_id: String = str(record.get("id", "")).strip_edges()
+		if not queued_id.is_empty():
+			_current_asset_order.append(queued_id)
+	_card_materialization_total = total
+	_card_materialization_index = 0
 	var empty: bool = total == 0
 	_grid.visible = not empty
 	_empty_panel.visible = empty
@@ -817,9 +1031,73 @@ func _refresh() -> void:
 		else:
 			NotLightL10n.bind_text(_empty_title, "common.nothing_found")
 			NotLightL10n.bind_text(_empty_description, "library.search_empty")
+	else:
+		# Materialize only a small first slice synchronously so switching to the
+		# Library paints immediately. Remaining cards are spread over process frames;
+		# this also staggers disk thumbnail/cache requests instead of issuing up to 120
+		# retained media requests in one UI callback.
+		_materialize_next_card_batch()
 	_update_stats()
 	_refresh_bulk_bar()
 	_update_grid_columns()
+	_update_processing_state()
+
+
+func _materialize_next_card_batch() -> void:
+	if _grid == null or _card_materialization_queue.is_empty():
+		_update_processing_state()
+		return
+	var end_index: int = mini(_card_materialization_index + CARD_MATERIALIZATION_BATCH, _card_materialization_queue.size())
+	for index: int in range(_card_materialization_index, end_index):
+		_materialize_asset_card(_card_materialization_queue[index])
+	_card_materialization_index = end_index
+	var page_count: int = _card_materialization_queue.size()
+	var shown: int = _card_materialization_index
+	_count_label.text = (
+		NotLightL10n.text("library.resources", {"count": _card_materialization_total})
+		if shown >= _card_materialization_total
+		else NotLightL10n.text("library.resources_shown", {"shown": shown, "total": _card_materialization_total})
+	)
+	if _load_more_button != null:
+		_load_more_button.visible = page_count >= _visible_asset_limit and page_count < _card_materialization_total
+		_load_more_button.text = NotLightL10n.text("common.show_more_remaining", {"count": maxi(0, _card_materialization_total - page_count)})
+	if _card_materialization_index >= page_count:
+		_card_materialization_queue.clear()
+		_card_materialization_index = 0
+		_update_grid_columns()
+	_update_processing_state()
+
+
+func _materialize_asset_card(record: Dictionary) -> void:
+	if _grid == null:
+		return
+	var card: AssetLibraryCard = AssetLibraryCard.new()
+	card.rename_requested.connect(_open_rename_asset_dialog)
+	card.move_requested.connect(_open_move_asset_dialog)
+	card.delete_requested.connect(_open_delete_asset_dialog)
+	card.insert_requested.connect(func(asset_id: String) -> void: asset_insert_requested.emit(asset_id))
+	card.workspace_insert_requested.connect(func(asset_id: String) -> void: note_workspace_insert_requested.emit(asset_id))
+	card.message_requested.connect(func(message: String) -> void: _show_error(message, false))
+	card.inspect_requested.connect(_open_inspector)
+	card.preview_requested.connect(func(asset_id: String) -> void: asset_preview_requested.emit(asset_id))
+	card.bulk_select_requested.connect(_on_bulk_select_requested)
+	_grid.add_child(card)
+	card.configure(record, not compact_mode, compact_mode, image_cache, video_media, audio_media, pdf_media, pdf_optimizer, not compact_mode)
+	if compact_mode:
+		card.mouse_entered.connect(func() -> void: select_interaction_asset(card.asset_id))
+		card.focus_entered.connect(func() -> void: select_interaction_asset(card.asset_id))
+	var bulk_selected: bool = _selected_asset_ids.has(card.asset_id)
+	card.set_bulk_selected(bulk_selected)
+	card.set_selected(card.asset_id == _selected_asset_id or bulk_selected)
+
+
+func _cancel_card_materialization(mark_refresh_pending: bool) -> void:
+	_card_materialization_queue.clear()
+	_card_materialization_index = 0
+	_card_materialization_total = 0
+	if mark_refresh_pending:
+		_refresh_pending = true
+	_update_processing_state()
 
 
 func _reset_paging_and_refresh() -> void:
@@ -846,6 +1124,11 @@ func _on_search_text_changed(_text: String) -> void:
 func _refresh_folders() -> void:
 	if library == null:
 		return
+	if not is_visible_in_tree():
+		_folders_refresh_pending = true
+		_refresh_pending = true
+		return
+	_folders_refresh_pending = false
 	if _selected_folder_id != AssetLibraryService.FOLDER_ANY and not _selected_folder_id.is_empty():
 		var found: bool = false
 		for folder: Dictionary in library.list_folders():
@@ -1631,6 +1914,9 @@ func _add_kind_filter_item(label_text: String, kind: int) -> void:
 
 
 func _on_library_changed() -> void:
+	if not is_visible_in_tree():
+		_refresh_pending = true
+		return
 	_prune_bulk_selection()
 	_refresh_tag_filter()
 	if not _selected_asset_id.is_empty() and library.get_asset(_selected_asset_id).is_empty():
@@ -1642,9 +1928,23 @@ func _on_asset_metadata_changed(_asset_id: String) -> void:
 	# Description participates in Library search and tags participate in filtering,
 	# so metadata needs one targeted UI refresh. It intentionally does not fan out
 	# through the coarse library_changed signal to media/Notes/runtime consumers.
+	if not is_visible_in_tree():
+		_refresh_pending = true
+		return
 	_prune_bulk_selection()
 	_refresh_tag_filter()
 	_refresh()
+
+
+func _on_asset_like_changed(asset_id: String, liked: bool) -> void:
+	if _grid == null:
+		return
+	for child: Node in _grid.get_children():
+		if child is AssetLibraryCard:
+			var card: AssetLibraryCard = child as AssetLibraryCard
+			if card.asset_id == asset_id:
+				card.set_liked(liked)
+				return
 
 
 func _on_locale_changed(_locale: String) -> void:

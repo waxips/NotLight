@@ -7,6 +7,7 @@ var source_latex: String = ""
 var display_mode: int = FormulaStore.DEFAULT_DISPLAY_MODE
 var font_scale: float = FormulaStore.DEFAULT_FONT_SCALE
 var foreground: Color = FormulaStore.DEFAULT_FOREGROUND
+var math_document: Dictionary = {}
 var z_order: int = 0
 var created_entity_id: int = 0
 
@@ -17,7 +18,8 @@ func _init(
 	new_display_mode: int = FormulaStore.DEFAULT_DISPLAY_MODE,
 	new_font_scale: float = FormulaStore.DEFAULT_FONT_SCALE,
 	new_foreground: Color = FormulaStore.DEFAULT_FOREGROUND,
-	new_z_order: int = 0
+	new_z_order: int = 0,
+	new_math_document: Dictionary = {}
 ) -> void:
 	label = NotLightL10n.text("command.formula.create")
 	bounds = Rect2(new_bounds.position, Vector2(maxf(36.0, new_bounds.size.x), maxf(28.0, new_bounds.size.y)))
@@ -25,6 +27,7 @@ func _init(
 	display_mode = FormulaStore.normalize_display_mode(new_display_mode)
 	font_scale = clampf(new_font_scale, FormulaStore.MIN_FONT_SCALE, FormulaStore.MAX_FONT_SCALE)
 	foreground = new_foreground
+	math_document = MathContractV1.normalize_document(new_math_document)
 	z_order = new_z_order
 
 
@@ -41,7 +44,7 @@ func execute(runtime: BoardRuntime) -> bool:
 		if created_entity_id <= 0:
 			runtime.end_change_batch()
 			return false
-	var added: bool = runtime.model.formulas.add_formula(created_entity_id, source_latex, display_mode, font_scale, foreground)
+	var added: bool = runtime.model.formulas.add_formula(created_entity_id, source_latex, display_mode, font_scale, foreground, math_document)
 	if not added:
 		runtime.remove_entity(created_entity_id)
 	runtime.end_change_batch()

@@ -5,6 +5,9 @@ extends Node2D
 signal handoff_entities_ready(entity_ids: PackedInt64Array)
 
 const SPRAY_TEXTURE_SIZE: int = 24
+# Godot 4.4 builds the polyline AA feather in local draw units. Compensate
+# above 100% without a per-frame camera-dependent redraw or global MSAA.
+const AA_ZOOM_BUCKET_BASE: float = 1.32
 const MEDIUM_MAX_POINTS: int = 256
 const LOW_MAX_POINTS: int = 96
 const PLACEHOLDER_MAX_POINTS: int = 32
@@ -31,6 +34,7 @@ var _adaptive_source_points: int = 0
 var _adaptive_spray_particle_limit: int = 0
 var _effective_segment_budget: int = 160000
 var _zoom_bucket: int = 0
+var _antialias_scale: float = 1.0
 var _simplified_cache: Dictionary = {}
 var _spray_cache: Dictionary = {}
 var _spray_texture: Texture2D
@@ -47,10 +51,11 @@ func configure(board_runtime: BoardRuntime, telemetry_service: PerformanceTeleme
 	queue_redraw()
 
 
-func rebuild(candidate_ids: PackedInt64Array, zoom: float, lod_level: int = -1, zoom_bucket: int = -999) -> void:
+func rebuild(candidate_ids: PackedInt64Array, zoom: float, lod_level: int = -1, zoom_bucket: int = -999, antialias_scale: float = -1.0) -> void:
 	_visible_candidates = candidate_ids.duplicate()
 	zoom_value = maxf(zoom, 0.01)
 	_zoom_bucket = zoom_bucket
+	_antialias_scale = maxf(1.0, antialias_scale) if antialias_scale > 0.0 else antialias_scale_for_zoom(zoom_value)
 	if runtime != null:
 		_segment_budget = maxi(2000, runtime.render_policy.max_visible_stroke_segments)
 		_requested_lod_level = lod_level if lod_level >= 0 else int(runtime.render_policy.lod_for_zoom(zoom_value))
@@ -59,6 +64,8 @@ func rebuild(candidate_ids: PackedInt64Array, zoom: float, lod_level: int = -1, 
 
 
 func set_hidden_entity_ids(ids: Dictionary) -> void:
+	if hidden_entity_ids == ids:
+		return
 	hidden_entity_ids = ids.duplicate()
 	queue_redraw()
 
@@ -68,6 +75,19 @@ func set_handoff_watch_ids(ids: Dictionary) -> void:
 	# post-commit handoff confirm only the few newly committed strokes without
 	# allocating/reporting every rendered entity on ordinary board redraws.
 	_handoff_watch_ids = ids.duplicate()
+
+
+func get_antialias_scale() -> float:
+	return _antialias_scale
+
+
+static func antialias_scale_for_bucket(bucket: int) -> float:
+	return maxf(1.0, pow(AA_ZOOM_BUCKET_BASE, float(bucket)))
+
+
+static func antialias_scale_for_zoom(zoom: float) -> float:
+	var bucket: int = int(round(log(maxf(zoom, 0.01)) / log(AA_ZOOM_BUCKET_BASE)))
+	return antialias_scale_for_bucket(bucket)
 
 
 func get_last_segment_count() -> int:
@@ -140,6 +160,9 @@ func _draw() -> void:
 			continue
 		var bounds: Rect2 = runtime.model.get_entity_bounds(entity_id)
 		var points: PackedVector2Array = _render_points(entity_id, bounds)
+		var rotation: float = runtime.model.transforms.get_rotation(entity_id)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			points = BoardTransformGeometry.rotate_points(points, bounds.get_center(), rotation)
 		if points.is_empty():
 			continue
 		var width: float = runtime.model.strokes.get_effective_width(entity_id, bounds)
@@ -156,10 +179,7 @@ func _draw() -> void:
 		rendered_strokes += 1
 		rendered_points += points.size()
 		var stroke_color: Color = runtime.model.strokes.get_color(entity_id)
-		if _lod_level >= int(BoardRenderPolicy.LodLevel.MEDIUM):
-			_draw_far_lod_stroke(self, points, style_id, stroke_color, width)
-		else:
-			draw_stroke(self, points, style_id, stroke_color, width, entity_id)
+		draw_retained_stroke(self, points, style_id, stroke_color, width, _antialias_scale, _lod_level >= int(BoardRenderPolicy.LodLevel.MEDIUM), entity_id)
 	_last_segment_count = segments_used
 	if telemetry != null:
 		telemetry.set_developer_gauge(&"stroke_segments", float(_last_segment_count))
@@ -374,7 +394,9 @@ func _draw_cached_spray(entity_id: int) -> void:
 		bounds.size.x / maxf(original_size.x, 0.001),
 		bounds.size.y / maxf(original_size.y, 0.001)
 	)
-	draw_set_transform(bounds.position, 0.0, scale)
+	var rotation: float = runtime.model.transforms.get_rotation(entity_id)
+	var origin: Vector2 = bounds.get_center() - (original_size * 0.5 * scale).rotated(rotation)
+	draw_set_transform(origin, rotation, scale)
 	draw_multimesh(multimesh, _get_spray_texture())
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
@@ -609,6 +631,48 @@ static func _draw_far_lod_stroke(
 	# are sub-pixel at typical screen sizes. One anti-aliased polyline preserves
 	# the silhouette while reducing retained CanvasItem work substantially.
 	canvas.draw_polyline(points, draw_color, draw_width, true)
+
+
+static func draw_retained_stroke(
+	canvas: CanvasItem,
+	points: PackedVector2Array,
+	style_id: int,
+	color: Color,
+	width: float,
+	coordinate_scale: float,
+	far_lod: bool = false,
+	stable_seed: int = 0,
+	spray_spread: float = 1.0,
+	spray_particle_limit: int = 110
+) -> void:
+	if points.is_empty():
+		return
+	# Spray has intentional soft particles and its own cached MultiMesh renderer.
+	# Do not apply a solid-ink AA correction to that brush's preview.
+	if style_id == StrokeStore.STYLE_SPRAY:
+		draw_stroke(canvas, points, style_id, color, width, stable_seed, spray_spread, spray_particle_limit)
+		return
+	var factor: float = maxf(1.0, coordinate_scale)
+	var draw_points: PackedVector2Array = points
+	var draw_width: float = width
+	var compensated: bool = not is_equal_approx(factor, 1.0)
+	if compensated:
+		# Generate the same polyline in zoom-normalized local draw units; undo
+		# that scale in its retained canvas command. The nominal shape/width
+		# stays in world units, but Godot's fixed-size AA feather is now divided
+		# by factor. The packed transform runs natively, not in a GDScript loop.
+		var anchor: Vector2 = points[0]
+		var local_transform: Transform2D = Transform2D(0.0, Vector2.ONE * factor, 0.0, -anchor * factor)
+		draw_points = local_transform * points
+		draw_width = width * factor
+		canvas.draw_set_transform(anchor, 0.0, Vector2.ONE / factor)
+	if far_lod:
+		_draw_far_lod_stroke(canvas, draw_points, style_id, color, draw_width)
+	else:
+		draw_stroke(canvas, draw_points, style_id, color, draw_width, stable_seed, spray_spread, spray_particle_limit)
+	if compensated:
+		# This canvas also contains other world-space strokes and spray meshes.
+		canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 static func draw_stroke(

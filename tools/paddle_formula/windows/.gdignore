@@ -1,0 +1,2 @@
+# This directory contains an optional heavyweight local Python/Paddle runtime.
+# It is resolved by absolute filesystem path and must never be imported by Godot.

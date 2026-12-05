@@ -17,6 +17,7 @@ signal formula_edit_requested(entity_id: int)
 signal module_open_requested(entity_id: int)
 signal note_open_requested(note_id: String, entity_id: int)
 signal interaction_activity
+signal drawing_started
 
 const MIN_ZOOM: float = 0.08
 const MAX_ZOOM: float = 8.0
@@ -41,6 +42,11 @@ const MIN_NOTE_PORTAL_SIZE: Vector2 = Vector2(220.0, 140.0)
 const INTERNAL_CLIPBOARD_MARKER: String = "notlight-board://clipboard-v1"
 const HANDLE_SIZE: float = 10.0
 const HANDLE_HIT_SIZE: float = 18.0
+const ROTATION_HANDLE_OFFSET: float = 24.0
+const ROTATION_HANDLE_RADIUS: float = 12.0
+const ROTATION_HANDLE_HIT_RADIUS: float = 18.0
+const ROTATION_ICON_RADIUS: float = 6.4
+const ROTATION_SNAP_DEGREES: float = 15.0
 const CONNECTOR_EDIT_HANDLE_RADIUS: float = 7.0
 const CONNECTOR_EDIT_HIT_RADIUS: float = 13.0
 const CONNECTOR_ENDPOINT_SOURCE: int = 0
@@ -56,13 +62,16 @@ const RENDER_REFRESH_PDF: int = 64
 const RENDER_REFRESH_FORMULA: int = 128
 const RENDER_REFRESH_NOTE_PORTAL: int = 256
 const RENDER_REFRESH_ALL: int = 511
-const MAX_RENDER_REBUILDS_WHILE_MOVING: int = 1
-const MAX_RENDER_REBUILDS_PER_FRAME: int = 1
 const MOVING_RENDER_BUDGET_USEC: int = 1800
 const IDLE_RENDER_BUDGET_USEC: int = 5200
 const VIEW_RENDER_DEBOUNCE_SECONDS: float = 0.32
 const COVERAGE_RETENTION_AREA_RATIO: float = 2.20
 const CONTEXT_UI_RESTORE_DELAY_SECONDS: float = 0.10
+# During continuous camera input, only coverage misses can trigger redraws.
+const MOTION_COVERAGE_INTERVAL_USEC: int = 45000
+const SLOW_MOTION_COVERAGE_INTERVAL_USEC: int = 80000
+const MOTION_GUARD_PIXELS: float = 80.0
+const MOTION_FRAME_SLOW_SECONDS: float = 0.022
 const ZOOM_BUCKET_BASE: float = 1.32
 const ZOOM_BUCKET_HYSTERESIS: float = 0.08
 const STROKE_FULL_ENTER_ZOOM: float = 0.98
@@ -78,6 +87,7 @@ const ACTION_REWIRE_CONNECTOR: int = 6
 const ACTION_MOVE_ROUTER_POINT: int = 7
 const ACTION_DRAW_STROKE: int = 8
 const ACTION_ERASE_STROKES: int = 9
+const ACTION_ROTATE: int = 10
 
 const HANDLE_NONE: int = -1
 const HANDLE_TOP_LEFT: int = 0
@@ -128,6 +138,7 @@ var _telemetry: PerformanceTelemetryService
 var _text_worker: TextBlockRenderWorker = TextBlockRenderWorker.new()
 var _text_plan_pending: bool = false
 var _expected_text_signature: String = ""
+var _text_submit_generation: int = 0
 var _render_coverage_rect: Rect2 = Rect2()
 var _render_lod: int = -1
 var _render_model_revision: int = -1
@@ -142,6 +153,9 @@ var _image_render_zoom_bucket: int = -999
 var _pdf_coverage_rect: Rect2 = Rect2()
 var _pdf_model_revision: int = -1
 var _pdf_render_zoom_bucket: int = -999
+# Only measurement events for currently rendered formulas are queued. No scan
+# of all formula records and no model writes from CanvasItem._draw().
+var _formula_frame_measurements: Dictionary = {}
 var _formula_coverage_rect: Rect2 = Rect2()
 var _formula_model_revision: int = -1
 var _formula_render_zoom_bucket: int = -999
@@ -162,6 +176,16 @@ var _render_pending_mask: int = 0
 var _render_force_mask: int = 0
 var _render_model_pending_mask: int = 0
 var _render_scheduler_cursor: int = 0
+var _camera_render_motion: bool = false
+var _motion_coverage_mask: int = 0
+var _motion_refresh_deadlines: Dictionary = {}
+var _content_handoff_deadline_usec: int = 0
+var _last_frame_delta: float = 0.0
+var _view_reconcile_mask: int = 0
+# Exact, sorted candidate sets from the last accepted render plan. A viewport
+# move alone should not rebuild unchanged retained commands.
+var _render_candidate_sets: Dictionary = {}
+var _render_quality_zooms: Dictionary = {}
 var _shared_visibility_coverage: Rect2 = Rect2()
 var _shared_visibility_revision: int = -1
 var _shared_text_candidates: PackedInt64Array = PackedInt64Array()
@@ -174,9 +198,16 @@ var _shared_note_portal_candidates: PackedInt64Array = PackedInt64Array()
 var _shared_stroke_candidates: PackedInt64Array = PackedInt64Array()
 var _shared_connector_candidates: PackedInt64Array = PackedInt64Array()
 var _stable_lod_level: int = -1
+var _stable_text_lod_level: int = -1
 var _stable_stroke_lod_level: int = -1
 var _last_emitted_zoom_percent: int = -1
 var _hover_entity_id: int = 0
+var _cursor_navigation: CursorSpatialNavigation = CursorSpatialNavigation.new()
+var _edge_pan: ViewportEdgePan = ViewportEdgePan.new()
+var _spatial_input_suspended: bool = false
+var _spatial_move_session_active: bool = false
+var _spatial_move_before_camera_position: Vector2 = Vector2.ZERO
+var _spatial_move_before_target_camera_position: Vector2 = Vector2.ZERO
 var _pointer_action: int = ACTION_NONE
 var _pointer_start_screen: Vector2 = Vector2.ZERO
 var _pointer_start_world: Vector2 = Vector2.ZERO
@@ -188,6 +219,8 @@ var _action_before_bounds: Array[Rect2] = []
 var _action_before_rotations: PackedFloat32Array = PackedFloat32Array()
 var _action_before_text_records: Array[Dictionary] = []
 var _resize_handle: int = HANDLE_NONE
+var _rotation_pointer_offset: float = 0.0
+var _action_change_batch_open: bool = false
 var _marquee_additive: bool = false
 var _marquee_base_selection: PackedInt64Array = PackedInt64Array()
 var _hidden_render_ids: Dictionary = {}
@@ -215,6 +248,8 @@ var _editing_initial_record: Dictionary = {}
 var _editing_initial_bounds: Rect2 = Rect2()
 var _editor_text_mutation_guard: bool = false
 var _editing_preview_bounds: Rect2 = Rect2()
+var _transient_text_layout_cache: Dictionary = {}
+var _transient_text_record_cache: Dictionary = {}
 var _editing_creation_command: CreateTextBlockCommand
 var _editor_closing: bool = false
 var _overlay_font: Font
@@ -252,6 +287,9 @@ func _ready() -> void:
 	focus_mode = Control.FOCUS_ALL
 	clip_contents = true
 	_overlay_font = ThemeDB.get_fallback_font()
+	_cursor_navigation.configure(Vector2.ONE, 105.0, 1320.0, 0.24, 1.62)
+	_cursor_navigation.set_enabled(false)
+	_edge_pan.configure(74.0, 980.0, 1.7)
 	_build_render_layers()
 	_build_text_editor()
 	_text_worker.start()
@@ -268,6 +306,34 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	_recover_pointer_pan_release()
 	_interaction_idle_seconds += delta
+	_last_frame_delta = delta
+	if _pointer_action == ACTION_MOVE and _action_started and is_visible_in_tree():
+		var edge_travel: Vector2 = _edge_pan.displacement(
+			_pointer_current_screen, Rect2(Vector2.ZERO, size), delta
+		)
+		if not edge_travel.is_zero_approx():
+			_target_camera_position += edge_travel / maxf(_target_zoom, MIN_ZOOM)
+			_mark_interaction()
+			_mark_view_dirty()
+
+	if (
+		_cursor_navigation.is_input_active()
+		and not _spatial_input_suspended
+		and _active_tool_id == BoardToolController.TOOL_SELECT
+		and _pointer_action == ACTION_NONE
+		and _editing_entity_id == 0
+		and not _is_pointer_panning
+		and is_visible_in_tree()
+	):
+		var travel: Vector2 = _cursor_navigation.displacement(
+			get_local_mouse_position(), Rect2(Vector2.ZERO, size), delta
+		)
+		if not travel.is_zero_approx():
+			# Cursor direction is a spatial intent: moving toward an edge travels
+			# through the board world instead of dragging the canvas manually.
+			_target_camera_position += travel / maxf(_target_zoom, MIN_ZOOM)
+			_mark_interaction()
+			_mark_view_dirty()
 	var response: float = 1.0 - exp(-_camera_speed * delta)
 	var previous_camera: Vector2 = camera_position
 	var previous_zoom: float = zoom
@@ -287,6 +353,9 @@ func _process(delta: float) -> void:
 	if changed:
 		_sync_camera_visuals()
 		_emit_zoom_if_needed(false)
+		if _pointer_action == ACTION_MOVE and _action_started:
+			_pointer_current_world = screen_to_world(_pointer_current_screen)
+			_apply_move_preview()
 		if _needs_overlay_redraw():
 			queue_redraw()
 
@@ -298,16 +367,21 @@ func _process(delta: float) -> void:
 		# otherwise leave enough time for a pending stroke save to start while the
 		# viewport is still animating.
 		interaction_activity.emit()
-	var render_interaction_active: bool = (
-		_is_pointer_panning
-		or _pointer_action != ACTION_NONE
-		or _interaction_idle_seconds < VIEW_RENDER_DEBOUNCE_SECONDS
+	# Raw input alone is not enough: the eased camera can still be moving through
+	# many pixels after the last wheel event. Ignore only its imperceptible tail.
+	var input_quiet_seconds: float = _runtime.render_policy.view_refresh_delay if _runtime != null else VIEW_RENDER_DEBOUNCE_SECONDS
+	_camera_render_motion = _is_pointer_panning or (
+		_view_render_dirty and (
+			_interaction_idle_seconds < input_quiet_seconds
+			or camera_position.distance_squared_to(_target_camera_position) * zoom * zoom > 4.0
+			or absf(log(maxf(zoom, MIN_ZOOM) / maxf(_target_zoom, MIN_ZOOM))) > 0.01
+		)
 	)
-	# View-dependent retained work may resume after the raw input quiet window even
-	# while the camera is finishing its eased interpolation. The render layers live
-	# under BoardWorld and therefore already follow the camera transform; waiting for
-	# the sub-pixel easing tail made newly exposed/model-dirty content look "lazy".
-	# Autosave remains paused for the full eased motion via interaction_activity.
+	var render_interaction_active: bool = _camera_render_motion or _pointer_action != ACTION_NONE or _interaction_idle_seconds < input_quiet_seconds
+	# Formula frame normalization can invalidate the spatial index and all attached
+	# geometry. Keep it out of the camera hot path, without losing measurements.
+	if not render_interaction_active and _interaction_idle_seconds >= input_quiet_seconds:
+		_apply_formula_frame_measurements()
 	_schedule_deferred_view_refresh_if_ready()
 	_flush_render_refresh_queue(render_interaction_active)
 	_poll_text_worker()
@@ -334,6 +408,8 @@ func _process(delta: float) -> void:
 		and not _context_ui_suppressed
 		and not _text_plan_pending
 		and _render_pending_mask == 0
+		and _formula_frame_measurements.is_empty()
+		and not _cursor_navigation.is_input_active()
 	):
 		set_process(false)
 
@@ -345,6 +421,7 @@ func configure_runtime(board_runtime: BoardRuntime) -> void:
 		if _runtime.runtime_changed.is_connected(_on_runtime_changed):
 			_runtime.runtime_changed.disconnect(_on_runtime_changed)
 	_runtime = board_runtime
+	_formula_frame_measurements.clear()
 	_render_coverage_rect = Rect2()
 	_render_model_revision = -1
 	_render_lod = -1
@@ -379,6 +456,14 @@ func configure_runtime(board_runtime: BoardRuntime) -> void:
 	_render_force_mask = 0
 	_render_model_pending_mask = 0
 	_render_scheduler_cursor = 0
+	_camera_render_motion = false
+	_motion_coverage_mask = 0
+	_motion_refresh_deadlines.clear()
+	_content_handoff_deadline_usec = 0
+	_view_reconcile_mask = 0
+	_render_candidate_sets.clear()
+	_render_quality_zooms.clear()
+	_expected_text_signature = ""
 	_text_commit_handoff_ids.clear()
 	_stroke_commit_handoff_ids.clear()
 	_hidden_render_ids.clear()
@@ -397,6 +482,7 @@ func configure_runtime(board_runtime: BoardRuntime) -> void:
 	_shared_stroke_candidates = PackedInt64Array()
 	_shared_connector_candidates = PackedInt64Array()
 	_stable_lod_level = -1
+	_stable_text_lod_level = -1
 	_stable_stroke_lod_level = -1
 	_view_render_dirty = false
 	_context_ui_suppressed = false
@@ -404,6 +490,8 @@ func configure_runtime(board_runtime: BoardRuntime) -> void:
 	_context_signal_initialized = false
 	_last_context_anchor_rect = Rect2()
 	_last_context_anchor_visible = false
+	if _text_renderer != null:
+		_text_renderer.configure_runtime(_runtime)
 	if _stroke_renderer != null:
 		_stroke_renderer.configure(_runtime, _telemetry)
 		_stroke_renderer.set_hidden_entity_ids({})
@@ -600,6 +688,11 @@ func set_view_state(state: Dictionary) -> void:
 	zoom = clampf(float(state.get("zoom", 1.0)), MIN_ZOOM, MAX_ZOOM)
 	_target_camera_position = camera_position
 	_target_zoom = zoom
+	_camera_render_motion = false
+	_motion_coverage_mask = 0
+	_motion_refresh_deadlines.clear()
+	_content_handoff_deadline_usec = 0
+	_view_reconcile_mask = 0
 	_view_dirty = false
 	_view_render_dirty = false
 	_interaction_idle_seconds = 0.0
@@ -630,11 +723,26 @@ func flush_view_state() -> void:
 		_emit_view_state()
 
 
+func refresh_render_policy() -> void:
+	if _runtime == null:
+		return
+	if _image_cache != null:
+		_image_cache.set_upload_budget(_runtime.render_policy.max_image_uploads_per_frame)
+	if _pdf_media != null:
+		_pdf_media.set_upload_budget(_runtime.render_policy.max_pdf_uploads_per_frame)
+	_clear_shared_visibility()
+	_queue_all_render_refreshes(true)
+
+
 func apply_settings(snapshot: Dictionary) -> void:
 	var mode_value: int = int(snapshot.get("input_mode", int(AppSettingsStore.InputMode.TRACKPAD)))
 	_input_mode = AppSettingsStore.InputMode.TRACKPAD if mode_value == int(AppSettingsStore.InputMode.TRACKPAD) else AppSettingsStore.InputMode.MOUSE
 	_camera_sensitivity = clampf(float(snapshot.get("camera_sensitivity", 1.0)), 0.25, 3.0)
 	_zoom_sensitivity = clampf(float(snapshot.get("zoom_sensitivity", 1.0)), 0.25, 3.0)
+	_cursor_navigation.set_speed_scale(clampf(
+		float(snapshot.get("spatial_library_scroll_speed", AppSettingsStore.DEFAULT_SPATIAL_LIBRARY_SCROLL_SPEED)),
+		0.25, 3.0
+	))
 	_camera_speed = clampf(float(snapshot.get("camera_speed", 9.5)), 3.0, 30.0)
 	var next_full_note_card_render: bool = bool(snapshot.get("effective_full_note_card_render", false))
 	if _full_note_card_render != next_full_note_card_render:
@@ -643,6 +751,55 @@ func apply_settings(snapshot: Dictionary) -> void:
 	if _grid_renderer != null:
 		_grid_renderer.set_intensity(int(snapshot.get("grid_intensity", int(AppSettingsStore.GridIntensity.BALANCED))))
 	input_mode_changed.emit(int(_input_mode))
+
+
+func set_cursor_navigation_enabled(enabled: bool) -> void:
+	if _cursor_navigation.enabled == enabled:
+		return
+	_cursor_navigation.set_enabled(enabled)
+	if enabled and _active_tool_id != BoardToolController.TOOL_SELECT:
+		set_active_tool(BoardToolController.TOOL_SELECT)
+	set_process(enabled or not camera_position.is_equal_approx(_target_camera_position) or not is_equal_approx(zoom, _target_zoom))
+	_update_hover(get_local_mouse_position())
+	queue_redraw()
+
+
+func toggle_cursor_navigation() -> bool:
+	set_cursor_navigation_enabled(not _cursor_navigation.enabled)
+	return _cursor_navigation.enabled
+
+
+func is_cursor_navigation_enabled() -> bool:
+	return _cursor_navigation.enabled
+
+
+func set_spatial_input_suspended(suspended: bool) -> void:
+	if _spatial_input_suspended == suspended:
+		return
+	_spatial_input_suspended = suspended
+	_cursor_navigation.set_input_suspended(suspended)
+	if suspended:
+		_hover_entity_id = 0
+		queue_redraw()
+	elif _cursor_navigation.enabled:
+		_update_hover(get_local_mouse_position())
+	set_process(_render_pending_mask != 0 or _view_render_dirty or not _formula_frame_measurements.is_empty() or _cursor_navigation.is_input_active() or not camera_position.is_equal_approx(_target_camera_position) or not is_equal_approx(zoom, _target_zoom))
+
+
+func is_spatial_input_suspended() -> bool:
+	return _spatial_input_suspended
+
+
+func set_cursor_navigation_speed_scale(value: float) -> void:
+	_cursor_navigation.set_speed_scale(value)
+
+
+func target_zoom() -> float:
+	return _target_zoom
+
+
+func hovered_entity_id() -> int:
+	return _hover_entity_id
 
 
 func set_active_tool(tool_id: StringName) -> void:
@@ -716,6 +873,38 @@ func edit_primary_text(select_all: bool = false) -> void:
 
 func is_text_editor_active() -> bool:
 	return _editing_entity_id > 0
+
+
+func get_primary_text_formula_candidate() -> Dictionary:
+	if _runtime == null:
+		return {}
+	var entity_id: int = _editing_entity_id
+	var source: String = ""
+	var used_selection: bool = false
+	if entity_id > 0 and _text_editor != null:
+		var character_range: Vector2i = _editor_character_range()
+		if character_range.y > character_range.x:
+			source = _text_editor.text.substr(character_range.x, character_range.y - character_range.x)
+			used_selection = true
+		else:
+			source = _text_editor.text
+	else:
+		if _runtime.selection.size() != 1:
+			return {}
+		entity_id = _runtime.selection.primary_id
+		if entity_id <= 0 or not _runtime.model.text_blocks.contains(entity_id):
+			return {}
+		source = _runtime.model.text_blocks.get_text(entity_id)
+	if source.strip_edges().is_empty() or not _runtime.model.contains(entity_id):
+		return {}
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+	var world_position: Vector2 = bounds.get_center() + Vector2(bounds.size.x * 0.5 + 72.0, 0.0)
+	return {
+		"entity_id": entity_id,
+		"text": source,
+		"used_selection": used_selection,
+		"world_position": world_position,
+	}
 
 
 func get_editor_format_context() -> Dictionary:
@@ -868,15 +1057,18 @@ func copy_selection() -> bool:
 	_commit_text_editor()
 	var captured: bool = _runtime.clipboard.capture(_runtime, _runtime.selection.get_selected_ids())
 	if captured:
-		DisplayServer.clipboard_set(INTERNAL_CLIPBOARD_MARKER)
+		ClipboardService.copy_text(INTERNAL_CLIPBOARD_MARKER)
 	return captured
 
 
 func paste_clipboard() -> bool:
+	return paste_clipboard_at(get_pointer_world_position())
+
+
+func paste_clipboard_at(target_world: Vector2) -> bool:
 	if _runtime == null or not _runtime.clipboard.has_content():
 		return false
 	_commit_text_editor()
-	var target_world: Vector2 = get_pointer_world_position()
 	var command: PasteBoardObjectsCommand = _runtime.clipboard.make_paste_command_at(target_world)
 	if command == null or not _runtime.commands.execute(command, _runtime):
 		return false
@@ -901,6 +1093,10 @@ func duplicate_selection() -> bool:
 
 func get_pointer_world_position() -> Vector2:
 	return screen_to_world(get_local_mouse_position())
+
+
+func get_pointer_screen_position() -> Vector2:
+	return get_local_mouse_position()
 
 
 func get_view_center_world_position() -> Vector2:
@@ -942,6 +1138,51 @@ func paste_external_text(text: String, world_position: Vector2) -> bool:
 	_request_text_refresh(true)
 	queue_redraw()
 	return true
+
+
+func create_text_block_at(world_position: Vector2, begin_editing: bool = true) -> int:
+	if _runtime == null:
+		return 0
+	_commit_text_editor()
+	var bounds: Rect2 = Rect2(world_position, DEFAULT_TEXT_SIZE)
+	return _create_text_block(bounds, TextBlockStore.LAYOUT_AUTO_WIDTH, begin_editing)
+
+
+func _create_text_block(bounds: Rect2, layout_mode: int, begin_editing: bool) -> int:
+	if _runtime == null:
+		return 0
+	var initial_record: Dictionary = {
+		"text": "",
+		"font_size": TextBlockStore.DEFAULT_FONT_SIZE,
+		"font_family": TextBlockStore.DEFAULT_FONT_FAMILY,
+		"layout_mode": layout_mode,
+		"background_color": Color.TRANSPARENT.to_html(true),
+		"text_color": TextBlockStore.COLOR_TEXT.to_html(true),
+		"base_style_flags": 0,
+		"paragraphs": [],
+	}
+	var fitted_bounds: Rect2 = TextLayoutUtils.fit_record_bounds(bounds, initial_record, MIN_TEXT_SIZE)
+	var command: CreateTextBlockCommand = CreateTextBlockCommand.new(
+		fitted_bounds,
+		"",
+		TextBlockStore.DEFAULT_FONT_SIZE,
+		HORIZONTAL_ALIGNMENT_LEFT,
+		TextBlockStore.STYLE_PLAIN,
+		layout_mode,
+		Color.TRANSPARENT,
+		TextBlockStore.COLOR_TEXT,
+		_runtime.model.get_max_z_order() + 1
+	)
+	if not _runtime.commands.execute(command, _runtime):
+		return 0
+	_runtime.selection.set_single(command.created_entity_id)
+	_runtime.tools.set_active_tool(BoardToolController.TOOL_SELECT)
+	if begin_editing:
+		_open_text_editor(command.created_entity_id, false, command)
+	_mark_interaction()
+	_request_text_refresh(true)
+	queue_redraw()
+	return command.created_entity_id
 
 
 func create_image_from_asset(asset_id: String, pixel_size: Vector2i, world_position: Vector2) -> int:
@@ -989,6 +1230,17 @@ func create_pdf_from_asset(asset_id: String, page_count: int, page_size: Vector2
 	_request_pdf_refresh(true)
 	queue_redraw()
 	return command.created_entity_id
+
+
+func preview_pdf_page(entity_id: int, page_index: int) -> bool:
+	if _runtime == null or not _runtime.model.pdfs.contains(entity_id):
+		return false
+	var safe_page: int = clampi(page_index, 0, _runtime.model.pdfs.get_page_count(entity_id) - 1)
+	if not _runtime.model.pdfs.set_page_index(entity_id, safe_page):
+		return false
+	_request_pdf_refresh(true)
+	queue_redraw()
+	return true
 
 
 func set_pdf_page(entity_id: int, page_index: int) -> bool:
@@ -1136,8 +1388,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		var is_pan_button: bool = mouse_event.button_index == MOUSE_BUTTON_RIGHT or mouse_event.button_index == MOUSE_BUTTON_MIDDLE
 		var is_hand_pan: bool = mouse_event.button_index == MOUSE_BUTTON_LEFT and _active_tool_id == BoardToolController.TOOL_HAND
-		var is_space_pan: bool = mouse_event.button_index == MOUSE_BUTTON_LEFT and Input.is_action_pressed("board_pan")
-		if is_pan_button or is_hand_pan or is_space_pan:
+		if is_pan_button or is_hand_pan:
 			_is_pointer_panning = mouse_event.pressed
 			mouse_default_cursor_shape = Control.CURSOR_DRAG if _is_pointer_panning else _default_cursor()
 			if _is_pointer_panning:
@@ -1223,7 +1474,7 @@ func _pointer_pan_input_held() -> bool:
 		return true
 	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		return false
-	return _active_tool_id == BoardToolController.TOOL_HAND or Input.is_action_pressed("board_pan")
+	return _active_tool_id == BoardToolController.TOOL_HAND
 
 
 func _handle_left_press(event: InputEventMouseButton) -> void:
@@ -1248,6 +1499,7 @@ func _handle_left_press(event: InputEventMouseButton) -> void:
 		queue_redraw()
 		return
 	if _active_tool_id == BoardToolController.TOOL_DRAW and _runtime != null:
+		drawing_started.emit()
 		_commit_text_editor()
 		_set_context_ui_suppressed(true)
 		if _drawing_eraser_enabled:
@@ -1271,6 +1523,9 @@ func _handle_left_press(event: InputEventMouseButton) -> void:
 			else:
 				_start_router_point_move(selected_connector_id, router_index)
 			return
+	if _hit_rotation_handle(event.position):
+		_start_rotate()
+		return
 	var connection_anchor: int = _hit_connection_handle(event.position)
 	if connection_anchor >= 0:
 		_start_connection(connection_anchor)
@@ -1334,7 +1589,7 @@ func _handle_left_press(event: InputEventMouseButton) -> void:
 
 func _handle_left_release(_event: InputEventMouseButton) -> void:
 	match _pointer_action:
-		ACTION_MOVE, ACTION_RESIZE:
+		ACTION_MOVE, ACTION_RESIZE, ACTION_ROTATE:
 			_finish_transform_action()
 		ACTION_MARQUEE:
 			_finish_marquee()
@@ -1350,6 +1605,7 @@ func _handle_left_release(_event: InputEventMouseButton) -> void:
 			_finish_stroke_eraser()
 	_pointer_action = ACTION_NONE
 	_action_started = false
+	_spatial_move_session_active = false
 	_resize_handle = HANDLE_NONE
 	_connection_source_entity_id = 0
 	_connection_target_entity_id = 0
@@ -1373,6 +1629,9 @@ func _handle_pointer_motion(event: InputEventMouseMotion) -> void:
 		ACTION_RESIZE:
 			if _action_started:
 				_apply_resize_preview()
+		ACTION_ROTATE:
+			if _action_started:
+				_apply_rotate_preview()
 		ACTION_CONNECT:
 			_update_connection_target()
 			queue_redraw()
@@ -1514,6 +1773,118 @@ func _finish_stroke_eraser() -> void:
 	_request_stroke_refresh(true)
 	queue_redraw()
 
+func can_spatial_move_selection() -> bool:
+	if _runtime == null or _runtime.selection.size() <= 0 or _pointer_action != ACTION_NONE:
+		return false
+	for entity_id: int in _runtime.selection.get_selected_ids():
+		if not _runtime.model.contains(entity_id) or _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR:
+			return false
+	return true
+
+
+func begin_spatial_move() -> bool:
+	if not can_spatial_move_selection():
+		return false
+	_commit_text_editor()
+	_start_move()
+	if _action_entity_ids.is_empty():
+		_pointer_action = ACTION_NONE
+		return false
+
+	# Spatial move is object-centric: move the physical pointer onto the primary
+	# selected object before movement begins instead of making the object jump to
+	# wherever the Pie happened to be opened. The pointer then remains the visible
+	# motor anchor throughout edge-pan and ordinary movement.
+	var anchor_screen: Vector2 = _spatial_move_anchor_screen_position()
+	_pointer_start_screen = anchor_screen
+	_pointer_current_screen = anchor_screen
+	_pointer_start_world = screen_to_world(anchor_screen)
+	_pointer_current_world = _pointer_start_world
+	_action_started = true
+	_spatial_move_before_camera_position = camera_position
+	_spatial_move_before_target_camera_position = _target_camera_position
+	_spatial_move_session_active = true
+	_begin_live_transform()
+	_warp_pointer_to_local_screen(anchor_screen)
+	set_process(true)
+	return true
+
+
+func _spatial_move_anchor_screen_position() -> Vector2:
+	if _runtime == null or _action_entity_ids.is_empty():
+		return get_local_mouse_position()
+	var primary_id: int = _runtime.selection.primary_id
+	if primary_id <= 0 or not _runtime.model.contains(primary_id):
+		primary_id = int(_action_entity_ids[0])
+	var center_world: Vector2 = _runtime.model.get_entity_bounds(primary_id).get_center()
+	var center_screen: Vector2 = world_to_screen(center_world)
+	# The selected object should normally already be visible. Clamp only as a
+	# defensive fallback for stale/off-screen selections so warp_mouse never aims
+	# outside the Board control.
+	var margin: float = 2.0
+	return Vector2(
+		clampf(center_screen.x, margin, maxf(margin, size.x - margin)),
+		clampf(center_screen.y, margin, maxf(margin, size.y - margin))
+	)
+
+
+func _warp_pointer_to_local_screen(local_screen: Vector2) -> void:
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return
+	# Godot 4.4.1: get_global_transform_with_canvas() maps CanvasItem-local
+	# coordinates into this Viewport's coordinate system, exactly what
+	# Viewport.warp_mouse() expects.
+	var viewport_position: Vector2 = get_global_transform_with_canvas() * local_screen
+	viewport.warp_mouse(viewport_position)
+
+
+func update_spatial_move_pointer(screen_position: Vector2) -> void:
+	if not _spatial_move_session_active or _pointer_action != ACTION_MOVE or not _action_started:
+		return
+	_pointer_current_screen = screen_position
+	_pointer_current_world = screen_to_world(screen_position)
+	_apply_move_preview()
+	interaction_activity.emit()
+	set_process(true)
+
+
+func commit_spatial_move() -> bool:
+	if not _spatial_move_session_active or _pointer_action != ACTION_MOVE:
+		return false
+	_finish_transform_action()
+	_finish_spatial_move_state()
+	return true
+
+
+func cancel_spatial_move() -> bool:
+	if not _spatial_move_session_active or _pointer_action != ACTION_MOVE:
+		return false
+	var restore_camera: Vector2 = _spatial_move_before_camera_position
+	var restore_target: Vector2 = _spatial_move_before_target_camera_position
+	_cancel_pointer_action()
+	camera_position = restore_camera
+	_target_camera_position = restore_target
+	_sync_camera_visuals()
+	_mark_view_dirty()
+	set_process(true)
+	return true
+
+
+func is_spatial_move_active() -> bool:
+	return _spatial_move_session_active
+
+
+func _finish_spatial_move_state() -> void:
+	_spatial_move_session_active = false
+	_pointer_action = ACTION_NONE
+	_action_started = false
+	mouse_default_cursor_shape = _default_cursor()
+	_set_context_ui_suppressed(false)
+	_update_hover(_pointer_current_screen)
+	queue_redraw()
+
+
 func _start_move() -> void:
 	if _runtime == null:
 		return
@@ -1533,6 +1904,22 @@ func _start_resize(handle: int) -> void:
 	mouse_default_cursor_shape = _cursor_for_resize_handle(handle)
 	_action_entity_ids = PackedInt64Array([_runtime.selection.primary_id])
 	_capture_action_transforms()
+
+
+func _start_rotate() -> void:
+	if _runtime == null or _runtime.selection.size() != 1:
+		return
+	var entity_id: int = _runtime.selection.primary_id
+	if entity_id <= 0 or _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR:
+		return
+	_pointer_action = ACTION_ROTATE
+	_action_started = true
+	_set_context_ui_suppressed(true)
+	mouse_default_cursor_shape = Control.CURSOR_CROSS
+	_action_entity_ids = PackedInt64Array([entity_id])
+	_capture_action_transforms()
+	var center: Vector2 = _action_before_bounds[0].get_center()
+	_rotation_pointer_offset = (_pointer_start_world - center).angle() - float(_action_before_rotations[0])
 
 
 func _start_connection(anchor: int) -> void:
@@ -1614,7 +2001,8 @@ func _update_connector_rewire_target() -> void:
 	_connector_edit_candidate_entity_id = hit.entity_id
 	_connector_edit_candidate_anchor = ConnectorGeometry.nearest_anchor(
 		_runtime.model.get_entity_bounds(hit.entity_id),
-		_pointer_current_world
+		_pointer_current_world,
+		_runtime.model.transforms.get_rotation(hit.entity_id)
 	)
 
 
@@ -1660,11 +2048,13 @@ func _add_router_point(connector_id: int, world_position: Vector2) -> void:
 		return
 	var start: Vector2 = ConnectorGeometry.anchor_position(
 		_runtime.model.get_entity_bounds(source_id),
-		_runtime.model.connectors.get_source_anchor(connector_id)
+		_runtime.model.connectors.get_source_anchor(connector_id),
+		_runtime.model.transforms.get_rotation(source_id)
 	)
 	var finish: Vector2 = ConnectorGeometry.anchor_position(
 		_runtime.model.get_entity_bounds(target_id),
-		_runtime.model.connectors.get_target_anchor(connector_id)
+		_runtime.model.connectors.get_target_anchor(connector_id),
+		_runtime.model.transforms.get_rotation(target_id)
 	)
 	var insertion_index: int = ConnectorGeometry.router_insertion_index(start, finish, points, world_position)
 	points.insert(insertion_index, world_position)
@@ -1779,6 +2169,7 @@ func _begin_live_transform() -> void:
 	# connectors are hidden, so dragging starts without a one-frame disappearance.
 	queue_redraw()
 	_runtime.begin_change_batch()
+	_action_change_batch_open = true
 	_request_text_refresh(true)
 	_request_image_refresh(true)
 	_request_pdf_refresh(true)
@@ -1800,22 +2191,69 @@ func _apply_move_preview() -> void:
 	queue_redraw()
 
 
+func _apply_rotate_preview() -> void:
+	if _runtime == null or _action_entity_ids.size() != 1 or _action_before_bounds.is_empty():
+		return
+	var entity_id: int = int(_action_entity_ids[0])
+	var bounds: Rect2 = _action_before_bounds[0]
+	var pointer_vector: Vector2 = _pointer_current_world - bounds.get_center()
+	if pointer_vector.length_squared() <= 0.000001:
+		return
+	var rotation: float = pointer_vector.angle() - _rotation_pointer_offset
+	if Input.is_key_pressed(KEY_SHIFT):
+		var snap_radians: float = deg_to_rad(ROTATION_SNAP_DEGREES)
+		rotation = round(rotation / snap_radians) * snap_radians
+	rotation = BoardTransformGeometry.normalize_rotation(rotation)
+	_runtime.set_entity_transform(entity_id, bounds, rotation)
+	_redraw_transform_renderers()
+	queue_redraw()
+
+
+func notify_transform_preview() -> void:
+	_redraw_transform_renderers()
+	queue_redraw()
+
+
+func _redraw_transform_renderers() -> void:
+	if _text_renderer != null:
+		_text_renderer.notify_transform_changed()
+	if _image_renderer != null:
+		_image_renderer.queue_redraw()
+	if _pdf_renderer != null:
+		_pdf_renderer.queue_redraw()
+	if _formula_renderer != null:
+		_formula_renderer.queue_redraw()
+	if _video_renderer != null:
+		_video_renderer.queue_redraw()
+	if _audio_renderer != null:
+		_audio_renderer.queue_redraw()
+	if _note_portal_renderer != null:
+		_note_portal_renderer.queue_redraw()
+	if _stroke_renderer != null:
+		_stroke_renderer.queue_redraw()
+	if _stroke_handoff_renderer != null:
+		_stroke_handoff_renderer.queue_redraw()
+	if _connector_renderer != null:
+		_connector_renderer.queue_redraw()
+
+
 func _apply_resize_preview() -> void:
 	if _runtime == null or _action_before_bounds.is_empty() or _action_entity_ids.is_empty():
 		return
 	var entity_id: int = int(_action_entity_ids[0])
 	var before: Rect2 = _action_before_bounds[0]
+	var rotation: float = float(_action_before_rotations[0])
 	var entity_type: StringName = _runtime.model.get_entity_type(entity_id)
 	if entity_type == BoardEntityTypes.NOTE_PORTAL:
-		_apply_note_portal_resize_preview(entity_id, before)
+		_apply_note_portal_resize_preview(entity_id, before, rotation)
 		return
-	if entity_type == BoardEntityTypes.IMAGE or entity_type == BoardEntityTypes.PDF or entity_type == BoardEntityTypes.VIDEO or entity_type == BoardEntityTypes.AUDIO or entity_type == BoardEntityTypes.STROKE or entity_type == BoardEntityTypes.FORMULA or entity_type == BoardEntityTypes.MODULE:
-		_apply_media_resize_preview(entity_id, before)
+	if entity_type in [BoardEntityTypes.IMAGE, BoardEntityTypes.PDF, BoardEntityTypes.VIDEO, BoardEntityTypes.AUDIO, BoardEntityTypes.STROKE, BoardEntityTypes.FORMULA, BoardEntityTypes.MODULE]:
+		_apply_media_resize_preview(entity_id, before, rotation)
 		return
 	var record: Dictionary = _action_before_text_records[0]
 	var before_font_size: float = float(record.get("font_size", TextBlockStore.DEFAULT_FONT_SIZE))
 	var layout_mode: int = int(record.get("layout_mode", TextBlockStore.LAYOUT_AUTO_WIDTH))
-	if _resize_handle == HANDLE_LEFT or _resize_handle == HANDLE_RIGHT:
+	if (_resize_handle == HANDLE_LEFT or _resize_handle == HANDLE_RIGHT) and absf(rotation) <= BoardTransformGeometry.ROTATION_EPSILON:
 		var left: float = before.position.x
 		var right: float = before.end.x
 		if _resize_handle == HANDLE_LEFT:
@@ -1828,29 +2266,10 @@ func _apply_resize_preview() -> void:
 		fixed_record["layout_mode"] = TextBlockStore.LAYOUT_FIXED_WIDTH
 		resized = TextLayoutUtils.fit_record_bounds(resized, fixed_record, MIN_TEXT_SIZE)
 		_runtime.model.text_blocks.set_layout_mode(entity_id, TextBlockStore.LAYOUT_FIXED_WIDTH)
-		_runtime.set_entity_transform(entity_id, resized, float(_action_before_rotations[0]))
+		_runtime.set_entity_transform(entity_id, resized, rotation)
 		queue_redraw()
 		return
-	var fixed_point: Vector2 = before.end
-	match _resize_handle:
-		HANDLE_TOP_RIGHT:
-			fixed_point = Vector2(before.position.x, before.end.y)
-		HANDLE_BOTTOM_RIGHT:
-			fixed_point = before.position
-		HANDLE_BOTTOM_LEFT:
-			fixed_point = Vector2(before.end.x, before.position.y)
-	var original_corner: Vector2 = before.position
-	match _resize_handle:
-		HANDLE_TOP_RIGHT:
-			original_corner = Vector2(before.end.x, before.position.y)
-		HANDLE_BOTTOM_RIGHT:
-			original_corner = before.end
-		HANDLE_BOTTOM_LEFT:
-			original_corner = Vector2(before.position.x, before.end.y)
-	var original_vector: Vector2 = original_corner - fixed_point
-	var pointer_vector: Vector2 = _pointer_current_world - fixed_point
-	var original_length_squared: float = maxf(original_vector.length_squared(), 1.0)
-	var scale_value: float = pointer_vector.dot(original_vector) / original_length_squared
+	var scale_value: float = _corner_scale_from_pointer(before, rotation, _resize_handle)
 	var minimum_scale: float = maxf(
 		MIN_TEXT_SIZE.x / maxf(before.size.x, 1.0),
 		TextBlockStore.MIN_FONT_SIZE / maxf(before_font_size, 1.0)
@@ -1862,153 +2281,105 @@ func _apply_resize_preview() -> void:
 	var scaled_record: Dictionary = record.duplicate(true)
 	scaled_record["font_size"] = next_font_size
 	scaled_record["layout_mode"] = layout_mode
-	var fitted_size: Vector2 = TextLayoutUtils.fitted_size_for_record(
-		scaled_record,
-		scaled_width,
-		MIN_TEXT_SIZE
-	)
-	var new_position: Vector2 = fixed_point - fitted_size
-	match _resize_handle:
-		HANDLE_TOP_RIGHT:
-			new_position = Vector2(fixed_point.x, fixed_point.y - fitted_size.y)
-		HANDLE_BOTTOM_RIGHT:
-			new_position = fixed_point
-		HANDLE_BOTTOM_LEFT:
-			new_position = Vector2(fixed_point.x - fitted_size.x, fixed_point.y)
+	var fitted_size: Vector2 = TextLayoutUtils.fitted_size_for_record(scaled_record, scaled_width, MIN_TEXT_SIZE)
+	var resized_bounds: Rect2 = _bounds_from_fixed_corner(before, rotation, _resize_handle, fitted_size)
 	_runtime.model.text_blocks.set_font_size(entity_id, next_font_size)
-	_runtime.set_entity_transform(entity_id, Rect2(new_position, fitted_size), float(_action_before_rotations[0]))
+	_runtime.set_entity_transform(entity_id, resized_bounds, rotation)
 	queue_redraw()
 
 
-func _apply_note_portal_resize_preview(entity_id: int, before: Rect2) -> void:
+func _apply_note_portal_resize_preview(entity_id: int, before: Rect2, rotation: float) -> void:
 	if _runtime == null:
 		return
 	if (
 		_runtime.model.note_portals.contains(entity_id)
 		and _runtime.model.note_portals.get_view_mode(entity_id) == NotePortalStore.VIEW_WORKSPACE
 	):
-		_apply_note_workspace_resize_preview(entity_id, before)
+		_apply_note_workspace_resize_preview(entity_id, before, rotation)
 		return
-	var left: float = before.position.x
-	var top: float = before.position.y
-	var right: float = before.end.x
-	var bottom: float = before.end.y
-	match _resize_handle:
-		HANDLE_TOP_LEFT:
-			left = minf(_pointer_current_world.x, right - MIN_NOTE_PORTAL_SIZE.x)
-			top = minf(_pointer_current_world.y, bottom - MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_TOP:
-			top = minf(_pointer_current_world.y, bottom - MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_TOP_RIGHT:
-			right = maxf(_pointer_current_world.x, left + MIN_NOTE_PORTAL_SIZE.x)
-			top = minf(_pointer_current_world.y, bottom - MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_RIGHT:
-			right = maxf(_pointer_current_world.x, left + MIN_NOTE_PORTAL_SIZE.x)
-		HANDLE_BOTTOM_RIGHT:
-			right = maxf(_pointer_current_world.x, left + MIN_NOTE_PORTAL_SIZE.x)
-			bottom = maxf(_pointer_current_world.y, top + MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_BOTTOM:
-			bottom = maxf(_pointer_current_world.y, top + MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_BOTTOM_LEFT:
-			left = minf(_pointer_current_world.x, right - MIN_NOTE_PORTAL_SIZE.x)
-			bottom = maxf(_pointer_current_world.y, top + MIN_NOTE_PORTAL_SIZE.y)
-		HANDLE_LEFT:
-			left = minf(_pointer_current_world.x, right - MIN_NOTE_PORTAL_SIZE.x)
-		_:
-			return
-	_runtime.set_entity_transform(entity_id, Rect2(Vector2(left, top), Vector2(right - left, bottom - top)), float(_action_before_rotations[0]))
+	var resized: Rect2 = _corner_resize_bounds(before, rotation, _resize_handle, MIN_NOTE_PORTAL_SIZE, false)
+	_runtime.set_entity_transform(entity_id, resized, rotation)
 	queue_redraw()
 
 
-func _apply_note_workspace_resize_preview(entity_id: int, before: Rect2) -> void:
-	var aspect: float = before.size.x / maxf(before.size.y, 1.0)
-	var anchor: Vector2 = before.end
-	var pointer_delta: Vector2 = _pointer_current_world - anchor
-	match _resize_handle:
-		HANDLE_TOP_LEFT:
-			anchor = before.end
-			pointer_delta = _pointer_current_world - anchor
-		HANDLE_TOP_RIGHT:
-			anchor = Vector2(before.position.x, before.end.y)
-			pointer_delta = _pointer_current_world - anchor
-		HANDLE_BOTTOM_RIGHT:
-			anchor = before.position
-			pointer_delta = _pointer_current_world - anchor
-		HANDLE_BOTTOM_LEFT:
-			anchor = Vector2(before.end.x, before.position.y)
-			pointer_delta = _pointer_current_world - anchor
-		HANDLE_TOP, HANDLE_BOTTOM:
-			var desired_height: float = maxf(MIN_NOTE_PORTAL_SIZE.y, absf(_pointer_current_world.y - (before.end.y if _resize_handle == HANDLE_TOP else before.position.y)))
-			var desired_size: Vector2 = Vector2(desired_height * aspect, desired_height)
-			var center_x: float = before.get_center().x
-			var y: float = before.end.y - desired_size.y if _resize_handle == HANDLE_TOP else before.position.y
-			_runtime.set_entity_transform(entity_id, Rect2(Vector2(center_x - desired_size.x * 0.5, y), desired_size), float(_action_before_rotations[0]))
-			queue_redraw()
-			return
-		HANDLE_LEFT, HANDLE_RIGHT:
-			var desired_width: float = maxf(MIN_NOTE_PORTAL_SIZE.x, absf(_pointer_current_world.x - (before.end.x if _resize_handle == HANDLE_LEFT else before.position.x)))
-			var desired_size: Vector2 = Vector2(desired_width, desired_width / maxf(aspect, 0.001))
-			var center_y: float = before.get_center().y
-			var x: float = before.end.x - desired_size.x if _resize_handle == HANDLE_LEFT else before.position.x
-			_runtime.set_entity_transform(entity_id, Rect2(Vector2(x, center_y - desired_size.y * 0.5), desired_size), float(_action_before_rotations[0]))
-			queue_redraw()
-			return
-		_:
-			return
-	var width_from_x: float = absf(pointer_delta.x)
-	var height_from_y: float = absf(pointer_delta.y)
-	var scale: float = maxf(width_from_x / maxf(before.size.x, 1.0), height_from_y / maxf(before.size.y, 1.0))
-	var min_scale: float = maxf(MIN_NOTE_PORTAL_SIZE.x / maxf(before.size.x, 1.0), MIN_NOTE_PORTAL_SIZE.y / maxf(before.size.y, 1.0))
-	scale = maxf(scale, min_scale)
-	var new_size: Vector2 = before.size * scale
-	var new_position: Vector2 = anchor
-	match _resize_handle:
-		HANDLE_TOP_LEFT:
-			new_position = anchor - new_size
-		HANDLE_TOP_RIGHT:
-			new_position = Vector2(anchor.x, anchor.y - new_size.y)
-		HANDLE_BOTTOM_RIGHT:
-			new_position = anchor
-		HANDLE_BOTTOM_LEFT:
-			new_position = Vector2(anchor.x - new_size.x, anchor.y)
-	_runtime.set_entity_transform(entity_id, Rect2(new_position, new_size), float(_action_before_rotations[0]))
+func _apply_note_workspace_resize_preview(entity_id: int, before: Rect2, rotation: float) -> void:
+	var resized: Rect2 = _corner_resize_bounds(before, rotation, _resize_handle, MIN_NOTE_PORTAL_SIZE, true)
+	_runtime.set_entity_transform(entity_id, resized, rotation)
 	queue_redraw()
 
 
-func _apply_media_resize_preview(entity_id: int, before: Rect2) -> void:
+func _apply_media_resize_preview(entity_id: int, before: Rect2, rotation: float) -> void:
 	if _runtime == null:
 		return
-	var fixed_point: Vector2 = before.end
-	var original_corner: Vector2 = before.position
-	match _resize_handle:
-		HANDLE_TOP_RIGHT:
-			fixed_point = Vector2(before.position.x, before.end.y)
-			original_corner = Vector2(before.end.x, before.position.y)
-		HANDLE_BOTTOM_RIGHT:
-			fixed_point = before.position
-			original_corner = before.end
-		HANDLE_BOTTOM_LEFT:
-			fixed_point = Vector2(before.end.x, before.position.y)
-			original_corner = Vector2(before.position.x, before.end.y)
-	var original_vector: Vector2 = original_corner - fixed_point
-	var pointer_vector: Vector2 = _pointer_current_world - fixed_point
-	var scale_value: float = pointer_vector.dot(original_vector) / maxf(original_vector.length_squared(), 1.0)
-	var minimum_scale: float = maxf(
-		MIN_IMAGE_SIZE.x / maxf(before.size.x, 1.0),
-		MIN_IMAGE_SIZE.y / maxf(before.size.y, 1.0)
-	)
-	scale_value = maxf(scale_value, minimum_scale)
-	var next_size: Vector2 = before.size * scale_value
-	var next_position: Vector2 = fixed_point - next_size
-	match _resize_handle:
-		HANDLE_TOP_RIGHT:
-			next_position = Vector2(fixed_point.x, fixed_point.y - next_size.y)
-		HANDLE_BOTTOM_RIGHT:
-			next_position = fixed_point
-		HANDLE_BOTTOM_LEFT:
-			next_position = Vector2(fixed_point.x - next_size.x, fixed_point.y)
-	_runtime.set_entity_transform(entity_id, Rect2(next_position, next_size), float(_action_before_rotations[0]))
+	var resized: Rect2 = _corner_resize_bounds(before, rotation, _resize_handle, MIN_IMAGE_SIZE, true)
+	_runtime.set_entity_transform(entity_id, resized, rotation)
 	queue_redraw()
+
+
+func _corner_resize_bounds(
+	before: Rect2,
+	rotation: float,
+	handle: int,
+	minimum_size: Vector2,
+	lock_aspect: bool
+) -> Rect2:
+	var sign: Vector2 = _corner_sign(handle)
+	if sign == Vector2.ZERO:
+		return before
+	var fixed_world: Vector2 = _fixed_corner_world(before, rotation, sign)
+	var pointer_local: Vector2 = (_pointer_current_world - fixed_world).rotated(-rotation)
+	var next_size: Vector2
+	if lock_aspect:
+		var original_vector: Vector2 = sign * before.size
+		var scale_value: float = pointer_local.dot(original_vector) / maxf(original_vector.length_squared(), 1.0)
+		var minimum_scale: float = maxf(
+			minimum_size.x / maxf(before.size.x, 1.0),
+			minimum_size.y / maxf(before.size.y, 1.0)
+		)
+		scale_value = maxf(scale_value, minimum_scale)
+		next_size = before.size * scale_value
+	else:
+		next_size = Vector2(
+			maxf(minimum_size.x, absf(pointer_local.x)),
+			maxf(minimum_size.y, absf(pointer_local.y))
+		)
+	return _bounds_from_fixed_corner(before, rotation, handle, next_size)
+
+
+func _corner_scale_from_pointer(before: Rect2, rotation: float, handle: int) -> float:
+	var sign: Vector2 = _corner_sign(handle)
+	if sign == Vector2.ZERO:
+		return 1.0
+	var fixed_world: Vector2 = _fixed_corner_world(before, rotation, sign)
+	var pointer_local: Vector2 = (_pointer_current_world - fixed_world).rotated(-rotation)
+	var original_vector: Vector2 = sign * before.size
+	return pointer_local.dot(original_vector) / maxf(original_vector.length_squared(), 1.0)
+
+
+func _bounds_from_fixed_corner(before: Rect2, rotation: float, handle: int, next_size: Vector2) -> Rect2:
+	var sign: Vector2 = _corner_sign(handle)
+	if sign == Vector2.ZERO:
+		return before
+	var fixed_world: Vector2 = _fixed_corner_world(before, rotation, sign)
+	var center: Vector2 = fixed_world + (sign * next_size * 0.5).rotated(rotation)
+	return Rect2(center - next_size * 0.5, next_size)
+
+
+func _fixed_corner_world(before: Rect2, rotation: float, handle_sign: Vector2) -> Vector2:
+	return before.get_center() + (-handle_sign * before.size * 0.5).rotated(rotation)
+
+
+func _corner_sign(handle: int) -> Vector2:
+	match handle:
+		HANDLE_TOP_LEFT:
+			return Vector2(-1.0, -1.0)
+		HANDLE_TOP_RIGHT:
+			return Vector2(1.0, -1.0)
+		HANDLE_BOTTOM_RIGHT:
+			return Vector2(1.0, 1.0)
+		HANDLE_BOTTOM_LEFT:
+			return Vector2(-1.0, 1.0)
+	return Vector2.ZERO
 
 
 func _finish_transform_action() -> void:
@@ -2029,9 +2400,15 @@ func _finish_transform_action() -> void:
 			if _runtime.model.text_blocks.contains(entity_id)
 			else {}
 		)
-		if current_bounds != _action_before_bounds[index] or after_records[index] != _action_before_text_records[index]:
+		if (
+			current_bounds != _action_before_bounds[index]
+			or not is_equal_approx(float(after_rotations[index]), float(_action_before_rotations[index]))
+			or after_records[index] != _action_before_text_records[index]
+		):
 			changed = true
-	_runtime.end_change_batch()
+	if _action_change_batch_open:
+		_runtime.end_change_batch()
+		_action_change_batch_open = false
 	if changed:
 		if _pointer_action == ACTION_RESIZE and _action_entity_ids.size() == 1 and not after_records[0].is_empty():
 			var resize_command: UpdateTextPropertiesCommand = UpdateTextPropertiesCommand.new(
@@ -2051,7 +2428,12 @@ func _finish_transform_action() -> void:
 				_action_before_rotations,
 				after_rotations
 			)
-			command.label = NotLightL10n.text("runtime.board.native_board_view.80628800f1") if _pointer_action == ACTION_RESIZE else NotLightL10n.text("runtime.core.transform_entities_command.59a923c4e2")
+			if _pointer_action == ACTION_ROTATE:
+				command.label = NotLightL10n.text("board.rotation.command")
+			elif _pointer_action == ACTION_RESIZE:
+				command.label = NotLightL10n.text("runtime.board.native_board_view.80628800f1")
+			else:
+				command.label = NotLightL10n.text("runtime.core.transform_entities_command.59a923c4e2")
 			command.merge_key = StringName()
 			_runtime.commands.record_applied(command)
 	_unhide_text_after_plan = not _hidden_render_ids.is_empty()
@@ -2121,33 +2503,7 @@ func _finish_text_creation() -> void:
 		bounds.size.y = maxf(bounds.size.y, 28.0)
 	else:
 		bounds = Rect2(_pointer_start_world, DEFAULT_TEXT_SIZE)
-	var initial_record: Dictionary = {
-		"text": "",
-		"font_size": TextBlockStore.DEFAULT_FONT_SIZE,
-		"font_family": TextBlockStore.DEFAULT_FONT_FAMILY,
-		"layout_mode": layout_mode,
-		"background_color": Color.TRANSPARENT.to_html(true),
-		"text_color": TextBlockStore.COLOR_TEXT.to_html(true),
-		"base_style_flags": 0,
-		"paragraphs": [],
-	}
-	bounds = TextLayoutUtils.fit_record_bounds(bounds, initial_record, MIN_TEXT_SIZE)
-	var command: CreateTextBlockCommand = CreateTextBlockCommand.new(
-		bounds,
-		"",
-		TextBlockStore.DEFAULT_FONT_SIZE,
-		HORIZONTAL_ALIGNMENT_LEFT,
-		TextBlockStore.STYLE_PLAIN,
-		layout_mode,
-		Color.TRANSPARENT,
-		TextBlockStore.COLOR_TEXT,
-		_runtime.model.get_max_z_order() + 1
-	)
-	if _runtime.commands.execute(command, _runtime):
-		_runtime.selection.set_single(command.created_entity_id)
-		_runtime.tools.set_active_tool(BoardToolController.TOOL_SELECT)
-		_open_text_editor(command.created_entity_id, false, command)
-	_request_text_refresh(true)
+	_create_text_block(bounds, layout_mode, true)
 
 
 func _finish_connection() -> void:
@@ -2178,7 +2534,8 @@ func _update_connection_target() -> void:
 	_connection_target_entity_id = hit.entity_id
 	_connection_target_anchor = ConnectorGeometry.nearest_anchor(
 		_runtime.model.get_entity_bounds(hit.entity_id),
-		_pointer_current_world
+		_pointer_current_world,
+		_runtime.model.transforms.get_rotation(hit.entity_id)
 	)
 
 
@@ -2191,12 +2548,15 @@ func _cancel_pointer_action() -> void:
 		if _stroke_renderer != null:
 			_stroke_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_unhide_text_after_plan = false
-	if _runtime != null and _action_started and (_pointer_action == ACTION_MOVE or _pointer_action == ACTION_RESIZE):
+	if _runtime != null and _action_started and (_pointer_action == ACTION_MOVE or _pointer_action == ACTION_RESIZE or _pointer_action == ACTION_ROTATE):
 		for index: int in range(_action_entity_ids.size()):
 			var entity_id: int = int(_action_entity_ids[index])
 			_runtime.set_entity_transform(entity_id, _action_before_bounds[index], float(_action_before_rotations[index]))
 			if index < _action_before_text_records.size() and not _action_before_text_records[index].is_empty():
 				_runtime.model.text_blocks.apply_record(entity_id, _action_before_text_records[index])
+		if _action_change_batch_open:
+			_runtime.end_change_batch()
+			_action_change_batch_open = false
 		_hidden_render_ids.clear()
 		_hidden_connector_ids.clear()
 		_sync_text_renderer_hidden_ids()
@@ -2217,7 +2577,6 @@ func _cancel_pointer_action() -> void:
 		if _connector_renderer != null:
 			_connector_renderer.set_hidden_connector_ids(_hidden_connector_ids, false)
 		_sync_stroke_renderer_handoff_watch()
-		_runtime.end_change_batch()
 	else:
 		_hidden_render_ids.clear()
 		_hidden_connector_ids.clear()
@@ -2242,6 +2601,7 @@ func _cancel_pointer_action() -> void:
 		_sync_stroke_renderer_handoff_watch()
 	_pointer_action = ACTION_NONE
 	_action_started = false
+	_spatial_move_session_active = false
 	_resize_handle = HANDLE_NONE
 	_connection_source_entity_id = 0
 	_connection_target_entity_id = 0
@@ -2539,7 +2899,9 @@ func _on_text_editor_text_changed() -> void:
 	_detect_auto_list_prefix()
 	_editor_last_text = _text_editor.text
 	_update_editing_preview_bounds()
-	_update_text_editor_style()
+	# Plain text mutation does not change the native editor font/background.
+	# Formatting paths call _update_text_editor_style() explicitly; recreating
+	# StyleBox/Font overrides for every character was pure main-thread churn.
 	_update_text_editor_layout()
 	_reset_editor_caret_blink()
 	queue_redraw()
@@ -2566,6 +2928,8 @@ func _update_text_editor_layout() -> void:
 	var screen_size: Vector2 = bounds.size * zoom
 	_text_editor.position = screen_position
 	_text_editor.size = Vector2(maxf(screen_size.x, 72.0), maxf(screen_size.y, 32.0))
+	_text_editor.pivot_offset = _text_editor.size * 0.5
+	_text_editor.rotation = _runtime.model.transforms.get_rotation(_editing_entity_id)
 	var world_font_size: float = _runtime.model.text_blocks.get_font_size(_editing_entity_id)
 	_text_editor.add_theme_font_size_override("font_size", clampi(int(round(world_font_size * zoom)), 10, 512))
 
@@ -2844,12 +3208,12 @@ func _draw_editor_selection_overlay() -> void:
 	)
 	if selection_end <= selection_start:
 		return
-	var record: Dictionary = _runtime.model.text_blocks.get_record(_editing_entity_id)
+	var record: Dictionary = _get_cached_transient_text_record(_editing_entity_id)
 	var screen_rect: Rect2 = Rect2(
 		world_to_screen(_editing_preview_bounds.position),
 		_editing_preview_bounds.size * zoom
 	)
-	var layout: Dictionary = _build_rich_text_screen_layout(record, screen_rect, zoom)
+	var layout: Dictionary = _get_cached_rich_text_screen_layout(_editing_entity_id, record, screen_rect, zoom)
 	if layout.is_empty():
 		return
 	var family: String = str(layout.get("family", TextBlockStore.DEFAULT_FONT_FAMILY))
@@ -2908,12 +3272,12 @@ func _draw_editor_selection_overlay() -> void:
 func _draw_editor_caret_overlay() -> void:
 	if not _editor_caret_visible or not _has_active_text_editor() or _text_editor == null or not _text_editor.visible:
 		return
-	var record: Dictionary = _runtime.model.text_blocks.get_record(_editing_entity_id)
+	var record: Dictionary = _get_cached_transient_text_record(_editing_entity_id)
 	var screen_rect: Rect2 = Rect2(
 		world_to_screen(_editing_preview_bounds.position),
 		_editing_preview_bounds.size * zoom
 	)
-	var layout: Dictionary = _build_rich_text_screen_layout(record, screen_rect, zoom)
+	var layout: Dictionary = _get_cached_rich_text_screen_layout(_editing_entity_id, record, screen_rect, zoom)
 	if layout.is_empty():
 		return
 	var raw_lines: Variant = layout.get("lines", [])
@@ -3071,8 +3435,8 @@ func _draw_hover_overlay() -> void:
 		_draw_connector_highlight(_hover_entity_id, Color(NotLightTheme.semantic_color("accent"), 0.58), 4.8)
 		return
 	var bounds: Rect2 = _runtime.model.get_entity_bounds(_hover_entity_id)
-	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
-	_draw_dashed_rect(screen_rect.grow(2.0), Color(NotLightTheme.semantic_color("accent"), 0.55), 5.0, 4.0, 1.2)
+	var rotation: float = _runtime.model.transforms.get_rotation(_hover_entity_id)
+	_draw_rotated_outline(_entity_screen_corners(bounds, rotation), Color(NotLightTheme.semantic_color("accent"), 0.55), 1.2)
 
 
 func _draw_selection_overlay() -> void:
@@ -3090,8 +3454,9 @@ func _draw_selection_overlay() -> void:
 		if entity_id == _editing_entity_id or _hidden_render_ids.has(entity_id):
 			_draw_transient_entity(entity_id)
 		var world_bounds: Rect2 = _editing_preview_bounds if entity_id == _editing_entity_id else _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
 		var screen_rect: Rect2 = Rect2(world_to_screen(world_bounds.position), world_bounds.size * zoom)
-		draw_rect(screen_rect.grow(1.0), outline_color, false, 1.7, true)
+		_draw_rotated_outline(_entity_screen_corners(world_bounds, rotation), outline_color, 1.7)
 		if _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.TEXT and entity_id != _editing_entity_id:
 			_draw_empty_text_hint(entity_id, screen_rect)
 	if selected_ids.size() == 1 and _editing_entity_id == 0:
@@ -3101,9 +3466,10 @@ func _draw_selection_overlay() -> void:
 				_draw_connector_edit_handles(primary_id)
 			else:
 				var primary_bounds: Rect2 = _runtime.model.get_entity_bounds(primary_id)
-				var primary_screen_rect: Rect2 = Rect2(world_to_screen(primary_bounds.position), primary_bounds.size * zoom)
-				_draw_resize_handles(primary_screen_rect)
-				_draw_connection_handles(primary_id, primary_screen_rect, false)
+				var primary_rotation: float = _runtime.model.transforms.get_rotation(primary_id)
+				_draw_resize_handles_for_entity(primary_bounds, primary_rotation)
+				_draw_connection_handles(primary_id, Rect2(), false)
+				_draw_rotation_handle(primary_id)
 
 
 func _draw_empty_text_hint(entity_id: int, screen_rect: Rect2) -> void:
@@ -3130,20 +3496,48 @@ func _draw_empty_text_hint(entity_id: int, screen_rect: Rect2) -> void:
 	)
 
 
-func _draw_resize_handles(screen_rect: Rect2) -> void:
+func _draw_resize_handles_for_entity(bounds: Rect2, rotation: float) -> void:
 	var handle_color: Color = Color("#fffef9")
 	var border_color: Color = NotLightTheme.semantic_color("accent")
-	for point: Vector2 in _corner_handle_points(screen_rect):
+	for point: Vector2 in _entity_screen_corners(bounds, rotation):
 		draw_circle(point, HANDLE_SIZE * 0.55, handle_color)
 		draw_circle(point, HANDLE_SIZE * 0.55, border_color, false, 1.8, true)
 
 
-func _draw_connection_handles(entity_id: int, screen_rect: Rect2, target_state: bool) -> void:
+func _draw_rotation_handle(entity_id: int) -> void:
+	if _runtime == null or entity_id <= 0 or not _runtime.model.contains(entity_id):
+		return
+	var handle_screen: Vector2 = _rotation_handle_screen_position(entity_id)
+	var accent: Color = NotLightTheme.semantic_color("accent")
+	var surface: Color = NotLightTheme.semantic_color("surface")
+	draw_circle(handle_screen, ROTATION_HANDLE_RADIUS, Color(surface, 0.98))
+	draw_circle(handle_screen, ROTATION_HANDLE_RADIUS, accent, false, 1.8, true)
+	# A real rotate glyph is more legible than the old detached dot. The handle
+	# sits outside the object's top-right corner, matching the spatial meaning of
+	# a corner transform control without competing with connector anchors.
+	var arc_start: float = 0.20
+	var arc_end: float = TAU - 0.82
+	draw_arc(handle_screen, ROTATION_ICON_RADIUS, arc_start, arc_end, 20, accent, 2.0, true)
+	var arrow_tip: Vector2 = handle_screen + Vector2(cos(arc_end), sin(arc_end)) * ROTATION_ICON_RADIUS
+	var tangent: Vector2 = Vector2(-sin(arc_end), cos(arc_end)).normalized()
+	var back: Vector2 = -tangent
+	draw_line(arrow_tip, arrow_tip + back.rotated(0.58) * 4.8, accent, 2.0, true)
+	draw_line(arrow_tip, arrow_tip + back.rotated(-0.58) * 4.8, accent, 2.0, true)
+
+
+func _draw_rotated_outline(points: PackedVector2Array, color: Color, width: float) -> void:
+	if points.size() < 2:
+		return
+	for index: int in range(points.size()):
+		draw_line(points[index], points[(index + 1) % points.size()], color, width, true)
+
+
+func _draw_connection_handles(entity_id: int, _screen_rect: Rect2, target_state: bool) -> void:
 	if _runtime == null or entity_id <= 0:
 		return
 	var fill: Color = Color("#8fe0ad") if not target_state else Color("#b7f2c9")
 	var border: Color = Color("#268653")
-	for point: Vector2 in _connection_handle_screen_points(screen_rect):
+	for point: Vector2 in _connection_handle_screen_points_for_entity(entity_id):
 		draw_circle(point, 5.0 if not target_state else 6.0, fill)
 		draw_circle(point, 5.0 if not target_state else 6.0, border, false, 1.5, true)
 
@@ -3154,10 +3548,7 @@ func _draw_pointer_preview() -> void:
 		var source_points: PackedVector2Array = _active_stroke_preview
 		if _drawing_style_id == StrokeStore.STYLE_SPRAY:
 			source_points = _sample_stroke_preview_points(source_points, maxi(24, int(preview_limit / 2)))
-		var screen_points: PackedVector2Array = PackedVector2Array()
-		screen_points.resize(source_points.size())
-		for index: int in range(source_points.size()):
-			screen_points[index] = world_to_screen(source_points[index])
+		var screen_points: PackedVector2Array = StrokeGeometry.project_points_to_screen(source_points, camera_position, zoom, size)
 		StrokeBatchRenderer.draw_stroke(self, screen_points, _drawing_style_id, _drawing_color, _drawing_width * zoom, 0, _drawing_spray_spread, preview_limit)
 	elif _active_tool_id == BoardToolController.TOOL_DRAW and _drawing_eraser_enabled:
 		draw_circle(_pointer_current_screen, _drawing_eraser_radius * zoom, Color(NotLightTheme.semantic_color("accent"), 0.08), true, -1.0, true)
@@ -3175,12 +3566,12 @@ func _draw_pointer_preview() -> void:
 		_draw_dashed_rect(screen_rect, Color(NotLightTheme.semantic_color("accent"), 0.88), 7.0, 5.0, 1.6)
 	elif _pointer_action == ACTION_CONNECT and _runtime != null and _connection_source_entity_id > 0:
 		var source_bounds: Rect2 = _runtime.model.get_entity_bounds(_connection_source_entity_id)
-		var start_world: Vector2 = ConnectorGeometry.anchor_position(source_bounds, _connection_source_anchor)
+		var start_world: Vector2 = ConnectorGeometry.anchor_position(source_bounds, _connection_source_anchor, _runtime.model.transforms.get_rotation(_connection_source_entity_id))
 		var finish_world: Vector2 = _pointer_current_world
 		var finish_anchor: int = (_connection_source_anchor + 2) % ConnectorGeometry.ANCHOR_COUNT
 		if _connection_target_entity_id > 0 and _runtime.model.contains(_connection_target_entity_id):
 			var target_bounds: Rect2 = _runtime.model.get_entity_bounds(_connection_target_entity_id)
-			finish_world = ConnectorGeometry.anchor_position(target_bounds, _connection_target_anchor)
+			finish_world = ConnectorGeometry.anchor_position(target_bounds, _connection_target_anchor, _runtime.model.transforms.get_rotation(_connection_target_entity_id))
 			finish_anchor = _connection_target_anchor
 			var target_screen: Rect2 = Rect2(world_to_screen(target_bounds.position), target_bounds.size * zoom)
 			_draw_connection_handles(_connection_target_entity_id, target_screen, true)
@@ -3192,11 +3583,14 @@ func _draw_pointer_preview() -> void:
 func _draw_transient_entity(entity_id: int) -> void:
 	if _runtime == null or not _runtime.model.contains(entity_id):
 		return
+	var rotated: bool = _begin_entity_screen_rotation(entity_id)
 	var type_id: StringName = _runtime.model.get_entity_type(entity_id)
 	if type_id == BoardEntityTypes.TEXT:
 		_draw_transient_text_block(entity_id)
 	elif type_id == BoardEntityTypes.IMAGE:
 		_draw_transient_image(entity_id)
+	elif type_id == BoardEntityTypes.PDF:
+		_draw_transient_pdf(entity_id)
 	elif type_id == BoardEntityTypes.VIDEO:
 		_draw_transient_video(entity_id)
 	elif type_id == BoardEntityTypes.AUDIO:
@@ -3209,6 +3603,22 @@ func _draw_transient_entity(entity_id: int) -> void:
 		_draw_transient_note_portal(entity_id)
 	elif type_id == BoardEntityTypes.STROKE:
 		_draw_transient_stroke(entity_id)
+	if rotated:
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+func _begin_entity_screen_rotation(entity_id: int) -> bool:
+	if _runtime == null or not _runtime.model.contains(entity_id):
+		return false
+	var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+	if absf(rotation) <= BoardTransformGeometry.ROTATION_EPSILON:
+		return false
+	var center: Vector2 = world_to_screen(_runtime.model.get_entity_bounds(entity_id).get_center())
+	# Existing transient painters use absolute screen coordinates. This transform
+	# rotates that screen-space drawing around the entity center without forcing
+	# every painter to duplicate local-rect geometry.
+	draw_set_transform(center - center.rotated(rotation), rotation, Vector2.ONE)
+	return true
 
 
 
@@ -3242,14 +3652,19 @@ func _draw_module_cards() -> void:
 	for entity_id: int in _runtime.model.modules.entity_ids:
 		if not _runtime.model.contains(entity_id):
 			continue
-		if not _runtime.model.get_entity_bounds(entity_id).intersects(visible_world, true):
+		var entity_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var entity_rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		if not BoardTransformGeometry.enclosing_aabb(entity_bounds, entity_rotation).intersects(visible_world, true):
 			continue
 		ordered.append(entity_id)
 	ordered.sort_custom(_sort_by_z_order)
 	for entity_id: int in ordered:
 		if _hidden_render_ids.has(entity_id) or _live_module_surface_ids.has(entity_id):
 			continue
+		var rotated: bool = _begin_entity_screen_rotation(entity_id)
 		_draw_module_card(entity_id, false)
+		if rotated:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_module_card(entity_id: int, transient: bool) -> void:
@@ -3301,7 +3716,7 @@ func _draw_transient_formula(entity_id: int) -> void:
 	if texture != null:
 		var source_size: Vector2 = texture.get_size()
 		if source_size.x > 0.0 and source_size.y > 0.0:
-			var inner: Rect2 = screen_rect.grow(-7.0)
+			var inner: Rect2 = screen_rect.grow(-FormulaStore.frame_inset(bounds) * zoom)
 			var scale_value: float = minf(inner.size.x / source_size.x, inner.size.y / source_size.y)
 			var fitted_size: Vector2 = source_size * scale_value
 			var foreground: Color = _runtime.model.formulas.get_foreground(entity_id)
@@ -3420,6 +3835,24 @@ func _draw_transient_video(entity_id: int) -> void:
 	)
 
 
+func _draw_transient_pdf(entity_id: int) -> void:
+	if _runtime == null or not _runtime.model.pdfs.contains(entity_id):
+		return
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
+	var asset_id: String = _runtime.model.pdfs.get_asset_id(entity_id)
+	var page_index: int = _runtime.model.pdfs.get_page_index(entity_id)
+	var texture: Texture2D = _pdf_media.request_page(asset_id, page_index, maxf(screen_rect.size.x, screen_rect.size.y)) if _pdf_media != null else null
+	draw_rect(screen_rect, Color("#fffdf5"), true)
+	if texture != null:
+		var source_size: Vector2 = texture.get_size()
+		if source_size.x > 0.0 and source_size.y > 0.0:
+			var scale_value: float = minf(screen_rect.size.x / source_size.x, screen_rect.size.y / source_size.y)
+			var fitted_size: Vector2 = source_size * scale_value
+			draw_texture_rect(texture, Rect2(screen_rect.get_center() - fitted_size * 0.5, fitted_size), false)
+	draw_rect(screen_rect, Color("#9fb09e"), false, 1.2, true)
+
+
 func _draw_transient_image(entity_id: int) -> void:
 	if _runtime == null or not _runtime.model.images.contains(entity_id):
 		return
@@ -3443,7 +3876,7 @@ func _draw_transient_text_block(entity_id: int) -> void:
 		return
 	var bounds: Rect2 = _editing_preview_bounds if entity_id == _editing_entity_id else _runtime.model.get_entity_bounds(entity_id)
 	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
-	var record: Dictionary = _runtime.model.text_blocks.get_record(entity_id)
+	var record: Dictionary = _get_cached_transient_text_record(entity_id)
 	var background: Color = _runtime.model.text_blocks.get_background_color(entity_id)
 	if background.a > 0.001:
 		var style: StyleBoxFlat = StyleBoxFlat.new()
@@ -3456,7 +3889,7 @@ func _draw_transient_text_block(entity_id: int) -> void:
 	if text.is_empty() and not _record_has_visible_list_marker(record):
 		_draw_empty_text_hint(entity_id, screen_rect)
 		return
-	_draw_rich_text_record_screen(record, screen_rect, zoom)
+	_draw_rich_text_record_screen(entity_id, record, screen_rect, zoom)
 
 
 func _record_has_visible_list_marker(record: Dictionary) -> bool:
@@ -3464,6 +3897,90 @@ func _record_has_visible_list_marker(record: Dictionary) -> bool:
 	if paragraphs.is_empty() or paragraphs[0] is not Dictionary:
 		return false
 	return int((paragraphs[0] as Dictionary).get("list_type", TextBlockStore.LIST_NONE)) != TextBlockStore.LIST_NONE
+
+
+func _get_cached_transient_text_record(entity_id: int) -> Dictionary:
+	if _runtime == null or entity_id <= 0:
+		return {}
+	var revision: int = _runtime.model.text_blocks.get_revision(entity_id)
+	var cached_value: Variant = _transient_text_record_cache.get(entity_id, {})
+	if cached_value is Dictionary:
+		var cached: Dictionary = cached_value as Dictionary
+		if int(cached.get("revision", -1)) == revision:
+			var record_value: Variant = cached.get("record", {})
+			if record_value is Dictionary:
+				return record_value as Dictionary
+	var record: Dictionary = _runtime.model.text_blocks.get_record(entity_id)
+	_transient_text_record_cache[entity_id] = {"revision": revision, "record": record}
+	if _transient_text_record_cache.size() > 64:
+		var keep_value: Variant = _transient_text_record_cache.get(entity_id, {})
+		_transient_text_record_cache.clear()
+		_transient_text_record_cache[entity_id] = keep_value
+	return record
+
+
+func _get_cached_rich_text_screen_layout(
+	entity_id: int,
+	record: Dictionary,
+	screen_rect: Rect2,
+	scale_factor: float
+) -> Dictionary:
+	if _runtime == null or entity_id <= 0:
+		return _build_rich_text_screen_layout(record, screen_rect, scale_factor)
+	var revision: int = _runtime.model.text_blocks.get_revision(entity_id)
+	var cached_value: Variant = _transient_text_layout_cache.get(entity_id, {})
+	if cached_value is Dictionary:
+		var cached: Dictionary = cached_value as Dictionary
+		var cached_size: Vector2 = cached.get("screen_size", Vector2.ZERO) as Vector2
+		var cached_scale: float = float(cached.get("scale", -1.0))
+		if (
+			int(cached.get("revision", -1)) == revision
+			and cached_size.is_equal_approx(screen_rect.size)
+			and is_equal_approx(cached_scale, scale_factor)
+		):
+			var layout_value: Variant = cached.get("layout", {})
+			if layout_value is Dictionary:
+				var layout: Dictionary = layout_value as Dictionary
+				var previous_position: Vector2 = cached.get("screen_position", screen_rect.position) as Vector2
+				var delta: Vector2 = screen_rect.position - previous_position
+				if not delta.is_zero_approx():
+					_shift_rich_text_screen_layout(layout, delta)
+					cached["screen_position"] = screen_rect.position
+					_transient_text_layout_cache[entity_id] = cached
+				return layout
+
+	var layout: Dictionary = _build_rich_text_screen_layout(record, screen_rect, scale_factor)
+	_transient_text_layout_cache[entity_id] = {
+		"revision": revision,
+		"screen_size": screen_rect.size,
+		"screen_position": screen_rect.position,
+		"scale": scale_factor,
+		"layout": layout,
+	}
+	# This is a hot transient cache, not durable state. Keep it bounded even when
+	# the user moves many different text objects during one session.
+	if _transient_text_layout_cache.size() > 64:
+		var keep_value: Variant = _transient_text_layout_cache.get(entity_id, {})
+		_transient_text_layout_cache.clear()
+		_transient_text_layout_cache[entity_id] = keep_value
+	return layout
+
+
+func _shift_rich_text_screen_layout(layout: Dictionary, delta: Vector2) -> void:
+	var lines_value: Variant = layout.get("lines", [])
+	if lines_value is not Array:
+		return
+	var lines: Array = lines_value as Array
+	for line_index: int in range(lines.size()):
+		var raw_line: Variant = lines[line_index]
+		if raw_line is not Dictionary:
+			continue
+		var line: Dictionary = raw_line as Dictionary
+		line["prefix_x"] = float(line.get("prefix_x", 0.0)) + delta.x
+		line["content_x"] = float(line.get("content_x", 0.0)) + delta.x
+		line["baseline_y"] = float(line.get("baseline_y", 0.0)) + delta.y
+		lines[line_index] = line
+	layout["lines"] = lines
 
 
 func _build_rich_text_screen_layout(record: Dictionary, screen_rect: Rect2, scale_factor: float) -> Dictionary:
@@ -3572,8 +4089,8 @@ func _build_rich_text_screen_layout(record: Dictionary, screen_rect: Rect2, scal
 	}
 
 
-func _draw_rich_text_record_screen(record: Dictionary, screen_rect: Rect2, scale_factor: float) -> void:
-	var layout: Dictionary = _build_rich_text_screen_layout(record, screen_rect, scale_factor)
+func _draw_rich_text_record_screen(entity_id: int, record: Dictionary, screen_rect: Rect2, scale_factor: float) -> void:
+	var layout: Dictionary = _get_cached_rich_text_screen_layout(entity_id, record, screen_rect, scale_factor)
 	if layout.is_empty():
 		return
 	var family: String = str(layout.get("family", TextBlockStore.DEFAULT_FONT_FAMILY))
@@ -3706,8 +4223,12 @@ func _draw_connector_highlight(entity_id: int, color: Color, width: float) -> vo
 		return
 	var source_anchor: int = _runtime.model.connectors.get_source_anchor(entity_id)
 	var target_anchor: int = _runtime.model.connectors.get_target_anchor(entity_id)
-	var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor)
-	var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor)
+	var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor, _runtime.model.transforms.get_rotation(source_id))
+	var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor, _runtime.model.transforms.get_rotation(target_id))
+	# Selection/hover highlighting is presentation only. Arrowheads are rendered
+	# by the retained/transient connector geometry exactly once. Drawing them in
+	# the highlight too can momentarily combine an old retained direction with a
+	# newly changed direction and visually fake a bidirectional connector.
 	_draw_curve_in_screen(
 		start,
 		source_anchor,
@@ -3716,8 +4237,15 @@ func _draw_connector_highlight(entity_id: int, color: Color, width: float) -> vo
 		color,
 		width,
 		_runtime.model.connectors.get_router_points(entity_id),
-		_runtime.model.connectors.get_direction(entity_id)
+		ConnectorStore.DIRECTION_NONE
 	)
+
+
+func refresh_connector_visuals_now() -> void:
+	if _runtime == null or _connector_renderer == null:
+		return
+	_perform_connector_refresh(true)
+	queue_redraw()
 
 
 func _draw_transient_connectors() -> void:
@@ -3735,8 +4263,8 @@ func _draw_transient_connectors() -> void:
 			continue
 		var source_anchor: int = _runtime.model.connectors.get_source_anchor(connector_id)
 		var target_anchor: int = _runtime.model.connectors.get_target_anchor(connector_id)
-		var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor)
-		var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor)
+		var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor, _runtime.model.transforms.get_rotation(source_id))
+		var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor, _runtime.model.transforms.get_rotation(target_id))
 		_draw_curve_in_screen(
 			start,
 			source_anchor,
@@ -3805,10 +4333,10 @@ func _draw_connector_edit_handles(connector_id: int) -> void:
 	var source_anchor: int = _runtime.model.connectors.get_source_anchor(connector_id)
 	var target_anchor: int = _runtime.model.connectors.get_target_anchor(connector_id)
 	var source_screen: Vector2 = world_to_screen(
-		ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor)
+		ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor, _runtime.model.transforms.get_rotation(source_id))
 	)
 	var target_screen: Vector2 = world_to_screen(
-		ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor)
+		ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor, _runtime.model.transforms.get_rotation(target_id))
 	)
 	var handle_fill: Color = Color("#a8e9bd")
 	var handle_border: Color = Color("#238553")
@@ -3828,8 +4356,8 @@ func _draw_connector_edit_preview() -> void:
 	var target_id: int = _runtime.model.connectors.get_target_entity_id(_connector_edit_entity_id)
 	var source_anchor: int = _runtime.model.connectors.get_source_anchor(_connector_edit_entity_id)
 	var target_anchor: int = _runtime.model.connectors.get_target_anchor(_connector_edit_entity_id)
-	var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor)
-	var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor)
+	var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor, _runtime.model.transforms.get_rotation(source_id))
+	var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor, _runtime.model.transforms.get_rotation(target_id))
 	if _pointer_action == ACTION_REWIRE_CONNECTOR:
 		if _connector_edit_endpoint == CONNECTOR_ENDPOINT_SOURCE:
 			start = _pointer_current_world
@@ -3837,7 +4365,8 @@ func _draw_connector_edit_preview() -> void:
 				source_anchor = _connector_edit_candidate_anchor
 				start = ConnectorGeometry.anchor_position(
 					_runtime.model.get_entity_bounds(_connector_edit_candidate_entity_id),
-					source_anchor
+					source_anchor,
+					_runtime.model.transforms.get_rotation(_connector_edit_candidate_entity_id)
 				)
 		else:
 			finish = _pointer_current_world
@@ -3845,7 +4374,8 @@ func _draw_connector_edit_preview() -> void:
 				target_anchor = _connector_edit_candidate_anchor
 				finish = ConnectorGeometry.anchor_position(
 					_runtime.model.get_entity_bounds(_connector_edit_candidate_entity_id),
-					target_anchor
+					target_anchor,
+					_runtime.model.transforms.get_rotation(_connector_edit_candidate_entity_id)
 				)
 	_draw_curve_in_screen(
 		start,
@@ -3896,11 +4426,13 @@ func _hit_connector_endpoint_handle(screen_position: Vector2, connector_id: int)
 		return CONNECTOR_ENDPOINT_NONE
 	var source_point: Vector2 = world_to_screen(ConnectorGeometry.anchor_position(
 		_runtime.model.get_entity_bounds(source_id),
-		_runtime.model.connectors.get_source_anchor(connector_id)
+		_runtime.model.connectors.get_source_anchor(connector_id),
+		_runtime.model.transforms.get_rotation(source_id)
 	))
 	var target_point: Vector2 = world_to_screen(ConnectorGeometry.anchor_position(
 		_runtime.model.get_entity_bounds(target_id),
-		_runtime.model.connectors.get_target_anchor(connector_id)
+		_runtime.model.connectors.get_target_anchor(connector_id),
+		_runtime.model.transforms.get_rotation(target_id)
 	))
 	if screen_position.distance_to(source_point) <= CONNECTOR_EDIT_HIT_RADIUS:
 		return CONNECTOR_ENDPOINT_SOURCE
@@ -3930,9 +4462,8 @@ func _hit_resize_handle(screen_position: Vector2) -> int:
 	):
 		return HANDLE_NONE
 	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
-	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
-	var entity_type: StringName = _runtime.model.get_entity_type(entity_id)
-	var corners: PackedVector2Array = _corner_handle_points(screen_rect)
+	var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+	var corners: PackedVector2Array = _entity_screen_corners(bounds, rotation)
 	var corner_handles: PackedInt32Array = PackedInt32Array([
 		HANDLE_TOP_LEFT,
 		HANDLE_TOP_RIGHT,
@@ -3942,8 +4473,12 @@ func _hit_resize_handle(screen_position: Vector2) -> int:
 	for index: int in range(corners.size()):
 		if Rect2(corners[index] - Vector2.ONE * HANDLE_HIT_SIZE * 0.5, Vector2.ONE * HANDLE_HIT_SIZE).has_point(screen_position):
 			return int(corner_handles[index])
-	if entity_type != BoardEntityTypes.TEXT:
+	# Side handles keep their familiar width-only semantics for unrotated text.
+	# Rotated text still has all four corner handles; this avoids mixing world-axis
+	# resizing with the object's local axes.
+	if _runtime.model.get_entity_type(entity_id) != BoardEntityTypes.TEXT or absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
 		return HANDLE_NONE
+	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
 	var vertical_margin: float = minf(18.0, screen_rect.size.y * 0.25)
 	var edge_top: float = screen_rect.position.y + vertical_margin
 	var edge_bottom: float = screen_rect.end.y - vertical_margin
@@ -3953,6 +4488,15 @@ func _hit_resize_handle(screen_position: Vector2) -> int:
 		if absf(screen_position.x - screen_rect.end.x) <= HANDLE_HIT_SIZE * 0.5:
 			return HANDLE_RIGHT
 	return HANDLE_NONE
+
+
+func _hit_rotation_handle(screen_position: Vector2) -> bool:
+	if _runtime == null or _runtime.selection.size() != 1 or _editing_entity_id > 0:
+		return false
+	var entity_id: int = _runtime.selection.primary_id
+	if entity_id <= 0 or not _runtime.model.contains(entity_id) or _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR:
+		return false
+	return screen_position.distance_to(_rotation_handle_screen_position(entity_id)) <= ROTATION_HANDLE_HIT_RADIUS
 
 
 func _hit_connection_handle(screen_position: Vector2) -> int:
@@ -3965,9 +4509,7 @@ func _hit_connection_handle(screen_position: Vector2) -> int:
 		or _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR
 	):
 		return -1
-	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
-	var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
-	var points: PackedVector2Array = _connection_handle_screen_points(screen_rect)
+	var points: PackedVector2Array = _connection_handle_screen_points_for_entity(entity_id)
 	for anchor: int in range(points.size()):
 		if Rect2(points[anchor] - Vector2.ONE * 10.0, Vector2.ONE * 20.0).has_point(screen_position):
 			return anchor
@@ -3993,6 +4535,41 @@ func _connection_handle_screen_points(rect: Rect2) -> PackedVector2Array:
 	])
 
 
+func _entity_screen_corners(bounds: Rect2, rotation: float) -> PackedVector2Array:
+	var world_corners: PackedVector2Array = BoardTransformGeometry.corners(bounds, rotation)
+	var screen_corners: PackedVector2Array = PackedVector2Array()
+	screen_corners.resize(world_corners.size())
+	for index: int in range(world_corners.size()):
+		screen_corners[index] = world_to_screen(world_corners[index])
+	return screen_corners
+
+
+func _rotation_handle_screen_position(entity_id: int) -> Vector2:
+	if _runtime == null or not _runtime.model.contains(entity_id):
+		return Vector2.ZERO
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+	var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+	var corners: PackedVector2Array = BoardTransformGeometry.corners(bounds, rotation)
+	if corners.size() < 2:
+		return world_to_screen(bounds.get_center())
+	var top_right_world: Vector2 = corners[1]
+	var outward_screen: Vector2 = Vector2(1.0, -1.0).normalized().rotated(rotation)
+	return world_to_screen(top_right_world) + outward_screen * ROTATION_HANDLE_OFFSET
+
+
+func _connection_handle_screen_points_for_entity(entity_id: int) -> PackedVector2Array:
+	var result: PackedVector2Array = PackedVector2Array()
+	if _runtime == null or not _runtime.model.contains(entity_id):
+		return result
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+	var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+	for anchor: int in range(ConnectorGeometry.ANCHOR_COUNT):
+		var anchor_world: Vector2 = ConnectorGeometry.anchor_position(bounds, anchor, rotation)
+		var normal_screen: Vector2 = ConnectorGeometry.anchor_normal(anchor, rotation)
+		result.append(world_to_screen(anchor_world) + normal_screen * 22.0)
+	return result
+
+
 func _normalized_world_pointer_rect() -> Rect2:
 	return Rect2(_pointer_start_world, _pointer_current_world - _pointer_start_world).abs()
 
@@ -4010,6 +4587,8 @@ func _update_hover(screen_position: Vector2) -> void:
 			next_cursor = Control.CURSOR_POINTING_HAND
 		elif selected_connector_id > 0 and _hit_connector_router_handle(screen_position, selected_connector_id) >= 0:
 			next_cursor = Control.CURSOR_MOVE
+		elif _hit_rotation_handle(screen_position):
+			next_cursor = Control.CURSOR_POINTING_HAND
 		else:
 			var connection_anchor: int = _hit_connection_handle(screen_position)
 			if connection_anchor >= 0:
@@ -4022,15 +4601,23 @@ func _update_hover(screen_position: Vector2) -> void:
 					var hit: BoardHitResult = _hit_test_selectable(screen_position)
 					next_hover = hit.entity_id if hit.is_valid() else 0
 					if next_hover > 0:
-						next_cursor = (
-							Control.CURSOR_POINTING_HAND
-							if hit.type_id == BoardEntityTypes.CONNECTOR
-							else Control.CURSOR_MOVE
-						)
+						next_cursor = Control.CURSOR_POINTING_HAND if hit.type_id == BoardEntityTypes.CONNECTOR else Control.CURSOR_MOVE
 	if not _is_pointer_panning:
 		mouse_default_cursor_shape = next_cursor
 	if next_hover != _hover_entity_id:
 		_hover_entity_id = next_hover
+		if (
+			_cursor_navigation.is_input_active()
+			and not _spatial_input_suspended
+			and next_hover > 0
+			and _runtime != null
+			and _runtime.model.contains(next_hover)
+			and _runtime.selection.primary_id != next_hover
+		):
+			# Spatial mode treats hover as the current motor target. Empty space does
+			# not clear selection, so the player can cross the canvas without losing
+			# context; entering another object transfers the single selection.
+			_runtime.selection.set_single(next_hover)
 		queue_redraw()
 
 
@@ -4047,13 +4634,14 @@ func _hit_test_selectable(screen_position: Vector2) -> BoardHitResult:
 			continue
 		if _runtime.model.get_entity_type(selected_id) == BoardEntityTypes.CONNECTOR:
 			continue
-		var selected_bounds: Rect2 = _runtime.model.get_entity_bounds(selected_id).grow(selected_tolerance)
-		if selected_bounds.has_point(world_position):
+		var selected_bounds: Rect2 = _runtime.model.get_entity_bounds(selected_id)
+		var selected_rotation: float = _runtime.model.transforms.get_rotation(selected_id)
+		if BoardTransformGeometry.contains_point(selected_bounds, selected_rotation, world_position, selected_tolerance):
 			var result: BoardHitResult = BoardHitResult.new()
 			result.entity_id = selected_id
 			result.type_id = _runtime.model.get_entity_type(selected_id)
 			result.world_position = world_position
-			result.local_position = world_position - _runtime.model.get_entity_bounds(selected_id).position
+			result.local_position = BoardTransformGeometry.unrotated_point(selected_bounds, selected_rotation, world_position) - selected_bounds.position
 			result.z_order = _runtime.model.get_entity_z_order(selected_id)
 			return result
 	return _runtime.hit_test.hit_test_point(world_position, 12.0 / maxf(zoom, 0.001))
@@ -4090,6 +4678,7 @@ func _build_render_layers() -> void:
 	_world_root.add_child(_pdf_renderer)
 	_formula_renderer = FormulaBatchRenderer.new()
 	_formula_renderer.name = "FormulaBatchRenderer"
+	_formula_renderer.frame_measured.connect(_on_formula_frame_measured)
 	_world_root.add_child(_formula_renderer)
 	_video_renderer = VideoBatchRenderer.new()
 	_video_renderer.name = "VideoBatchRenderer"
@@ -4240,25 +4829,32 @@ func _queue_render_refresh(refresh_mask: int, force: bool) -> void:
 func _flush_render_refresh_queue(interaction_active: bool) -> void:
 	if _runtime == null or _render_pending_mask == 0:
 		return
-	# Retained board renderers already inherit the world transform. While camera
-	# input is still arriving, rebuilding view-dependent geometry only creates
-	# avoidable hitches. Forced model changes stay responsive; normal coverage/LOD
-	# work starts after a quiet input window, even if the eased camera transform is
-	# still finishing its last few pixels.
 	var eligible_mask: int = _render_pending_mask
 	if interaction_active:
-		eligible_mask &= _render_force_mask
+		# Pure viewport work waits for a coverage miss. Forced or durable model
+		# work is not discarded, and edits can catch up after the handoff window.
+		var urgent_mask: int = 0
+		if _pointer_action == ACTION_NONE and _runtime.render_policy.moving_rebuilds_per_frame > 0:
+			urgent_mask = _motion_coverage_mask
+			# Undo/delete/style edits must not be stranded behind an endlessly
+			# moving camera. Give a fresh text/stroke handoff its short quiet
+			# window, then admit durable model work independently of coverage.
+			if _camera_render_motion and Time.get_ticks_usec() >= _content_handoff_deadline_usec:
+				urgent_mask |= _render_model_pending_mask
+		eligible_mask &= _render_force_mask | urgent_mask
 		if eligible_mask == 0:
 			if _telemetry != null:
 				_telemetry.record_developer_counter(&"render_motion_deferrals")
 			return
-	var rebuild_limit: int = mini(
-		clampi(_runtime.render_policy.max_rebuilds_per_frame, 1, 5),
-		MAX_RENDER_REBUILDS_PER_FRAME
-	)
+	var rebuild_limit: int = clampi(_runtime.render_policy.max_rebuilds_per_frame, 1, 9)
 	if interaction_active:
-		rebuild_limit = mini(rebuild_limit, MAX_RENDER_REBUILDS_WHILE_MOVING)
-	var budget_usec: int = MOVING_RENDER_BUDGET_USEC if interaction_active else IDLE_RENDER_BUDGET_USEC
+		rebuild_limit = mini(rebuild_limit, maxi(1, _runtime.render_policy.moving_rebuilds_per_frame))
+	# queue_redraw() records work that runs *after* this scheduler. A scheduler
+	# time budget alone cannot see that work. On a slow frame, admit at most one
+	# actual rebuild; similarly pace the quality pass after a camera gesture.
+	if _last_frame_delta > MOTION_FRAME_SLOW_SECONDS:
+		rebuild_limit = 1
+	var budget_usec: int = _runtime.render_policy.moving_render_budget_usec if interaction_active else _runtime.render_policy.idle_render_budget_usec
 	var frame_start_usec: int = Time.get_ticks_usec()
 	var rebuilds: int = 0
 	var inspected: int = 0
@@ -4273,27 +4869,128 @@ func _flush_render_refresh_queue(interaction_active: bool) -> void:
 		if (eligible_mask & refresh_kind) == 0:
 			continue
 		var force: bool = (_render_force_mask & refresh_kind) != 0
+		var view_reconcile: bool = (_view_reconcile_mask & refresh_kind) != 0 and not force
 		_render_pending_mask &= ~refresh_kind
 		_render_force_mask &= ~refresh_kind
 		_render_model_pending_mask &= ~refresh_kind
+		_view_reconcile_mask &= ~refresh_kind
 		eligible_mask &= ~refresh_kind
 		var rebuild_start_usec: int = Time.get_ticks_usec()
+		if interaction_active and (_motion_coverage_mask & refresh_kind) != 0:
+			var cooldown: int = SLOW_MOTION_COVERAGE_INTERVAL_USEC if _last_frame_delta > MOTION_FRAME_SLOW_SECONDS else MOTION_COVERAGE_INTERVAL_USEC
+			_motion_refresh_deadlines[refresh_kind] = rebuild_start_usec + cooldown
 		if _perform_render_refresh(refresh_kind, force):
 			rebuilds += 1
 			_record_render_rebuild(refresh_kind, Time.get_ticks_usec() - rebuild_start_usec)
+			# Quality catch-up is background view work, not a user edit. Spread it
+			# over frames even if the configured global maximum is higher.
+			if view_reconcile:
+				break
+		elif view_reconcile and (_render_pending_mask & refresh_kind) != 0:
+			_view_reconcile_mask |= refresh_kind
+
+
+func _nonempty_render_mask() -> int:
+	if _runtime == null:
+		return 0
+	var model: BoardModel = _runtime.model
+	var mask: int = 0
+	if model.text_blocks.size() > 0:
+		mask |= RENDER_REFRESH_TEXT
+	if model.strokes.size() > 0:
+		mask |= RENDER_REFRESH_STROKE
+	if model.connectors.size() > 0:
+		mask |= RENDER_REFRESH_CONNECTOR
+	if model.images.size() > 0:
+		mask |= RENDER_REFRESH_IMAGE
+	if model.pdfs.size() > 0:
+		mask |= RENDER_REFRESH_PDF
+	if model.formulas.size() > 0:
+		mask |= RENDER_REFRESH_FORMULA
+	if model.videos.size() > 0:
+		mask |= RENDER_REFRESH_VIDEO
+	if model.audios.size() > 0:
+		mask |= RENDER_REFRESH_AUDIO
+	if model.note_portals.size() > 0:
+		mask |= RENDER_REFRESH_NOTE_PORTAL
+	return mask
+
+
+func _motion_missing_coverage_mask() -> int:
+	# Use the actual interpolated viewport, not a far-away target that could
+	# evict the content currently under the pointer. The margin prepares the
+	# next short move without repeatedly shrinking on zoom-in.
+	var guard: Rect2 = _render_visible_world_rect().grow(MOTION_GUARD_PIXELS / maxf(zoom, MIN_ZOOM))
+	var missing: int = 0
+	if not _render_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_TEXT
+	if not _stroke_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_STROKE
+	if not _connector_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_CONNECTOR
+	if not _image_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_IMAGE
+	if not _pdf_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_PDF
+	if not _formula_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_FORMULA
+	if not _video_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_VIDEO
+	if not _audio_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_AUDIO
+	if not _note_portal_coverage_rect.encloses(guard):
+		missing |= RENDER_REFRESH_NOTE_PORTAL
+	return missing & _nonempty_render_mask()
 
 
 func _schedule_deferred_view_refresh_if_ready() -> void:
-	if not _view_render_dirty or _runtime == null:
+	_motion_coverage_mask = 0
+	if not _view_render_dirty or _runtime == null or _pointer_action != ACTION_NONE:
 		return
-	if _is_pointer_panning or _pointer_action != ACTION_NONE:
+	if _camera_render_motion:
+		if _runtime.render_policy.moving_rebuilds_per_frame == 0:
+			return
+		_motion_coverage_mask = _motion_missing_coverage_mask()
+		if _motion_coverage_mask == 0:
+			return
+		var now_usec: int = Time.get_ticks_usec()
+		# Cool down the category that just rebuilt, not all nine categories.
+		# Other exposed categories can still be processed in adjacent frames.
+		for raw_kind: Variant in _motion_refresh_deadlines:
+			var kind: int = int(raw_kind)
+			if now_usec < int(_motion_refresh_deadlines[kind]):
+				_motion_coverage_mask &= ~kind
+		_queue_render_refresh(_motion_coverage_mask, false)
 		return
-	if _interaction_idle_seconds < VIEW_RENDER_DEBOUNCE_SECONDS:
-		return
+	# One final reconciliation restores LOD/texture tiers and trims excessive
+	# coverage. It must still run after coverage-only refreshes during movement.
 	_view_render_dirty = false
-	_queue_all_render_refreshes(false)
+	_motion_refresh_deadlines.clear()
+	_view_reconcile_mask = _nonempty_render_mask()
+	_queue_render_refresh(_view_reconcile_mask, false)
 	if _telemetry != null:
 		_telemetry.record_developer_counter(&"view_refresh_commits")
+
+
+func _render_reference_zoom() -> float:
+	return zoom if _camera_render_motion else _target_zoom
+
+
+func _render_quality_zoom(refresh_kind: int, coverage_zoom: float) -> float:
+	if _camera_render_motion and _render_quality_zooms.has(refresh_kind):
+		return float(_render_quality_zooms[refresh_kind])
+	return coverage_zoom
+
+
+func _render_visible_world_rect() -> Rect2:
+	if not _camera_render_motion:
+		return _target_visible_world_rect()
+	var world_size: Vector2 = size / maxf(zoom, MIN_ZOOM)
+	return Rect2(camera_position - world_size * 0.5, world_size)
+
+
+func _render_focus_world() -> Vector2:
+	return camera_position if _camera_render_motion else _target_camera_position
 
 
 func _target_visible_world_rect() -> Rect2:
@@ -4353,16 +5050,16 @@ func _perform_render_refresh(refresh_kind: int, force: bool) -> bool:
 func _perform_text_refresh(force: bool) -> bool:
 	if _runtime == null or _text_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
-	var lod: BoardRenderPolicy.LodLevel = _current_lod_level(render_zoom)
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
+	var lod: BoardRenderPolicy.LodLevel = _current_text_lod_level(render_zoom)
 	var revision: int = _runtime.model.text_revision
 	var editing_changed: bool = _render_editing_id != _editing_entity_id
 	var extra_margin: float = maxf(
 		320.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.28
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and not editing_changed
@@ -4373,6 +5070,9 @@ func _perform_text_refresh(force: bool) -> bool:
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.TEXT)
 	var visible_ids: PackedInt64Array = _collect_visible_text_ids(candidates)
+	if not force and not editing_changed and _render_model_revision == revision and _render_lod == int(lod) and _same_render_candidates(RENDER_REFRESH_TEXT, visible_ids):
+		_render_coverage_rect = coverage
+		return false
 	var snapshot: Dictionary = _runtime.model.text_blocks.create_render_snapshot(
 		visible_ids,
 		_runtime.model.transforms,
@@ -4381,19 +5081,8 @@ func _perform_text_refresh(force: bool) -> bool:
 	)
 	snapshot["max_text_previews"] = _runtime.render_policy.max_visible_text_previews
 	snapshot["max_text_lines"] = _runtime.render_policy.max_text_lines_per_block
-	var signature: String = "%d:%d:%d:%d:%d:%d:%d:%d:%d:%d" % [
-		int(_runtime.get_instance_id()),
-		revision,
-		int(lod),
-		_editing_entity_id,
-		int(round(coverage.position.x)),
-		int(round(coverage.position.y)),
-		int(round(coverage.size.x)),
-		int(round(coverage.size.y)),
-		visible_ids.size(),
-		hash(visible_ids),
-	]
-	_expected_text_signature = signature
+	_text_submit_generation += 1
+	var signature: String = "%d:%d" % [_runtime.get_instance_id(), _text_submit_generation]
 	if not _text_worker.submit(snapshot, signature):
 		# A worker may still be publishing the previous plan. Do not advance the
 		# retained revision until the new snapshot is actually accepted; otherwise
@@ -4402,6 +5091,8 @@ func _perform_text_refresh(force: bool) -> bool:
 		_queue_render_refresh(RENDER_REFRESH_TEXT, force)
 		_queue_changed_model_refreshes()
 		return false
+	_expected_text_signature = signature
+	_render_candidate_sets[RENDER_REFRESH_TEXT] = visible_ids
 	_text_plan_pending = true
 	if _telemetry != null:
 		_telemetry.record_developer_counter(&"text_submits")
@@ -4415,15 +5106,16 @@ func _perform_text_refresh(force: bool) -> bool:
 func _perform_image_refresh(force: bool) -> bool:
 	if _runtime == null or _image_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.image_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _image_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_IMAGE, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _image_render_zoom_bucket)
 	var extra_margin: float = maxf(
 		360.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.30
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _image_model_revision == revision
@@ -4432,12 +5124,17 @@ func _perform_image_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.IMAGE)
+	if not force and _image_model_revision == revision and _image_render_zoom_bucket == zoom_bucket and _same_render_candidates(RENDER_REFRESH_IMAGE, candidates):
+		_image_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_IMAGE] = candidates
+	_render_quality_zooms[RENDER_REFRESH_IMAGE] = quality_zoom
 	_image_renderer.rebuild(
 		_runtime,
 		_image_cache,
 		candidates,
 		_runtime.render_policy.max_visible_images,
-		render_zoom
+		quality_zoom
 	)
 	_image_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_image_coverage_rect = coverage
@@ -4449,12 +5146,13 @@ func _perform_image_refresh(force: bool) -> bool:
 func _perform_pdf_refresh(force: bool) -> bool:
 	if _runtime == null or _pdf_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.pdf_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _pdf_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_PDF, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _pdf_render_zoom_bucket)
 	var extra_margin: float = maxf(360.0 / maxf(render_zoom, 0.001), maxf(visible_rect.size.x, visible_rect.size.y) * 0.30)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _pdf_model_revision == revision
@@ -4463,7 +5161,12 @@ func _perform_pdf_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.PDF)
-	_pdf_renderer.rebuild(_runtime, _pdf_media, candidates, _runtime.render_policy.max_visible_pdf_pages, render_zoom, _target_camera_position)
+	if not force and _pdf_model_revision == revision and _pdf_render_zoom_bucket == zoom_bucket and candidates.size() <= _runtime.render_policy.max_visible_pdf_pages and _same_render_candidates(RENDER_REFRESH_PDF, candidates):
+		_pdf_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_PDF] = candidates
+	_render_quality_zooms[RENDER_REFRESH_PDF] = quality_zoom
+	_pdf_renderer.rebuild(_runtime, _pdf_media, candidates, _runtime.render_policy.max_visible_pdf_pages, quality_zoom, _render_focus_world())
 	_pdf_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_pdf_coverage_rect = coverage
 	_pdf_model_revision = revision
@@ -4474,16 +5177,22 @@ func _perform_pdf_refresh(force: bool) -> bool:
 func _perform_formula_refresh(force: bool) -> bool:
 	if _runtime == null or _formula_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.formula_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _formula_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_FORMULA, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _formula_render_zoom_bucket)
 	var extra_margin: float = maxf(300.0 / maxf(render_zoom, 0.001), maxf(visible_rect.size.x, visible_rect.size.y) * 0.25)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if not force and _formula_model_revision == revision and _formula_render_zoom_bucket == zoom_bucket and _coverage_is_reusable(_formula_coverage_rect, visible_rect, coverage):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.FORMULA)
-	_formula_renderer.rebuild(_runtime, _formula_render, candidates, _runtime.render_policy.max_visible_formulas, render_zoom, _target_camera_position)
+	if not force and _formula_model_revision == revision and _formula_render_zoom_bucket == zoom_bucket and candidates.size() <= _runtime.render_policy.max_visible_formulas and _same_render_candidates(RENDER_REFRESH_FORMULA, candidates):
+		_formula_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_FORMULA] = candidates
+	_render_quality_zooms[RENDER_REFRESH_FORMULA] = quality_zoom
+	_formula_renderer.rebuild(_runtime, _formula_render, candidates, _runtime.render_policy.max_visible_formulas, quality_zoom, _render_focus_world())
 	_formula_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_formula_coverage_rect = coverage
 	_formula_model_revision = revision
@@ -4494,15 +5203,16 @@ func _perform_formula_refresh(force: bool) -> bool:
 func _perform_video_refresh(force: bool) -> bool:
 	if _runtime == null or _video_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.video_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _video_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_VIDEO, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _video_render_zoom_bucket)
 	var extra_margin: float = maxf(
 		360.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.30
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _video_model_revision == revision
@@ -4511,13 +5221,18 @@ func _perform_video_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.VIDEO)
+	if not force and _video_model_revision == revision and _video_render_zoom_bucket == zoom_bucket and candidates.size() <= _runtime.render_policy.max_visible_videos and _same_render_candidates(RENDER_REFRESH_VIDEO, candidates):
+		_video_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_VIDEO] = candidates
+	_render_quality_zooms[RENDER_REFRESH_VIDEO] = quality_zoom
 	_video_renderer.rebuild(
 		_runtime,
 		_video_media,
 		candidates,
 		_runtime.render_policy.max_visible_videos,
-		render_zoom,
-		_target_camera_position
+		quality_zoom,
+		_render_focus_world()
 	)
 	_video_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_video_coverage_rect = coverage
@@ -4529,12 +5244,13 @@ func _perform_video_refresh(force: bool) -> bool:
 func _perform_audio_refresh(force: bool) -> bool:
 	if _runtime == null or _audio_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.audio_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _audio_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_AUDIO, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _audio_render_zoom_bucket)
 	var extra_margin: float = maxf(300.0 / maxf(render_zoom, 0.001), maxf(visible_rect.size.x, visible_rect.size.y) * 0.25)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _audio_model_revision == revision
@@ -4543,7 +5259,12 @@ func _perform_audio_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.AUDIO)
-	_audio_renderer.rebuild(_runtime, _audio_media, candidates, _runtime.render_policy.max_visible_audios, render_zoom, _target_camera_position)
+	if not force and _audio_model_revision == revision and _audio_render_zoom_bucket == zoom_bucket and candidates.size() <= _runtime.render_policy.max_visible_audios and _same_render_candidates(RENDER_REFRESH_AUDIO, candidates):
+		_audio_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_AUDIO] = candidates
+	_render_quality_zooms[RENDER_REFRESH_AUDIO] = quality_zoom
+	_audio_renderer.rebuild(_runtime, _audio_media, candidates, _runtime.render_policy.max_visible_audios, quality_zoom, _render_focus_world())
 	_audio_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_audio_coverage_rect = coverage
 	_audio_model_revision = revision
@@ -4554,15 +5275,16 @@ func _perform_audio_refresh(force: bool) -> bool:
 func _perform_note_portal_refresh(force: bool) -> bool:
 	if _runtime == null or _note_portal_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.note_portal_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _note_portal_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_NOTE_PORTAL, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _note_portal_render_zoom_bucket)
 	var extra_margin: float = maxf(
 		300.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.25
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _note_portal_model_revision == revision
@@ -4571,15 +5293,20 @@ func _perform_note_portal_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.NOTE_PORTAL)
+	if not force and _note_portal_model_revision == revision and _note_portal_render_zoom_bucket == zoom_bucket and candidates.size() <= _runtime.render_policy.max_visible_note_portals and _same_render_candidates(RENDER_REFRESH_NOTE_PORTAL, candidates):
+		_note_portal_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_NOTE_PORTAL] = candidates
+	_render_quality_zooms[RENDER_REFRESH_NOTE_PORTAL] = quality_zoom
 	_note_portal_renderer.rebuild(
 		_runtime,
 		_note_repository,
 		_formula_render,
 		candidates,
 		_runtime.render_policy.max_visible_note_portals,
-		render_zoom,
+		quality_zoom,
 		_full_note_card_render,
-		_target_camera_position
+		_render_focus_world()
 	)
 	_note_portal_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_note_portal_renderer.set_live_entity_ids(_live_note_surface_ids)
@@ -4592,25 +5319,33 @@ func _perform_note_portal_refresh(force: bool) -> bool:
 func _perform_stroke_refresh(force: bool) -> bool:
 	if _runtime == null or _stroke_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.stroke_revision
 	var lod: BoardRenderPolicy.LodLevel = _current_stroke_lod_level(render_zoom)
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _stroke_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_STROKE, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _stroke_render_zoom_bucket)
+	var aa_scale: float = StrokeBatchRenderer.antialias_scale_for_bucket(zoom_bucket)
 	var extra_margin: float = maxf(
 		240.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.22
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _stroke_model_revision == revision
 		and _stroke_render_lod == int(lod)
+		and is_equal_approx(_stroke_renderer.get_antialias_scale(), aa_scale)
 		and _coverage_is_reusable(_stroke_coverage_rect, visible_rect, coverage)
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.STROKE)
-	_stroke_renderer.rebuild(candidates, render_zoom, int(lod), zoom_bucket)
+	if not force and _stroke_model_revision == revision and _stroke_render_lod == int(lod) and is_equal_approx(_stroke_renderer.get_antialias_scale(), aa_scale) and _same_render_candidates(RENDER_REFRESH_STROKE, candidates):
+		_stroke_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_STROKE] = candidates
+	_render_quality_zooms[RENDER_REFRESH_STROKE] = quality_zoom
+	_stroke_renderer.rebuild(candidates, render_zoom, int(lod), zoom_bucket, aa_scale)
 	_stroke_renderer.set_hidden_entity_ids(_hidden_render_ids)
 	_stroke_coverage_rect = coverage
 	_stroke_model_revision = revision
@@ -4622,16 +5357,17 @@ func _perform_stroke_refresh(force: bool) -> bool:
 func _perform_connector_refresh(force: bool) -> bool:
 	if _runtime == null or _connector_renderer == null:
 		return false
-	var render_zoom: float = _target_zoom
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var render_zoom: float = _render_reference_zoom()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var revision: int = _runtime.model.connector_revision
-	var zoom_bucket: int = _zoom_bucket_with_hysteresis(render_zoom, _connector_render_zoom_bucket)
+	var quality_zoom: float = _render_quality_zoom(RENDER_REFRESH_CONNECTOR, render_zoom)
+	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _connector_render_zoom_bucket)
 	var lod: BoardRenderPolicy.LodLevel = _current_lod_level(render_zoom)
 	var extra_margin: float = maxf(
 		360.0 / maxf(render_zoom, 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.30
 	)
-	var coverage: Rect2 = visible_rect.grow(extra_margin)
+	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
 		not force
 		and _connector_model_revision == revision
@@ -4641,15 +5377,20 @@ func _perform_connector_refresh(force: bool) -> bool:
 	):
 		return false
 	var candidates: PackedInt64Array = _render_candidates_for_type(coverage, BoardEntityTypes.CONNECTOR)
+	if not force and _connector_model_revision == revision and _connector_render_zoom_bucket == zoom_bucket and _connector_render_lod == int(lod) and candidates.size() <= _runtime.render_policy.max_visible_connectors and _same_render_candidates(RENDER_REFRESH_CONNECTOR, candidates):
+		_connector_coverage_rect = coverage
+		return false
+	_render_candidate_sets[RENDER_REFRESH_CONNECTOR] = candidates
+	_render_quality_zooms[RENDER_REFRESH_CONNECTOR] = quality_zoom
 	_connector_renderer.set_hidden_connector_ids(_hidden_connector_ids, false)
 	_connector_renderer.rebuild(
 		_runtime,
 		candidates,
 		_runtime.render_policy.max_visible_connectors,
-		render_zoom,
+		quality_zoom,
 		_runtime.render_policy.max_visible_connector_segments,
 		int(lod),
-		_target_camera_position
+		_render_focus_world()
 	)
 	_connector_coverage_rect = coverage
 	_connector_model_revision = revision
@@ -4691,12 +5432,20 @@ func _render_candidates_for_type(requested_coverage: Rect2, type_id: StringName)
 	# renderer's intended working set.
 	var filtered: PackedInt64Array = PackedInt64Array()
 	for entity_id: int in source:
-		if _runtime.model.get_entity_bounds(entity_id).intersects(requested_coverage, true):
+		if _runtime.spatial_index.get_bounds(entity_id).intersects(requested_coverage, true):
 			filtered.append(entity_id)
+	filtered.sort()
 	if measure_filter:
 		_telemetry.record_developer_timing_usec(&"candidate_filter", Time.get_ticks_usec() - filter_start_usec)
 		_telemetry.record_developer_counter(&"candidate_filters")
 	return filtered
+
+
+func _same_render_candidates(refresh_kind: int, candidates: PackedInt64Array) -> bool:
+	if not _render_candidate_sets.has(refresh_kind):
+		return false
+	var previous: PackedInt64Array = _render_candidate_sets[refresh_kind] as PackedInt64Array
+	return previous == candidates
 
 
 func _ensure_shared_visibility(requested_coverage: Rect2) -> void:
@@ -4709,12 +5458,12 @@ func _ensure_shared_visibility(requested_coverage: Rect2) -> void:
 		and _coverage_is_reusable(_shared_visibility_coverage, requested_coverage, requested_coverage)
 	):
 		return
-	var visible_rect: Rect2 = _target_visible_world_rect()
+	var visible_rect: Rect2 = _render_visible_world_rect()
 	var shared_margin: float = maxf(
-		360.0 / maxf(_target_zoom, 0.001),
+		360.0 / maxf(_render_reference_zoom(), 0.001),
 		maxf(visible_rect.size.x, visible_rect.size.y) * 0.30
 	)
-	var query_coverage: Rect2 = visible_rect.grow(shared_margin).merge(requested_coverage)
+	var query_coverage: Rect2 = visible_rect.grow(shared_margin * _runtime.render_policy.overscan_scale).merge(requested_coverage)
 	var query_start_usec: int = Time.get_ticks_usec()
 	var candidates: PackedInt64Array = _runtime.spatial_index.query_rect(query_coverage)
 	_shared_text_candidates = PackedInt64Array()
@@ -4757,14 +5506,23 @@ func _ensure_shared_visibility(requested_coverage: Rect2) -> void:
 func _coverage_is_reusable(existing: Rect2, required_visible: Rect2, desired_coverage: Rect2) -> bool:
 	if not existing.has_area() or not required_visible.has_area() or not desired_coverage.has_area():
 		return false
+	# The moving scheduler wakes before the viewport leaves retained coverage.
+	# Reuse must respect that same guard, otherwise a queued early refresh would
+	# be skipped until the objects are already outside the prepared region.
+	if _camera_render_motion:
+		var guarded_visible: Rect2 = required_visible.grow(MOTION_GUARD_PIXELS / maxf(_render_reference_zoom(), 0.001))
+		if desired_coverage.encloses(guarded_visible):
+			required_visible = guarded_visible
 	if not existing.encloses(required_visible):
 		return false
+	if _camera_render_motion:
+		return true
 	# Overscan is retained to avoid rebuilds during small camera moves, but a very
 	# large stale coverage after zooming in keeps thousands of off-screen draw
 	# commands alive. Rebuild once the retained area is substantially larger than
 	# what the current target view needs.
 	var desired_area: float = maxf(desired_coverage.get_area(), 1.0)
-	return existing.get_area() <= desired_area * COVERAGE_RETENTION_AREA_RATIO
+	return existing.get_area() <= desired_area * (_runtime.render_policy.coverage_retention_ratio if _runtime != null else COVERAGE_RETENTION_AREA_RATIO)
 
 
 func _clear_shared_visibility() -> void:
@@ -4813,6 +5571,15 @@ func _current_lod_level(zoom_value: float = -1.0) -> BoardRenderPolicy.LodLevel:
 	return lod
 
 
+func _current_text_lod_level(zoom_value: float = -1.0) -> BoardRenderPolicy.LodLevel:
+	if _runtime == null:
+		return BoardRenderPolicy.LodLevel.FULL
+	var reference_zoom: float = zoom_value if zoom_value > 0.0 else _target_zoom
+	var lod: BoardRenderPolicy.LodLevel = _runtime.render_policy.text_lod_for_zoom_hysteretic(reference_zoom, _stable_text_lod_level)
+	_stable_text_lod_level = int(lod)
+	return lod
+
+
 func _current_stroke_lod_level(zoom_value: float = -1.0) -> BoardRenderPolicy.LodLevel:
 	if _runtime == null:
 		return BoardRenderPolicy.LodLevel.FULL
@@ -4849,12 +5616,16 @@ func get_developer_diagnostics_snapshot() -> Dictionary:
 	# snapshot must not advance LOD hysteresis and accidentally change what the
 	# next real renderer refresh chooses.
 	var lod_level: int = _stable_lod_level
+	var text_lod_level: int = _stable_text_lod_level
 	var stroke_lod_level: int = _stable_stroke_lod_level
 	if _runtime == null:
 		lod_level = int(BoardRenderPolicy.LodLevel.FULL)
+		text_lod_level = int(BoardRenderPolicy.LodLevel.FULL)
 		stroke_lod_level = int(BoardRenderPolicy.LodLevel.FULL)
 	elif lod_level < int(BoardRenderPolicy.LodLevel.FULL) or lod_level > int(BoardRenderPolicy.LodLevel.PLACEHOLDER):
 		lod_level = int(_runtime.render_policy.lod_for_zoom(_target_zoom))
+	if _runtime != null and (text_lod_level < int(BoardRenderPolicy.LodLevel.FULL) or text_lod_level > int(BoardRenderPolicy.LodLevel.PLACEHOLDER)):
+		text_lod_level = int(_runtime.render_policy.text_lod_for_zoom(_target_zoom))
 	if _runtime != null and (stroke_lod_level < int(BoardRenderPolicy.LodLevel.FULL) or stroke_lod_level > int(BoardRenderPolicy.LodLevel.PLACEHOLDER)):
 		stroke_lod_level = int(_runtime.render_policy.lod_for_zoom(_target_zoom))
 		if stroke_lod_level == int(BoardRenderPolicy.LodLevel.FULL) and _target_zoom < STROKE_FULL_ENTER_ZOOM:
@@ -4872,7 +5643,12 @@ func get_developer_diagnostics_snapshot() -> Dictionary:
 		"view_refresh_deferred": _view_render_dirty,
 		"render_pending_mask": _render_pending_mask,
 		"render_force_mask": _render_force_mask,
+		"camera_render_motion": _camera_render_motion,
+		"motion_coverage_mask": _motion_coverage_mask,
+		"view_reconcile_mask": _view_reconcile_mask,
+		"stroke_antialias_scale": _stroke_renderer.get_antialias_scale() if _stroke_renderer != null else 1.0,
 		"lod": _lod_name(lod_level),
+		"text_lod": _lod_name(text_lod_level),
 		"stroke_lod": _lod_name(stroke_lod_level),
 		"visible_world_width": visible_rect.size.x,
 		"visible_world_height": visible_rect.size.y,
@@ -4911,6 +5687,9 @@ func _update_developer_view_gauges(view_moving: bool) -> void:
 	_telemetry.set_developer_gauge(&"camera_target_delta_px", camera_position.distance_to(_target_camera_position) * maxf(zoom, 0.001))
 	_telemetry.set_developer_gauge(&"view_refresh_deferred", 1.0 if _view_render_dirty else 0.0)
 	_telemetry.set_developer_gauge(&"render_pending_mask", float(_render_pending_mask))
+	_telemetry.set_developer_gauge(&"camera_render_motion", 1.0 if _camera_render_motion else 0.0)
+	_telemetry.set_developer_gauge(&"motion_coverage_mask", float(_motion_coverage_mask))
+	_telemetry.set_developer_gauge(&"stroke_antialias_scale", _stroke_renderer.get_antialias_scale() if _stroke_renderer != null else 1.0)
 	_telemetry.set_developer_gauge(&"visible_text_candidates", float(_shared_text_candidates.size()))
 	_telemetry.set_developer_gauge(&"visible_image_candidates", float(_shared_image_candidates.size()))
 	_telemetry.set_developer_gauge(&"visible_pdf_candidates", float(_shared_pdf_candidates.size()))
@@ -4920,6 +5699,7 @@ func _update_developer_view_gauges(view_moving: bool) -> void:
 	_telemetry.set_developer_gauge(&"visible_stroke_candidates", float(_shared_stroke_candidates.size()))
 	_telemetry.set_developer_gauge(&"visible_connector_candidates", float(_shared_connector_candidates.size()))
 	_telemetry.set_developer_gauge(&"lod_level", float(_stable_lod_level))
+	_telemetry.set_developer_gauge(&"text_lod_level", float(_stable_text_lod_level))
 	_telemetry.set_developer_gauge(&"stroke_lod_level", float(_stable_stroke_lod_level))
 
 
@@ -4975,8 +5755,8 @@ func _sort_by_distance_to_camera(left_id: int, right_id: int) -> bool:
 		return left_id < right_id
 	var left_center: Vector2 = _runtime.model.get_entity_bounds(left_id).get_center()
 	var right_center: Vector2 = _runtime.model.get_entity_bounds(right_id).get_center()
-	var left_distance: float = left_center.distance_squared_to(_target_camera_position)
-	var right_distance: float = right_center.distance_squared_to(_target_camera_position)
+	var left_distance: float = left_center.distance_squared_to(_render_focus_world())
+	var right_distance: float = right_center.distance_squared_to(_render_focus_world())
 	if not is_equal_approx(left_distance, right_distance):
 		return left_distance < right_distance
 	return left_id < right_id
@@ -5043,20 +5823,55 @@ func _on_pdf_page_failed(_asset_id: String, _page_index: int, _message: String) 
 	queue_redraw()
 
 
+func _on_formula_frame_measured(entity_id: int, record_revision: int, original_bounds: Rect2, texture_size: Vector2) -> void:
+	_formula_frame_measurements[entity_id] = [record_revision, original_bounds, texture_size]
+	set_process(true)
+
+
+func _apply_formula_frame_measurements() -> void:
+	if _runtime == null or _formula_frame_measurements.is_empty():
+		return
+	if _pointer_action != ACTION_NONE or _is_pointer_panning or _editing_entity_id > 0:
+		return
+	# Derived layout normalization, like text layout on load. Do not add a user
+	# command to Undo merely because a background texture finished loading.
+	_runtime.begin_change_batch()
+	var processed: int = 0
+	var changed: bool = false
+	for raw_id: Variant in _formula_frame_measurements.keys():
+		if processed >= 16:
+			break
+		processed += 1
+		var entity_id: int = int(raw_id)
+		var measurement: Array = _formula_frame_measurements[entity_id] as Array
+		_formula_frame_measurements.erase(entity_id)
+		if not _runtime.model.formulas.contains(entity_id):
+			continue
+		if _runtime.model.formulas.get_revision(entity_id) != int(measurement[0]):
+			continue
+		var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		if bounds != (measurement[1] as Rect2):
+			continue
+		var tight_bounds: Rect2 = FormulaStore.compact_frame(bounds, measurement[2] as Vector2)
+		if tight_bounds != bounds:
+			_runtime.set_entity_transform(entity_id, tight_bounds, _runtime.model.transforms.get_rotation(entity_id))
+			changed = true
+	_runtime.end_change_batch()
+	if changed:
+		_update_hover(get_local_mouse_position())
+
+
 func _on_formula_texture_ready(cache_key: String) -> void:
 	if _formula_renderer != null:
 		_formula_renderer.notify_texture_ready(cache_key)
-	if _note_portal_renderer != null:
+	if _note_portal_renderer != null and _runtime != null and _runtime.model.note_portals.size() > 0:
 		_note_portal_renderer.queue_redraw()
-	queue_redraw()
+	if _needs_overlay_redraw():
+		queue_redraw()
 
 
-func _on_formula_render_failed(_cache_key: String, _message: String, _detail: String) -> void:
-	if _formula_renderer != null:
-		_formula_renderer.queue_redraw()
-	if _note_portal_renderer != null:
-		_note_portal_renderer.queue_redraw()
-	queue_redraw()
+func _on_formula_render_failed(cache_key: String, _message: String, _detail: String) -> void:
+	_on_formula_texture_ready(cache_key)
 
 
 func _on_video_thumbnail_ready(asset_id: String) -> void:
@@ -5164,7 +5979,9 @@ func _on_runtime_changed() -> void:
 	_prune_commit_handoff_ids()
 	if _stroke_handoff_renderer != null and not _stroke_commit_handoff_ids.is_empty():
 		_stroke_handoff_renderer.queue_redraw()
-	if _pointer_action == ACTION_MOVE or _pointer_action == ACTION_RESIZE:
+	if _pointer_action == ACTION_MOVE or _pointer_action == ACTION_RESIZE or _pointer_action == ACTION_ROTATE:
+		if _pointer_action == ACTION_ROTATE:
+			_redraw_transform_renderers()
 		queue_redraw()
 		return
 	# The active editor is rendered transiently and intentionally excluded from the
@@ -5315,6 +6132,8 @@ func _begin_content_handoff_quiet_window() -> void:
 	# editor close is never spent rebuilding a large retained batch. Model revision
 	# work is marked separately so a pan/zoom cannot discard it as stale view work.
 	_interaction_idle_seconds = 0.0
+	var quiet_seconds: float = _runtime.render_policy.view_refresh_delay if _runtime != null else VIEW_RENDER_DEBOUNCE_SECONDS
+	_content_handoff_deadline_usec = Time.get_ticks_usec() + int(round(quiet_seconds * 1000000.0))
 	_queue_changed_model_refreshes()
 	set_process(true)
 
@@ -5331,6 +6150,7 @@ func _mark_view_dirty() -> void:
 	var durable_mask: int = _render_force_mask | _render_model_pending_mask
 	var dropped_view_mask: int = _render_pending_mask & ~durable_mask
 	_render_pending_mask &= durable_mask
+	_view_reconcile_mask = 0
 	if dropped_view_mask != 0 and _telemetry != null:
 		_telemetry.record_developer_counter(&"render_stale_view_drops")
 	set_process(true)

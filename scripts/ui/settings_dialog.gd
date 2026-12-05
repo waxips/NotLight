@@ -5,9 +5,10 @@ extends Control
 const PAGE_CONTROLS: int = 0
 const PAGE_INTERFACE: int = 1
 const PAGE_AUDIO: int = 2
-const PAGE_PERFORMANCE: int = 3
-const PAGE_STORAGE: int = 4
-const PAGE_DEVELOPER: int = 5
+const PAGE_FEEL: int = 3
+const PAGE_PERFORMANCE: int = 4
+const PAGE_STORAGE: int = 5
+const PAGE_DEVELOPER: int = 6
 const STORAGE_TARGET_BOARDS: int = 0
 const STORAGE_TARGET_LIBRARY: int = 1
 const STORAGE_TARGET_MODULES: int = 2
@@ -23,6 +24,7 @@ var allow_performance_edit: bool = true
 var _modal_panel: PanelContainer
 var _nav_buttons: Array[Button] = []
 var _pages: Array[VBoxContainer] = []
+var _page_scroll: ScrollContainer
 var _current_page: int = PAGE_CONTROLS
 var _input_mode: OptionButton
 var _mode_help: Label
@@ -43,6 +45,22 @@ var _background_music_slider: HSlider
 var _background_music_value: Label
 var _background_music_option: OptionButton
 var _background_music_status: Label
+var _interaction_feel_option: OptionButton
+var _pie_reactivity_slider: HSlider
+var _pie_reactivity_value: Label
+var _pie_submenu_dwell_spin: SpinBox
+var _pie_submenu_preference_option: OptionButton
+var _pie_submenu_gap_slider: HSlider
+var _pie_submenu_gap_value: Label
+var _pie_submenu_float_slider: HSlider
+var _pie_submenu_float_value: Label
+var _pie_submenu_spring_slider: HSlider
+var _pie_submenu_spring_value: Label
+var _pie_submenu_damping_slider: HSlider
+var _pie_submenu_damping_value: Label
+var _pie_cell_light_outline_check: CheckBox
+var _pie_selection_mode_option: OptionButton
+var _pie_center_on_screen_check: CheckBox
 var _palette_option: OptionButton
 var _grid_intensity_option: OptionButton
 var _grid_intensity_preview: GridIntensityPreview
@@ -64,6 +82,34 @@ var _note_embed_live_budget_spin: SpinBox
 var _note_embed_rich_preview_check: CheckBox
 var _prefer_maximum_fps_check: CheckBox
 var _texture_budget_spin: SpinBox
+var _render_tuning_spins: Array[SpinBox] = []
+var _text_blocks_spin: SpinBox
+var _text_previews_spin: SpinBox
+var _text_lines_spin: SpinBox
+var _connectors_spin: SpinBox
+var _connector_segments_spin: SpinBox
+var _images_spin: SpinBox
+var _videos_spin: SpinBox
+var _audios_spin: SpinBox
+var _pdf_pages_spin: SpinBox
+var _formulas_spin: SpinBox
+var _note_portals_spin: SpinBox
+var _stroke_segments_spin: SpinBox
+var _overscan_percent_spin: SpinBox
+var _view_refresh_ms_spin: SpinBox
+var _moving_rebuilds_spin: SpinBox
+var _moving_budget_ms_spin: SpinBox
+var _idle_budget_ms_spin: SpinBox
+var _retention_percent_spin: SpinBox
+var _rebuilds_spin: SpinBox
+var _image_uploads_spin: SpinBox
+var _pdf_uploads_spin: SpinBox
+var _text_lod_full_spin: SpinBox
+var _text_lod_medium_spin: SpinBox
+var _text_lod_low_spin: SpinBox
+var _connector_quality_option: OptionButton
+var _connector_closeup_zoom_spin: SpinBox
+var _connector_curve_step_spin: SpinBox
 var _monitor_checks: Dictionary = {}
 var _monitor_interval: OptionButton
 var _developer_diagnostics_check: CheckBox
@@ -78,6 +124,8 @@ var _auto_optimize_video_check: CheckBox
 var _folder_dialog: FileDialog
 var _storage_dialog_target: int = STORAGE_TARGET_BOARDS
 var _syncing: bool = false
+var _open_pending: bool = false
+var _layout_warmup: ControlLayoutWarmup = ControlLayoutWarmup.new()
 
 
 func _init() -> void:
@@ -91,9 +139,10 @@ func _ready() -> void:
 	z_as_relative = false
 	z_index = 1000
 	_build_all()
-	resized.connect(_fit_modal_to_viewport)
+	resized.connect(_on_dialog_resized)
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
-	call_deferred("_fit_modal_to_viewport")
+	# Seed the modal bounds before the first presentation.
+	_fit_modal_to_viewport()
 	visible = false
 
 
@@ -133,13 +182,73 @@ func open_dialog(page: int = PAGE_CONTROLS) -> void:
 	if settings != null:
 		_refresh(settings.get_snapshot())
 	_show_page(clampi(page, PAGE_CONTROLS, PAGE_DEVELOPER))
+	_begin_dialog_layout_warmup()
+
+
+func _begin_dialog_layout_warmup() -> void:
+	_layout_warmup.cancel()
+	_open_pending = true
+	# The dialog must be visible to Containers while it is measured, but it should
+	# not be visible to the user until wrapped text has settled at the real width.
 	visible = true
+	modulate.a = 0.0
+	_stabilize_pending_dialog_layout()
+	_layout_warmup.schedule(
+		self,
+		Callable(self, "_finish_pending_dialog_open"),
+		ControlLayoutWarmup.DEFAULT_FRAME_COUNT,
+		Callable(self, "_stabilize_pending_dialog_layout")
+	)
+
+
+func _stabilize_pending_dialog_layout() -> void:
+	if not _open_pending or not visible or _modal_panel == null:
+		return
+	_fit_modal_to_viewport()
+	ControlLayoutWarmup.refresh_layout_tree(_modal_panel)
+	_fit_modal_to_viewport()
+
+
+func _finish_pending_dialog_open() -> void:
+	if not _open_pending or not visible:
+		return
+	_stabilize_pending_dialog_layout()
+	_open_pending = false
+	modulate.a = 1.0
 	if not _nav_buttons.is_empty():
 		_nav_buttons[_current_page].grab_focus()
 
 
 func close_dialog() -> void:
+	_layout_warmup.cancel()
+	_open_pending = false
 	visible = false
+	modulate.a = 1.0
+
+
+func get_current_page() -> int:
+	return _current_page
+
+
+func action_show_page(page: int) -> bool:
+	if page < PAGE_CONTROLS or page > PAGE_DEVELOPER:
+		return false
+	_show_page(page)
+	# Pie/keyboard navigation is a real UI navigation event, not merely a logical
+	# page assignment. Keep the visible nav state, focus ring and scroll position
+	# synchronized so every input surface tells the same story.
+	if _current_page >= 0 and _current_page < _nav_buttons.size():
+		_nav_buttons[_current_page].grab_focus()
+	update_minimum_size()
+	queue_redraw()
+	return true
+
+
+func action_close() -> bool:
+	if not visible:
+		return false
+	close_dialog()
+	return true
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -163,6 +272,7 @@ func _clear_ui() -> void:
 		child.queue_free()
 	_nav_buttons.clear()
 	_pages.clear()
+	_page_scroll = null
 	_palette_color_buttons.clear()
 	_palette_preset_name = null
 	_palette_save_preset_button = null
@@ -272,6 +382,7 @@ func _build_navigation(parent: HBoxContainer) -> void:
 	_add_nav_button(nav_box, group, PAGE_CONTROLS, "⌁", NotLightL10n.text("settings.nav.controls"))
 	_add_nav_button(nav_box, group, PAGE_INTERFACE, "◫", NotLightL10n.text("settings.nav.interface"))
 	_add_nav_button(nav_box, group, PAGE_AUDIO, "♪", NotLightL10n.text("settings.nav.audio"))
+	_add_nav_button(nav_box, group, PAGE_FEEL, "✦", NotLightL10n.text("settings.nav.feel"))
 	_add_nav_button(nav_box, group, PAGE_PERFORMANCE, "⌁", NotLightL10n.text("settings.nav.performance"))
 	_add_nav_button(nav_box, group, PAGE_STORAGE, "▣", NotLightL10n.text("settings.nav.storage"))
 	_add_nav_button(nav_box, group, PAGE_DEVELOPER, "</>", NotLightL10n.text("settings.nav.developer"))
@@ -299,21 +410,21 @@ func _add_nav_button(parent: VBoxContainer, group: ButtonGroup, page: int, icon_
 
 
 func _build_pages(parent: HBoxContainer) -> void:
-	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	parent.add_child(scroll)
+	_page_scroll = ScrollContainer.new()
+	_page_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_page_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_page_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_page_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	parent.add_child(_page_scroll)
 	var page_margin: MarginContainer = MarginContainer.new()
 	page_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page_margin.add_theme_constant_override("margin_right", 8)
 	page_margin.add_theme_constant_override("margin_bottom", 4)
-	scroll.add_child(page_margin)
+	_page_scroll.add_child(page_margin)
 	var page_stack: VBoxContainer = VBoxContainer.new()
 	page_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page_margin.add_child(page_stack)
-	for page_index: int in range(6):
+	for page_index: int in range(7):
 		var page: VBoxContainer = VBoxContainer.new()
 		page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		page.add_theme_constant_override("separation", 12)
@@ -322,6 +433,7 @@ func _build_pages(parent: HBoxContainer) -> void:
 	_build_controls_page(_pages[PAGE_CONTROLS])
 	_build_interface_page(_pages[PAGE_INTERFACE])
 	_build_audio_page(_pages[PAGE_AUDIO])
+	_build_feel_page(_pages[PAGE_FEEL])
 	_build_performance_page(_pages[PAGE_PERFORMANCE])
 	_build_storage_page(_pages[PAGE_STORAGE])
 	_build_developer_page(_pages[PAGE_DEVELOPER])
@@ -517,6 +629,130 @@ func _build_audio_page(parent: VBoxContainer) -> void:
 
 
 
+func _build_feel_page(parent: VBoxContainer) -> void:
+	_add_page_heading(parent, NotLightL10n.text("settings.feel.title"), NotLightL10n.text("settings.feel.description"))
+	var pie_section: VBoxContainer = _make_section(
+		parent,
+		NotLightL10n.text("settings.feel.pie_title"),
+		NotLightL10n.text("settings.feel.pie_description")
+	)
+	_interaction_feel_option = _add_option_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.mode"),
+		NotLightL10n.text("settings.feel.mode_help")
+	)
+	_interaction_feel_option.add_item(NotLightL10n.text("settings.feel.official"), int(AppSettingsStore.InteractionFeel.OFFICIAL))
+	_interaction_feel_option.add_item(NotLightL10n.text("settings.feel.juice"), int(AppSettingsStore.InteractionFeel.JUICE))
+	_interaction_feel_option.add_item(NotLightL10n.text("settings.feel.absurd"), int(AppSettingsStore.InteractionFeel.ABSURD))
+	_interaction_feel_option.add_item(NotLightL10n.text("settings.feel.why"), int(AppSettingsStore.InteractionFeel.WHY))
+	_interaction_feel_option.item_selected.connect(_on_interaction_feel_selected)
+	var reactivity_row: Dictionary = _add_slider_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.reactivity"),
+		NotLightL10n.text("settings.feel.reactivity_help"),
+		AppSettingsStore.MIN_PIE_REACTIVITY,
+		AppSettingsStore.MAX_PIE_REACTIVITY,
+		0.05
+	)
+	_pie_reactivity_slider = reactivity_row.get("slider") as HSlider
+	_pie_reactivity_value = reactivity_row.get("value") as Label
+	_pie_reactivity_slider.value_changed.connect(_on_pie_reactivity_changed)
+	_pie_submenu_dwell_spin = _add_spin_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_delay"),
+		NotLightL10n.text("settings.feel.submenu_delay_help"),
+		AppSettingsStore.MIN_PIE_SUBMENU_DWELL_MS,
+		AppSettingsStore.MAX_PIE_SUBMENU_DWELL_MS,
+		10
+	)
+	_pie_submenu_dwell_spin.value_changed.connect(_on_pie_submenu_dwell_changed)
+	_pie_submenu_preference_option = _add_option_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_layout"),
+		NotLightL10n.text("settings.feel.submenu_layout_help")
+	)
+	_pie_submenu_preference_option.add_item(NotLightL10n.text("settings.feel.submenu_smart"), int(AppSettingsStore.PieSubmenuPreference.SMART))
+	_pie_submenu_preference_option.add_item(NotLightL10n.text("settings.feel.submenu_side"), int(AppSettingsStore.PieSubmenuPreference.SIDE))
+	_pie_submenu_preference_option.add_item(NotLightL10n.text("settings.feel.submenu_half"), int(AppSettingsStore.PieSubmenuPreference.HALF))
+	_pie_submenu_preference_option.item_selected.connect(_on_pie_submenu_preference_selected)
+	var submenu_gap_row: Dictionary = _add_slider_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_gap"),
+		NotLightL10n.text("settings.feel.submenu_gap_help"),
+		AppSettingsStore.MIN_PIE_SUBMENU_GAP,
+		AppSettingsStore.MAX_PIE_SUBMENU_GAP,
+		1.0
+	)
+	_pie_submenu_gap_slider = submenu_gap_row.get("slider") as HSlider
+	_pie_submenu_gap_value = submenu_gap_row.get("value") as Label
+	_pie_submenu_gap_slider.value_changed.connect(_on_pie_submenu_gap_changed)
+	var submenu_float_row: Dictionary = _add_slider_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_float"),
+		NotLightL10n.text("settings.feel.submenu_float_help"),
+		AppSettingsStore.MIN_PIE_SUBMENU_FLOAT,
+		AppSettingsStore.MAX_PIE_SUBMENU_FLOAT,
+		0.05
+	)
+	_pie_submenu_float_slider = submenu_float_row.get("slider") as HSlider
+	_pie_submenu_float_value = submenu_float_row.get("value") as Label
+	_pie_submenu_float_slider.value_changed.connect(_on_pie_submenu_float_changed)
+	var submenu_spring_row: Dictionary = _add_slider_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_spring"),
+		NotLightL10n.text("settings.feel.submenu_spring_help"),
+		AppSettingsStore.MIN_PIE_SUBMENU_SPRING,
+		AppSettingsStore.MAX_PIE_SUBMENU_SPRING,
+		0.05
+	)
+	_pie_submenu_spring_slider = submenu_spring_row.get("slider") as HSlider
+	_pie_submenu_spring_value = submenu_spring_row.get("value") as Label
+	_pie_submenu_spring_slider.value_changed.connect(_on_pie_submenu_spring_changed)
+	var submenu_damping_row: Dictionary = _add_slider_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.submenu_damping"),
+		NotLightL10n.text("settings.feel.submenu_damping_help"),
+		AppSettingsStore.MIN_PIE_SUBMENU_DAMPING,
+		AppSettingsStore.MAX_PIE_SUBMENU_DAMPING,
+		0.05
+	)
+	_pie_submenu_damping_slider = submenu_damping_row.get("slider") as HSlider
+	_pie_submenu_damping_value = submenu_damping_row.get("value") as Label
+	_pie_submenu_damping_slider.value_changed.connect(_on_pie_submenu_damping_changed)
+	_pie_selection_mode_option = _add_option_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.selection_mode"),
+		NotLightL10n.text("settings.feel.selection_mode_help")
+	)
+	_pie_selection_mode_option.add_item(NotLightL10n.text("settings.feel.selection_cells"), int(AppSettingsStore.PieSelectionMode.CELL_HIT))
+	_pie_selection_mode_option.add_item(NotLightL10n.text("settings.feel.selection_directional"), int(AppSettingsStore.PieSelectionMode.DIRECTIONAL_GESTURE))
+	_pie_selection_mode_option.item_selected.connect(_on_pie_selection_mode_selected)
+	_pie_center_on_screen_check = _add_toggle_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.center_on_screen"),
+		NotLightL10n.text("settings.feel.center_on_screen_help")
+	)
+	_pie_center_on_screen_check.toggled.connect(_on_pie_center_on_screen_toggled)
+	_pie_cell_light_outline_check = _add_toggle_row(
+		pie_section,
+		NotLightL10n.text("settings.feel.cell_outline"),
+		NotLightL10n.text("settings.feel.cell_outline_help")
+	)
+	_pie_cell_light_outline_check.toggled.connect(_on_pie_cell_light_outline_toggled)
+	var behavior_section: VBoxContainer = _make_section(
+		parent,
+		NotLightL10n.text("settings.feel.controls_title"),
+		NotLightL10n.text("settings.feel.controls_description")
+	)
+	var behavior_panel: PanelContainer = _make_row_panel(behavior_section)
+	var behavior_label: Label = Label.new()
+	NotLightL10n.bind_text(behavior_label, "settings.feel.controls_body")
+	behavior_label.theme_type_variation = "BodyMutedLabel"
+	behavior_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	behavior_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	behavior_panel.add_child(behavior_label)
+
+
 func _build_performance_page(parent: VBoxContainer) -> void:
 	_add_page_heading(parent, NotLightL10n.text("settings.performance.title"), NotLightL10n.text("settings.performance.description"))
 	_performance_lock_note = PanelContainer.new()
@@ -583,6 +819,90 @@ func _build_performance_page(parent: VBoxContainer) -> void:
 	_texture_budget_spin = _add_spin_row(budget_section, NotLightL10n.text("settings.performance.texture_cache"), NotLightL10n.text("settings.performance.texture_cache_help"), AppSettingsStore.MIN_TEXTURE_CACHE_MB, AppSettingsStore.MAX_TEXTURE_CACHE_MB, 64)
 	_texture_budget_spin.suffix = NotLightL10n.text("settings.units.memory_suffix")
 	_texture_budget_spin.value_changed.connect(_on_texture_budget_changed)
+
+	var renderer_section: VBoxContainer = _make_section(
+		parent,
+		NotLightL10n.text("settings.performance.renderer_title"),
+		NotLightL10n.text("settings.performance.renderer_help")
+	)
+	_text_blocks_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.text_blocks"), NotLightL10n.text("settings.performance.text_blocks_help"), AppSettingsStore.MIN_VISIBLE_TEXT_BLOCKS, AppSettingsStore.MAX_VISIBLE_TEXT_BLOCKS, 250)
+	_text_previews_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.text_previews"), NotLightL10n.text("settings.performance.text_previews_help"), AppSettingsStore.MIN_VISIBLE_TEXT_PREVIEWS, AppSettingsStore.MAX_VISIBLE_TEXT_PREVIEWS, 100)
+	_text_lines_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.text_lines"), NotLightL10n.text("settings.performance.text_lines_help"), AppSettingsStore.MIN_TEXT_LINES_PER_BLOCK, AppSettingsStore.MAX_TEXT_LINES_PER_BLOCK, 1)
+	_connectors_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.connectors"), NotLightL10n.text("settings.performance.connectors_help"), AppSettingsStore.MIN_VISIBLE_CONNECTORS, AppSettingsStore.MAX_VISIBLE_CONNECTORS, 250)
+	_connector_segments_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.connector_segments"), NotLightL10n.text("settings.performance.connector_segments_help"), AppSettingsStore.MIN_CONNECTOR_SEGMENTS, AppSettingsStore.MAX_CONNECTOR_SEGMENTS, 2000)
+	_images_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.images"), NotLightL10n.text("settings.performance.images_help"), AppSettingsStore.MIN_VISIBLE_IMAGES, AppSettingsStore.MAX_VISIBLE_IMAGES, 64)
+	_videos_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.videos"), NotLightL10n.text("settings.performance.videos_help"), AppSettingsStore.MIN_VISIBLE_VIDEOS, AppSettingsStore.MAX_VISIBLE_VIDEOS, 16)
+	_audios_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.audios"), NotLightL10n.text("settings.performance.audios_help"), AppSettingsStore.MIN_VISIBLE_AUDIOS, AppSettingsStore.MAX_VISIBLE_AUDIOS, 32)
+	_pdf_pages_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.pdf_pages"), NotLightL10n.text("settings.performance.pdf_pages_help"), AppSettingsStore.MIN_VISIBLE_PDF_PAGES, AppSettingsStore.MAX_VISIBLE_PDF_PAGES, 32)
+	_formulas_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.formulas"), NotLightL10n.text("settings.performance.formulas_help"), AppSettingsStore.MIN_VISIBLE_FORMULAS, AppSettingsStore.MAX_VISIBLE_FORMULAS, 64)
+	_note_portals_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.note_portals"), NotLightL10n.text("settings.performance.note_portals_help"), AppSettingsStore.MIN_VISIBLE_NOTE_PORTALS, AppSettingsStore.MAX_VISIBLE_NOTE_PORTALS, 64)
+	_stroke_segments_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.stroke_segments"), NotLightL10n.text("settings.performance.stroke_segments_help"), AppSettingsStore.MIN_VISIBLE_STROKE_SEGMENTS, AppSettingsStore.MAX_VISIBLE_STROKE_SEGMENTS, 5000)
+	_overscan_percent_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.overscan_percent"), NotLightL10n.text("settings.performance.overscan_percent_help"), 50, 400, 10)
+	_view_refresh_ms_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.view_refresh_ms"), NotLightL10n.text("settings.performance.view_refresh_ms_help"), 0, 500, 10)
+	_moving_rebuilds_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.moving_rebuilds"), NotLightL10n.text("settings.performance.moving_rebuilds_help"), 0, 5, 1)
+	_moving_budget_ms_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.moving_budget_ms"), NotLightL10n.text("settings.performance.moving_budget_ms_help"), 1, 12, 1)
+	_idle_budget_ms_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.idle_budget_ms"), NotLightL10n.text("settings.performance.idle_budget_ms_help"), 1, 20, 1)
+	_retention_percent_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.retention_percent"), NotLightL10n.text("settings.performance.retention_percent_help"), 110, 500, 10)
+	_rebuilds_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.rebuilds"), NotLightL10n.text("settings.performance.rebuilds_help"), AppSettingsStore.MIN_REBUILDS_PER_FRAME, AppSettingsStore.MAX_REBUILDS_PER_FRAME, 1)
+	_image_uploads_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.image_uploads"), NotLightL10n.text("settings.performance.image_uploads_help"), AppSettingsStore.MIN_UPLOADS_PER_FRAME, AppSettingsStore.MAX_UPLOADS_PER_FRAME, 1)
+	_pdf_uploads_spin = _add_spin_row(renderer_section, NotLightL10n.text("settings.performance.pdf_uploads"), NotLightL10n.text("settings.performance.pdf_uploads_help"), AppSettingsStore.MIN_UPLOADS_PER_FRAME, AppSettingsStore.MAX_UPLOADS_PER_FRAME, 1)
+	_render_tuning_spins = [
+		_text_blocks_spin, _text_previews_spin, _text_lines_spin, _connectors_spin,
+		_connector_segments_spin, _images_spin, _videos_spin, _audios_spin,
+		_pdf_pages_spin, _formulas_spin, _note_portals_spin, _stroke_segments_spin,
+		_overscan_percent_spin,
+		_view_refresh_ms_spin,
+		_moving_rebuilds_spin,
+		_moving_budget_ms_spin,
+		_idle_budget_ms_spin,
+		_retention_percent_spin,
+		_rebuilds_spin, _image_uploads_spin, _pdf_uploads_spin,
+	]
+	_text_blocks_spin.value_changed.connect(_on_text_blocks_changed)
+	_text_previews_spin.value_changed.connect(_on_text_previews_changed)
+	_text_lines_spin.value_changed.connect(_on_text_lines_changed)
+	_connectors_spin.value_changed.connect(_on_connectors_changed)
+	_connector_segments_spin.value_changed.connect(_on_connector_segments_changed)
+	_images_spin.value_changed.connect(_on_images_changed)
+	_videos_spin.value_changed.connect(_on_visible_videos_changed)
+	_audios_spin.value_changed.connect(_on_audios_changed)
+	_pdf_pages_spin.value_changed.connect(_on_pdf_pages_changed)
+	_formulas_spin.value_changed.connect(_on_formulas_changed)
+	_note_portals_spin.value_changed.connect(_on_note_portals_changed)
+	_stroke_segments_spin.value_changed.connect(_on_stroke_segments_changed)
+	_overscan_percent_spin.value_changed.connect(_on_overscan_percent_changed)
+	_view_refresh_ms_spin.value_changed.connect(_on_view_refresh_ms_changed)
+	_moving_rebuilds_spin.value_changed.connect(_on_moving_rebuilds_changed)
+	_moving_budget_ms_spin.value_changed.connect(_on_moving_budget_ms_changed)
+	_idle_budget_ms_spin.value_changed.connect(_on_idle_budget_ms_changed)
+	_retention_percent_spin.value_changed.connect(_on_retention_percent_changed)
+	_rebuilds_spin.value_changed.connect(_on_rebuilds_changed)
+	_image_uploads_spin.value_changed.connect(_on_image_uploads_changed)
+	_pdf_uploads_spin.value_changed.connect(_on_pdf_uploads_changed)
+
+	var quality_section: VBoxContainer = _make_section(
+		parent,
+		NotLightL10n.text("settings.performance.quality_title"),
+		NotLightL10n.text("settings.performance.quality_help")
+	)
+	_text_lod_full_spin = _add_float_spin_row(quality_section, NotLightL10n.text("settings.performance.text_lod_full"), NotLightL10n.text("settings.performance.text_lod_full_help"), AppSettingsStore.MIN_TEXT_LOD_ZOOM, AppSettingsStore.MAX_TEXT_LOD_ZOOM, 0.01)
+	_text_lod_medium_spin = _add_float_spin_row(quality_section, NotLightL10n.text("settings.performance.text_lod_medium"), NotLightL10n.text("settings.performance.text_lod_medium_help"), AppSettingsStore.MIN_TEXT_LOD_ZOOM, AppSettingsStore.MAX_TEXT_LOD_ZOOM, 0.01)
+	_text_lod_low_spin = _add_float_spin_row(quality_section, NotLightL10n.text("settings.performance.text_lod_low"), NotLightL10n.text("settings.performance.text_lod_low_help"), AppSettingsStore.MIN_TEXT_LOD_ZOOM, AppSettingsStore.MAX_TEXT_LOD_ZOOM, 0.01)
+	_connector_quality_option = _add_option_row(quality_section, NotLightL10n.text("settings.performance.connector_quality"), NotLightL10n.text("settings.performance.connector_quality_help"))
+	_connector_quality_option.add_item(NotLightL10n.text("settings.performance.connector_quality_eco"), int(BoardRenderPolicy.ConnectorQuality.ECO))
+	_connector_quality_option.add_item(NotLightL10n.text("settings.performance.connector_quality_balanced"), int(BoardRenderPolicy.ConnectorQuality.BALANCED))
+	_connector_quality_option.add_item(NotLightL10n.text("settings.performance.connector_quality_high"), int(BoardRenderPolicy.ConnectorQuality.HIGH))
+	_connector_quality_option.add_item(NotLightL10n.text("settings.performance.connector_quality_ultra"), int(BoardRenderPolicy.ConnectorQuality.ULTRA))
+	_connector_closeup_zoom_spin = _add_float_spin_row(quality_section, NotLightL10n.text("settings.performance.connector_closeup"), NotLightL10n.text("settings.performance.connector_closeup_help"), AppSettingsStore.MIN_CONNECTOR_CLOSEUP_ZOOM, AppSettingsStore.MAX_CONNECTOR_CLOSEUP_ZOOM, 0.05)
+	_connector_curve_step_spin = _add_float_spin_row(quality_section, NotLightL10n.text("settings.performance.connector_curve_step"), NotLightL10n.text("settings.performance.connector_curve_step_help"), AppSettingsStore.MIN_CONNECTOR_CURVE_PIXEL_STEP, AppSettingsStore.MAX_CONNECTOR_CURVE_PIXEL_STEP, 0.25)
+	_render_tuning_spins.append_array([_text_lod_full_spin, _text_lod_medium_spin, _text_lod_low_spin, _connector_closeup_zoom_spin, _connector_curve_step_spin])
+	_text_lod_full_spin.value_changed.connect(_on_text_lod_full_changed)
+	_text_lod_medium_spin.value_changed.connect(_on_text_lod_medium_changed)
+	_text_lod_low_spin.value_changed.connect(_on_text_lod_low_changed)
+	_connector_quality_option.item_selected.connect(_on_connector_quality_selected)
+	_connector_closeup_zoom_spin.value_changed.connect(_on_connector_closeup_zoom_changed)
+	_connector_curve_step_spin.value_changed.connect(_on_connector_curve_step_changed)
+
 	var frame_rate_section: VBoxContainer = _make_section(
 		parent,
 		NotLightL10n.text("settings.performance.frame_rate_title"),
@@ -837,11 +1157,36 @@ func _add_slider_row(parent: VBoxContainer, label_text: String, description_text
 	slider.max_value = maximum
 	slider.step = step
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.custom_minimum_size = Vector2(0.0, 30.0)
+	slider.mouse_default_cursor_shape = Control.CURSOR_HSIZE
 	row.add_child(slider)
 	return {"slider": slider, "value": value_label}
 
 
 func _add_spin_row(parent: VBoxContainer, title_text: String, description_text: String, minimum: int, maximum: int, step: int) -> SpinBox:
+	var panel: PanelContainer = _make_row_panel(parent)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	panel.add_child(row)
+	_make_text_column(row, title_text, description_text)
+	var spin: SpinBox = SpinBox.new()
+	spin.min_value = minimum
+	spin.max_value = maximum
+	spin.step = step
+	spin.custom_minimum_size = Vector2(160.0, 42.0)
+	spin.update_on_text_changed = false
+	row.add_child(spin)
+	return spin
+
+
+func _add_float_spin_row(
+	parent: VBoxContainer,
+	title_text: String,
+	description_text: String,
+	minimum: float,
+	maximum: float,
+	step: float
+) -> SpinBox:
 	var panel: PanelContainer = _make_row_panel(parent)
 	var row: HBoxContainer = HBoxContainer.new()
 	row.add_theme_constant_override("separation", 14)
@@ -885,6 +1230,12 @@ func _configure_compact_color_picker(button: ColorPickerButton) -> void:
 	NotLightColorPickerStyle.configure_button_popup(button, size.y, false)
 
 
+func _on_dialog_resized() -> void:
+	_fit_modal_to_viewport()
+	if _open_pending and _modal_panel != null:
+		ControlLayoutWarmup.refresh_layout_tree(_modal_panel)
+
+
 func _fit_modal_to_viewport() -> void:
 	if _modal_panel == null:
 		return
@@ -915,9 +1266,17 @@ func _rebuild_palette_options(selected_id: String) -> void:
 func _show_page(page: int) -> void:
 	_current_page = clampi(page, PAGE_CONTROLS, PAGE_DEVELOPER)
 	for index: int in range(_pages.size()):
-		_pages[index].visible = index == _current_page
+		var is_current: bool = index == _current_page
+		_pages[index].visible = is_current
+		if is_current:
+			_pages[index].queue_sort()
+			_pages[index].queue_redraw()
 	for index: int in range(_nav_buttons.size()):
 		_nav_buttons[index].button_pressed = index == _current_page
+		_nav_buttons[index].queue_redraw()
+	if _page_scroll != null:
+		_page_scroll.scroll_vertical = 0
+		_page_scroll.queue_sort()
 
 
 func _refresh(snapshot: Dictionary) -> void:
@@ -963,6 +1322,27 @@ func _refresh(snapshot: Dictionary) -> void:
 		str(snapshot.get("background_music_asset_id", ""))
 	)
 	_update_audio_editability(snapshot)
+	_select_item_by_id(_interaction_feel_option, int(snapshot.get("interaction_feel", int(AppSettingsStore.InteractionFeel.JUICE))))
+	if _pie_reactivity_slider != null:
+		_pie_reactivity_slider.value = float(snapshot.get("pie_reactivity", AppSettingsStore.DEFAULT_PIE_REACTIVITY))
+	if _pie_submenu_dwell_spin != null:
+		_pie_submenu_dwell_spin.value = int(snapshot.get("pie_submenu_dwell_ms", AppSettingsStore.DEFAULT_PIE_SUBMENU_DWELL_MS))
+	if _pie_submenu_preference_option != null:
+		_select_item_by_id(_pie_submenu_preference_option, int(snapshot.get("pie_submenu_preference", int(AppSettingsStore.DEFAULT_PIE_SUBMENU_PREFERENCE))))
+	if _pie_submenu_gap_slider != null:
+		_pie_submenu_gap_slider.value = float(snapshot.get("pie_submenu_gap", AppSettingsStore.DEFAULT_PIE_SUBMENU_GAP))
+	if _pie_submenu_float_slider != null:
+		_pie_submenu_float_slider.value = float(snapshot.get("pie_submenu_float", AppSettingsStore.DEFAULT_PIE_SUBMENU_FLOAT))
+	if _pie_submenu_spring_slider != null:
+		_pie_submenu_spring_slider.value = float(snapshot.get("pie_submenu_spring", AppSettingsStore.DEFAULT_PIE_SUBMENU_SPRING))
+	if _pie_submenu_damping_slider != null:
+		_pie_submenu_damping_slider.value = float(snapshot.get("pie_submenu_damping", AppSettingsStore.DEFAULT_PIE_SUBMENU_DAMPING))
+	if _pie_selection_mode_option != null:
+		_select_item_by_id(_pie_selection_mode_option, int(snapshot.get("pie_selection_mode", int(AppSettingsStore.DEFAULT_PIE_SELECTION_MODE))))
+	if _pie_center_on_screen_check != null:
+		_pie_center_on_screen_check.button_pressed = bool(snapshot.get("pie_center_on_screen", AppSettingsStore.DEFAULT_PIE_CENTER_ON_SCREEN))
+	if _pie_cell_light_outline_check != null:
+		_pie_cell_light_outline_check.button_pressed = bool(snapshot.get("pie_cell_light_outline", AppSettingsStore.DEFAULT_PIE_CELL_LIGHT_OUTLINE))
 	_select_item_by_id(_performance_profile_option, int(snapshot.get("performance_profile", int(AppSettingsStore.PerformanceProfile.AUTO))))
 	var profile_value: int = int(snapshot.get("performance_profile", int(AppSettingsStore.PerformanceProfile.AUTO)))
 	var displayed_quality: int = int(snapshot.get("custom_drawing_quality", int(AppSettingsStore.DrawingQuality.HIGH))) if profile_value == int(AppSettingsStore.PerformanceProfile.CUSTOM) else int(snapshot.get("effective_drawing_quality", int(AppSettingsStore.DrawingQuality.HIGH)))
@@ -976,6 +1356,33 @@ func _refresh(snapshot: Dictionary) -> void:
 	_note_embed_live_budget_spin.value = int(snapshot.get("custom_note_embed_live_media", AppSettingsStore.DEFAULT_NOTE_EMBED_LIVE_MEDIA))
 	_note_embed_rich_preview_check.button_pressed = bool(snapshot.get("custom_note_embed_rich_preview", true))
 	_texture_budget_spin.value = int(snapshot.get("custom_texture_cache_mb", 512))
+	_text_blocks_spin.value = int(snapshot.get("custom_visible_text_blocks", 12000))
+	_text_previews_spin.value = int(snapshot.get("custom_visible_text_previews", 2400))
+	_text_lines_spin.value = int(snapshot.get("custom_text_lines_per_block", 14))
+	_connectors_spin.value = int(snapshot.get("custom_visible_connectors", 4000))
+	_connector_segments_spin.value = int(snapshot.get("custom_connector_segments", 120000))
+	_images_spin.value = int(snapshot.get("custom_visible_images", 1200))
+	_videos_spin.value = int(snapshot.get("custom_visible_videos", 240))
+	_audios_spin.value = int(snapshot.get("custom_visible_audios", 480))
+	_pdf_pages_spin.value = int(snapshot.get("custom_visible_pdf_pages", 400))
+	_formulas_spin.value = int(snapshot.get("custom_visible_formulas", 1500))
+	_note_portals_spin.value = int(snapshot.get("custom_visible_note_portals", 2400))
+	_stroke_segments_spin.value = int(snapshot.get("custom_visible_stroke_segments", 160000))
+	_overscan_percent_spin.value = int(snapshot.get("custom_overscan_percent", 165))
+	_view_refresh_ms_spin.value = int(snapshot.get("custom_view_refresh_ms", 100))
+	_moving_rebuilds_spin.value = int(snapshot.get("custom_moving_rebuilds", 1))
+	_moving_budget_ms_spin.value = int(snapshot.get("custom_moving_budget_ms", 2))
+	_idle_budget_ms_spin.value = int(snapshot.get("custom_idle_budget_ms", 5))
+	_retention_percent_spin.value = int(snapshot.get("custom_retention_percent", 220))
+	_rebuilds_spin.value = int(snapshot.get("custom_rebuilds_per_frame", 5))
+	_image_uploads_spin.value = int(snapshot.get("custom_image_uploads_per_frame", 3))
+	_pdf_uploads_spin.value = int(snapshot.get("custom_pdf_uploads_per_frame", 2))
+	_text_lod_full_spin.value = float(snapshot.get("custom_text_lod_full_zoom", 0.70))
+	_text_lod_medium_spin.value = float(snapshot.get("custom_text_lod_medium_zoom", 0.28))
+	_text_lod_low_spin.value = float(snapshot.get("custom_text_lod_low_zoom", 0.10))
+	_select_item_by_id(_connector_quality_option, int(snapshot.get("custom_connector_quality", int(BoardRenderPolicy.ConnectorQuality.HIGH))))
+	_connector_closeup_zoom_spin.value = float(snapshot.get("custom_connector_closeup_zoom", 1.35))
+	_connector_curve_step_spin.value = float(snapshot.get("custom_connector_curve_pixel_step", 5.0))
 	_prefer_maximum_fps_check.button_pressed = bool(snapshot.get("prefer_maximum_fps", false))
 	_update_performance_editability(int(snapshot.get("performance_profile", int(AppSettingsStore.PerformanceProfile.AUTO))))
 	for key: String in ["fps", "ram", "cpu", "gpu", "vram", "battery"]:
@@ -1111,6 +1518,11 @@ func _update_performance_editability(profile: int) -> void:
 	_note_embed_live_budget_spin.editable = custom_enabled
 	_note_embed_rich_preview_check.disabled = not custom_enabled
 	_texture_budget_spin.editable = custom_enabled
+	for spin: SpinBox in _render_tuning_spins:
+		if spin != null:
+			spin.editable = custom_enabled
+	if _connector_quality_option != null:
+		_connector_quality_option.disabled = not custom_enabled
 	_prefer_maximum_fps_check.disabled = not allow_performance_edit
 	if _performance_lock_note != null:
 		_performance_lock_note.visible = not allow_performance_edit
@@ -1138,6 +1550,16 @@ func _update_value_labels() -> void:
 	_camera_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _camera_slider.value
 	_zoom_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _zoom_slider.value
 	_speed_value.text = NotLightL10n.text("ui.format.number_one_decimal") % _speed_slider.value
+	if _pie_reactivity_value != null and _pie_reactivity_slider != null:
+		_pie_reactivity_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _pie_reactivity_slider.value
+	if _pie_submenu_gap_value != null and _pie_submenu_gap_slider != null:
+		_pie_submenu_gap_value.text = NotLightL10n.text("ui.format.number_one_decimal") % _pie_submenu_gap_slider.value
+	if _pie_submenu_float_value != null and _pie_submenu_float_slider != null:
+		_pie_submenu_float_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _pie_submenu_float_slider.value
+	if _pie_submenu_spring_value != null and _pie_submenu_spring_slider != null:
+		_pie_submenu_spring_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _pie_submenu_spring_slider.value
+	if _pie_submenu_damping_value != null and _pie_submenu_damping_slider != null:
+		_pie_submenu_damping_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % _pie_submenu_damping_slider.value
 	if _audio_master_value != null and _audio_master_slider != null:
 		_audio_master_value.text = NotLightL10n.text("ui.format.percent_int") % roundi(_audio_master_slider.value * 100.0)
 	if _background_music_value != null and _background_music_slider != null:
@@ -1145,13 +1567,19 @@ func _update_value_labels() -> void:
 
 
 func _on_locale_changed(_locale_code: String) -> void:
-	var was_visible: bool = visible
+	var was_visible: bool = visible or _open_pending
 	var page: int = _current_page
+	_layout_warmup.cancel()
+	_open_pending = false
+	visible = false
+	modulate.a = 1.0
 	_build_all()
 	if settings != null:
 		_refresh(settings.get_snapshot())
 	_show_page(page)
-	visible = was_visible
+	_fit_modal_to_viewport()
+	if was_visible:
+		_begin_dialog_layout_warmup()
 
 
 func _on_scrim_input(event: InputEvent) -> void:
@@ -1296,6 +1724,74 @@ func _on_delete_palette_preset_pressed() -> void:
 		_rebuild_palette_options(NotLightPalette.PRESET_DEFAULT)
 
 
+func _on_interaction_feel_selected(index: int) -> void:
+	if _syncing or settings == null or _interaction_feel_option == null:
+		return
+	settings.set_interaction_feel(_interaction_feel_option.get_item_id(index))
+
+
+func _on_pie_reactivity_changed(value: float) -> void:
+	if _pie_reactivity_value != null:
+		_pie_reactivity_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % value
+	if not _syncing and settings != null:
+		settings.set_pie_reactivity(value)
+
+
+func _on_pie_submenu_dwell_changed(value: float) -> void:
+	if not _syncing and settings != null:
+		settings.set_pie_submenu_dwell_ms(roundi(value))
+
+
+func _on_pie_submenu_preference_selected(index: int) -> void:
+	if _syncing or settings == null or _pie_submenu_preference_option == null:
+		return
+	settings.set_pie_submenu_preference(_pie_submenu_preference_option.get_item_id(index))
+
+
+func _on_pie_submenu_gap_changed(value: float) -> void:
+	if _pie_submenu_gap_value != null:
+		_pie_submenu_gap_value.text = NotLightL10n.text("ui.format.number_one_decimal") % value
+	if not _syncing and settings != null:
+		settings.set_pie_submenu_gap(value)
+
+
+func _on_pie_submenu_float_changed(value: float) -> void:
+	if _pie_submenu_float_value != null:
+		_pie_submenu_float_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % value
+	if not _syncing and settings != null:
+		settings.set_pie_submenu_float(value)
+
+
+func _on_pie_submenu_spring_changed(value: float) -> void:
+	if _pie_submenu_spring_value != null:
+		_pie_submenu_spring_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % value
+	if not _syncing and settings != null:
+		settings.set_pie_submenu_spring(value)
+
+
+func _on_pie_submenu_damping_changed(value: float) -> void:
+	if _pie_submenu_damping_value != null:
+		_pie_submenu_damping_value.text = NotLightL10n.text("ui.format.scale_two_decimals") % value
+	if not _syncing and settings != null:
+		settings.set_pie_submenu_damping(value)
+
+
+func _on_pie_selection_mode_selected(index: int) -> void:
+	if _syncing or settings == null or _pie_selection_mode_option == null:
+		return
+	settings.set_pie_selection_mode(_pie_selection_mode_option.get_item_id(index))
+
+
+func _on_pie_center_on_screen_toggled(enabled: bool) -> void:
+	if not _syncing and settings != null:
+		settings.set_pie_center_on_screen(enabled)
+
+
+func _on_pie_cell_light_outline_toggled(enabled: bool) -> void:
+	if not _syncing and settings != null:
+		settings.set_pie_cell_light_outline(enabled)
+
+
 func _on_drawing_quality_selected(index: int) -> void:
 	if _syncing or settings == null or not allow_performance_edit:
 		return
@@ -1351,6 +1847,141 @@ func _on_note_embed_rich_preview_toggled(value: bool) -> void:
 func _on_texture_budget_changed(value: float) -> void:
 	if not _syncing and settings != null and allow_performance_edit:
 		settings.set_custom_texture_cache_mb(int(value))
+
+
+func _on_text_blocks_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_text_blocks(int(value))
+
+
+func _on_text_previews_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_text_previews(int(value))
+
+
+func _on_text_lines_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_text_lines_per_block(int(value))
+
+
+func _on_connectors_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_connectors(int(value))
+
+
+func _on_connector_segments_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_connector_segments(int(value))
+
+
+func _on_images_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_images(int(value))
+
+
+func _on_visible_videos_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_videos(int(value))
+
+
+func _on_audios_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_audios(int(value))
+
+
+func _on_pdf_pages_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_pdf_pages(int(value))
+
+
+func _on_formulas_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_formulas(int(value))
+
+
+func _on_note_portals_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_note_portals(int(value))
+
+
+func _on_stroke_segments_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_visible_stroke_segments(int(value))
+
+
+func _on_overscan_percent_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_overscan_percent(int(value))
+
+
+func _on_view_refresh_ms_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_view_refresh_ms(int(value))
+
+
+func _on_moving_rebuilds_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_moving_rebuilds(int(value))
+
+
+func _on_moving_budget_ms_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_moving_budget_ms(int(value))
+
+
+func _on_idle_budget_ms_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_idle_budget_ms(int(value))
+
+
+func _on_retention_percent_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_retention_percent(int(value))
+
+
+func _on_rebuilds_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_rebuilds_per_frame(int(value))
+
+
+func _on_image_uploads_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_image_uploads_per_frame(int(value))
+
+
+func _on_pdf_uploads_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_pdf_uploads_per_frame(int(value))
+
+
+func _on_text_lod_full_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_text_lod_full_zoom(value)
+
+
+func _on_text_lod_medium_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_text_lod_medium_zoom(value)
+
+
+func _on_text_lod_low_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_text_lod_low_zoom(value)
+
+
+func _on_connector_quality_selected(index: int) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_connector_quality(_connector_quality_option.get_item_id(index))
+
+
+func _on_connector_closeup_zoom_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_connector_closeup_zoom(value)
+
+
+func _on_connector_curve_step_changed(value: float) -> void:
+	if not _syncing and settings != null and allow_performance_edit:
+		settings.set_custom_connector_curve_pixel_step(value)
 
 
 func _on_prefer_maximum_fps_toggled(value: bool) -> void:

@@ -19,6 +19,7 @@ var settings: AppSettingsStore
 var portable_packages: NotLightPortablePackageService
 var pdf_media: PdfMediaService
 var pdf_optimizer: PdfOptimizationService
+var video_extract: VideoExtractService
 var module_registry: ModuleRegistry
 var module_packages: ModulePackageService
 var _section_nav: HubSectionNav
@@ -47,9 +48,13 @@ var _board_export_dialog: FileDialog
 var _board_export_options_dialog: BoardExportOptionsDialog
 var _asset_view: AssetLibraryView
 var _asset_preview: AssetPreviewOverlay
+var _feed: VideoFeedOverlay
+var _spatial_library: SpatialResourceLibraryOverlay
+var _resource_graph: ResourceGraphOverlay
 var _notes_workspace: NoteWorkspaceOverlay
 var _module_view: ModuleLibraryView
 var _module_preview: ModulePreviewOverlay
+var _resource_rename_controller: ResourceRenameController
 var _pending_board_id: String = ""
 var _pending_export_board_id: String = ""
 var _pending_export_board_name: String = ""
@@ -59,12 +64,15 @@ var _message_panel: PanelContainer
 var _message_label: Label
 var _message_timer: Timer
 var _section: int = SECTION_BOARDS
+var _boards_refresh_pending: bool = false
+var _global_spatial_input_suspended: bool = false
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
 	_build_dialogs()
+	_build_resource_rename_controller()
 	resized.connect(_update_grid_columns)
 	_set_section(SECTION_BOARDS)
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
@@ -77,6 +85,7 @@ func configure(
 	image_cache: ImageAssetCache = null,
 	pdf_service: PdfMediaService = null,
 	video_media: VideoMediaService = null,
+	video_extract: VideoExtractService = null,
 	audio_media: AudioMediaService = null,
 	package_service: NotLightPortablePackageService = null,
 	pdf_optimization_service: PdfOptimizationService = null,
@@ -92,21 +101,30 @@ func configure(
 	portable_packages = package_service
 	pdf_media = pdf_service
 	pdf_optimizer = pdf_optimization_service
+	self.video_extract = video_extract
 	module_registry = module_registry_service
 	module_packages = module_package_service
 	note_repository = note_repository_service
 	formula_render = formula_service
 	app_audio = app_audio_service
-	if not repository.boards_changed.is_connected(_reload_boards):
-		repository.boards_changed.connect(_reload_boards)
+	if _resource_rename_controller != null:
+		_resource_rename_controller.configure(asset_library, note_repository)
+	if not repository.boards_changed.is_connected(_on_boards_changed):
+		repository.boards_changed.connect(_on_boards_changed)
 	if not repository.repository_error.is_connected(_show_error):
 		repository.repository_error.connect(_show_error)
 	if asset_library != null:
 		_asset_view.configure(asset_library, image_cache, video_media, settings, audio_media, portable_packages, pdf_media, pdf_optimizer)
 		if _asset_preview != null:
-			_asset_preview.configure(asset_library, image_cache, video_media, audio_media, pdf_media)
+			_asset_preview.configure(asset_library, image_cache, video_media, audio_media, pdf_media, video_extract, false)
+		if _feed != null:
+			_feed.configure(asset_library, video_media, video_extract, false)
+		if _spatial_library != null:
+			_spatial_library.configure(asset_library, image_cache, video_media, audio_media, pdf_media, settings, note_repository)
+		if _resource_graph != null:
+			_resource_graph.configure(asset_library, settings, image_cache, video_media, audio_media, pdf_media)
 	if _notes_workspace != null:
-		_notes_workspace.configure(note_repository, false, formula_render, settings, asset_library, image_cache, video_media, audio_media, pdf_media, module_registry)
+		_notes_workspace.configure(note_repository, false, formula_render, settings, asset_library, image_cache, video_media, audio_media, pdf_media, module_registry, "hub")
 	if _module_view != null:
 		_module_view.configure(module_registry, module_packages, repository)
 	if _module_preview != null:
@@ -128,12 +146,646 @@ func _exit_tree() -> void:
 	NotLightL10n.disconnect_locale_changed(_on_locale_changed)
 
 
+func prepare_for_activation() -> void:
+	# Hub is retained between board visits. Hidden views only mark themselves dirty;
+	# materialization is deferred until the Hub is actually visible again. This keeps
+	# board saves/imports from rebuilding hundreds of hidden cards.
+	if _boards_refresh_pending:
+		_reload_boards()
+	if _section == SECTION_LIBRARY and _asset_view != null:
+		_asset_view.resume_deferred_refresh()
+	elif _section == SECTION_MODULES and _module_view != null:
+		_module_view.resume_deferred_refresh()
+	_release_incidental_text_focus()
+	call_deferred("_focus_section_context")
+
+
+func _release_incidental_text_focus() -> void:
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return
+	var focused: Control = viewport.gui_get_focus_owner()
+	if focused != null and focused.is_inside_tree() and (focused is LineEdit or focused is TextEdit):
+		focused.release_focus()
+
+
+func _focus_section_context() -> void:
+	if not is_visible_in_tree():
+		return
+	if (_feed != null and _feed.is_open()) or (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible) or (_spatial_library != null and _spatial_library.is_open()):
+		return
+	if _section == SECTION_LIBRARY and _asset_view != null:
+		_asset_view.focus_context()
+	elif _section == SECTION_MODULES and _module_view != null:
+		_module_view.focus_context()
+	elif _boards_page != null:
+		_boards_page.focus_mode = Control.FOCUS_ALL
+		_boards_page.grab_focus()
+
+
 func focus_create_board() -> void:
 	_open_create_dialog()
 
 
+func is_global_interaction_available() -> bool:
+	if _resource_rename_controller != null and _resource_rename_controller.is_open():
+		return false
+	if _feed != null and _feed.is_open():
+		return _feed.can_use_global_pie()
+	# Resource preview is itself a first-class Pie surface. It stays modal for all
+	# ordinary UI input, but Space/Ctrl+Space is allowed through AppRoot.
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview.can_use_global_pie()
+	if _notes_workspace != null and _notes_workspace.visible:
+		return _notes_workspace.can_use_global_pie()
+	if _resource_graph != null and _resource_graph.is_open():
+		return _resource_graph.can_use_global_pie()
+	if _spatial_library != null and _spatial_library.is_open():
+		return _spatial_library.can_use_global_pie()
+	if _module_preview != null and _module_preview.visible:
+		return false
+	# Settings has its own contextual Pie and therefore remains a valid global
+	# interaction surface. Other modal workflows still block the global Pie.
+	if _create_dialog != null and _create_dialog.visible:
+		return false
+	if _rename_dialog != null and _rename_dialog.visible:
+		return false
+	if _delete_dialog != null and _delete_dialog.visible:
+		return false
+	if _board_export_options_dialog != null and _board_export_options_dialog.visible:
+		return false
+	return true
+
+
+func build_interaction_context(screen_position: Vector2) -> InteractionContext:
+	var context: InteractionContext = InteractionContext.new()
+	context.screen_position = screen_position
+	if _feed != null and _feed.is_open():
+		_populate_resource_identity(context, _feed.get_current_asset_id(), AssetKinds.VIDEO)
+		_feed.apply_interaction_context(context)
+		return context
+	if _asset_preview != null and _asset_preview.visible:
+		_populate_resource_identity(context, _asset_preview.get_interaction_asset_id(), _asset_preview.get_interaction_asset_kind())
+		context.spatial_origin_active = _spatial_library != null and _spatial_library.is_open()
+		_asset_preview.apply_interaction_context(context)
+		return context
+	if _notes_workspace != null and _notes_workspace.visible:
+		context.notes_graph_active = _notes_workspace.is_graph_active()
+		context.graph_local_scope_active = _notes_workspace.is_graph_local_scope_active()
+		context.graph_local_hops = _notes_workspace.get_graph_local_hops()
+		context.surface = InteractionContext.Surface.NOTES_GRAPH if context.notes_graph_active else (InteractionContext.Surface.NOTES_TABS if _notes_workspace.is_tab_strip_target_active() else (InteractionContext.Surface.NOTES_NOTE_TARGET if _notes_workspace.is_navigation_note_target_active() else InteractionContext.Surface.NOTES))
+		context.selected_note_id = _notes_workspace.get_interaction_note_id()
+		context.notes_tab_count = _notes_workspace.get_tab_count()
+		context.cursor_navigation_enabled = _notes_workspace.is_graph_cursor_navigation_enabled()
+		context.context_history_can_undo = _notes_workspace.can_graph_undo()
+		context.context_history_can_redo = _notes_workspace.can_graph_redo()
+		if not context.selected_note_id.is_empty():
+			_populate_resource_identity(context, context.selected_note_id, AssetKinds.NOTE)
+		context.spatial_origin_active = _spatial_library != null and _spatial_library.is_open()
+		return context
+	if _resource_graph != null and _resource_graph.is_open():
+		context.surface = InteractionContext.Surface.RESOURCE_GRAPH
+		context.graph_local_scope_active = _resource_graph.is_local_scope_active()
+		context.graph_local_hops = _resource_graph.get_local_hops()
+		context.cursor_navigation_enabled = _resource_graph.is_cursor_navigation_enabled()
+		context.context_history_can_undo = _resource_graph.can_undo()
+		context.context_history_can_redo = _resource_graph.can_redo()
+		_populate_resource_identity(context, _resource_graph.get_interaction_asset_id())
+		return context
+	if _spatial_library != null and _spatial_library.is_open():
+		context.surface = InteractionContext.Surface.SPATIAL_LIBRARY
+		context.cursor_navigation_enabled = _spatial_library.is_cursor_navigation_enabled()
+		context.spatial_filter_kind = _spatial_library.get_filter_kind()
+		context.spatial_origin_active = true
+		context.selected_folder_id = _spatial_library.get_selected_folder_id()
+		context.spatial_can_go_up = _spatial_library.can_navigate_folder_up()
+		_populate_resource_identity(context, _spatial_library.get_selected_asset_id())
+		return context
+	if _settings_dialog != null and _settings_dialog.visible:
+		context.surface = InteractionContext.Surface.SETTINGS
+		context.settings_page = _settings_dialog.get_current_page()
+		return context
+	match _section:
+		SECTION_LIBRARY:
+			context.surface = InteractionContext.Surface.HUB_LIBRARY
+			if _asset_view != null:
+				var selected_id: String = _asset_view.get_selected_asset_id()
+				_populate_resource_identity(context, selected_id)
+		SECTION_MODULES:
+			context.surface = InteractionContext.Surface.HUB_MODULES
+			if _module_view != null:
+				context.selected_module_id = _module_view.get_selected_module_id()
+		_:
+			context.surface = InteractionContext.Surface.HUB_BOARDS
+			_populate_recent_boards(context)
+	return context
+
+
+func set_global_spatial_input_suspended(suspended: bool) -> void:
+	if _global_spatial_input_suspended == suspended:
+		return
+	_global_spatial_input_suspended = suspended
+	_sync_spatial_input_ownership()
+
+
+func _bind_spatial_input_ownership_control(control: Control) -> void:
+	if control == null:
+		return
+	if not control.visibility_changed.is_connected(_sync_spatial_input_ownership):
+		control.visibility_changed.connect(_sync_spatial_input_ownership)
+
+
+func _sync_spatial_input_ownership() -> void:
+	# Spatial cursor movement is foreground input. A lower surface must never keep
+	# sampling pointer position while Settings, Preview, Notes, Graph or the global
+	# Pie owns that same pointer. The enabled preference itself is preserved.
+	var settings_open: bool = _settings_dialog != null and _settings_dialog.visible
+	var feed_open: bool = _feed != null and _feed.is_open()
+	var preview_open: bool = _asset_preview != null and _asset_preview.visible
+	var notes_open: bool = _notes_workspace != null and _notes_workspace.visible
+	var graph_open: bool = _resource_graph != null and _resource_graph.is_open()
+	var spatial_open: bool = _spatial_library != null and _spatial_library.is_open()
+	var upper_modal_open: bool = _global_spatial_input_suspended or settings_open or feed_open
+
+	var notes_owns_pointer: bool = notes_open and not preview_open and not upper_modal_open
+	var graph_owns_pointer: bool = graph_open and not notes_open and not preview_open and not upper_modal_open
+	var spatial_owns_pointer: bool = spatial_open and not graph_open and not notes_open and not preview_open and not upper_modal_open
+	var library_owns_pointer: bool = _section == SECTION_LIBRARY and not spatial_open and not graph_open and not notes_open and not preview_open and not upper_modal_open
+
+	if _spatial_library != null and spatial_open:
+		_spatial_library.set_navigation_suspended(not spatial_owns_pointer)
+	if _resource_graph != null and graph_open:
+		_resource_graph.set_navigation_suspended(not graph_owns_pointer)
+	if _notes_workspace != null:
+		_notes_workspace.set_spatial_input_suspended(not notes_owns_pointer)
+	if _asset_view != null:
+		_asset_view.set_spatial_input_suspended(not library_owns_pointer)
+
+
+func _populate_resource_identity(context: InteractionContext, asset_id: String, known_kind: int = AssetKinds.OTHER) -> void:
+	if context == null or asset_library == null:
+		return
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty():
+		return
+	var asset: Dictionary = asset_library.get_asset(clean_id)
+	if asset.is_empty():
+		return
+	context.selected_resource_id = clean_id
+	context.selected_resource_kind = int(asset.get("kind", known_kind))
+	# Notes are mutable logical resources rather than immutable CAS blobs in the
+	# interaction language. Do not advertise Copy SHA for them even if storage
+	# metadata happens to contain an implementation hash.
+	context.selected_resource_hash = "" if context.selected_resource_kind == AssetKinds.NOTE else str(asset.get("hash_sha256", "")).strip_edges().to_lower()
+
+
+func get_active_resource_preview() -> AssetPreviewOverlay:
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview
+	return null
+
+
+func _populate_recent_boards(context: InteractionContext) -> void:
+	if context == null or settings == null:
+		return
+	var metadata_by_id: Dictionary = {}
+	for metadata: Dictionary in _all_boards:
+		var board_id: String = str(metadata.get("id", "")).strip_edges()
+		if not board_id.is_empty():
+			metadata_by_id[board_id] = metadata
+
+	var added_ids: Dictionary = {}
+	for board_id: String in settings.get_recent_board_ids():
+		if context.recent_board_ids.size() >= AppSettingsStore.MAX_RECENT_BOARDS:
+			break
+		if not metadata_by_id.has(board_id) or added_ids.has(board_id):
+			continue
+		var metadata: Dictionary = metadata_by_id[board_id] as Dictionary
+		context.recent_board_ids.append(board_id)
+		context.recent_board_names.append(str(metadata.get("name", NotLightL10n.text("hub.board.untitled"))))
+		added_ids[board_id] = true
+
+	# v23 only started recording explicit board opens. On an existing installation the
+	# persisted recent list can therefore be empty even though the user has years of
+	# boards. BoardRepository.list_boards() is already sorted by updated_at_unix, so
+	# fill the remaining slots from that durable history. This makes Recent useful on
+	# the very first launch after upgrading, not only after five new opens.
+	for metadata: Dictionary in _all_boards:
+		if context.recent_board_ids.size() >= AppSettingsStore.MAX_RECENT_BOARDS:
+			break
+		var board_id: String = str(metadata.get("id", "")).strip_edges()
+		if board_id.is_empty() or added_ids.has(board_id):
+			continue
+		context.recent_board_ids.append(board_id)
+		context.recent_board_names.append(str(metadata.get("name", NotLightL10n.text("hub.board.untitled"))))
+		added_ids[board_id] = true
+
+
+func action_open_board(board_id: String) -> bool:
+	var clean_id: String = board_id.strip_edges()
+	if clean_id.is_empty():
+		return false
+	for metadata: Dictionary in _all_boards:
+		if str(metadata.get("id", "")) == clean_id:
+			board_open_requested.emit(clean_id)
+			return true
+	return false
+
+
+func action_show_section(section: int) -> bool:
+	if section < SECTION_BOARDS or section > SECTION_MODULES:
+		return false
+	_set_section(section)
+	return true
+
+
+func action_create_board() -> bool:
+	_open_create_dialog()
+	return true
+
+
+func action_focus_search() -> bool:
+	match _section:
+		SECTION_LIBRARY:
+			if _asset_view == null:
+				return false
+			_asset_view.focus_search()
+		SECTION_MODULES:
+			if _module_view == null:
+				return false
+			_module_view.focus_search()
+		_:
+			if _search_edit == null:
+				return false
+			_search_edit.grab_focus()
+	return true
+
+
+func action_open_settings() -> bool:
+	if _settings_dialog == null:
+		return false
+	_settings_dialog.open_dialog(SettingsDialog.PAGE_FEEL)
+	return true
+
+
+func action_show_settings_page(page: int) -> bool:
+	return _settings_dialog != null and _settings_dialog.visible and _settings_dialog.action_show_page(page)
+
+
+func action_close_settings() -> bool:
+	return _settings_dialog != null and _settings_dialog.action_close()
+
+
+func action_import_resource() -> bool:
+	if _asset_view == null:
+		return false
+	_set_section(SECTION_LIBRARY)
+	_asset_view.open_import_dialog()
+	return true
+
+
+func action_clear_library_selection() -> bool:
+	return _section == SECTION_LIBRARY and _asset_view != null and _asset_view.clear_interaction_selection()
+
+
+func action_reset_library_filters() -> bool:
+	return _section == SECTION_LIBRARY and _asset_view != null and _asset_view.action_reset_filters()
+
+
+func action_set_library_kind_filter(kind: int) -> bool:
+	return _section == SECTION_LIBRARY and _asset_view != null and _asset_view.action_set_kind_filter(kind)
+
+
+func action_set_library_usage_filter(usage: int) -> bool:
+	return _section == SECTION_LIBRARY and _asset_view != null and _asset_view.action_set_usage_filter(usage)
+
+
+func action_clear_module_selection() -> bool:
+	return _section == SECTION_MODULES and _module_view != null and _module_view.clear_interaction_selection()
+
+
+func action_open_feed() -> bool:
+	if _feed == null:
+		return false
+	_set_section(SECTION_LIBRARY)
+	return _feed.open_feed()
+
+
+func action_close_feed() -> bool:
+	return _feed != null and _feed.action_close()
+
+
+func action_feed_previous() -> bool:
+	return _feed != null and _feed.action_previous()
+
+
+func action_feed_next() -> bool:
+	return _feed != null and _feed.action_next()
+
+
+func action_feed_toggle_playback() -> bool:
+	return _feed != null and _feed.action_toggle_playback()
+
+
+func action_feed_toggle_like() -> bool:
+	return _feed != null and _feed.action_toggle_like()
+
+
+func action_feed_adjust_seek() -> bool:
+	return _feed != null and _feed.action_adjust_seek()
+
+
+func action_video_extract_frame() -> bool:
+	if _feed != null and _feed.is_open():
+		return _feed.action_open_extract_frame()
+	return _asset_preview != null and _asset_preview.visible and _asset_preview.action_video_extract_frame()
+
+
+func action_video_extract_clip() -> bool:
+	if _feed != null and _feed.is_open():
+		return _feed.action_open_extract_clip()
+	return _asset_preview != null and _asset_preview.visible and _asset_preview.action_video_extract_clip()
+
+
+func action_extract_adjust_position() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_position()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_position()
+
+
+func action_extract_adjust_start() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_start()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_start()
+
+
+func action_extract_adjust_end() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_end()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_end()
+
+
+func action_extract_toggle_playback() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_toggle_playback()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_toggle_playback()
+
+
+func action_extract_execute() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_execute()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_execute()
+
+
+func action_extract_save_result() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_save_result()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_save_result()
+
+
+func action_extract_place_result() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_place_result()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_place_result()
+
+
+func action_extract_edit_again() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_edit_again()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_edit_again()
+
+
+func action_extract_close() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_close()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_close()
+
+
+func action_open_spatial_library() -> bool:
+	if _spatial_library == null:
+		return false
+	_set_section(SECTION_LIBRARY)
+	return _spatial_library.open_library()
+
+
+func action_close_spatial_library() -> bool:
+	return _spatial_library != null and _spatial_library.action_close()
+
+
+func action_set_spatial_filter(kind: int) -> bool:
+	return _spatial_library != null and _spatial_library.action_set_filter(kind)
+
+
+func action_rename_spatial_resource(asset_id: String) -> bool:
+	return action_rename_interaction_resource(asset_id)
+
+
+func action_rename_interaction_resource(asset_id: String) -> bool:
+	return _resource_rename_controller != null and _resource_rename_controller.open_resource(asset_id)
+
+
+func action_adjust_spatial_scroll_speed() -> bool:
+	return _spatial_library != null and _spatial_library.action_adjust_scroll_speed()
+
+
+func action_toggle_spatial_cursor_navigation() -> bool:
+	return _spatial_library != null and _spatial_library.action_toggle_cursor_navigation()
+
+
+func action_open_selected_spatial_folder() -> bool:
+	return _spatial_library != null and _spatial_library.action_open_selected_folder()
+
+
+func action_spatial_back() -> bool:
+	return _spatial_library != null and _spatial_library.action_back()
+
+
+func action_open_resource_graph() -> bool:
+	if _resource_graph == null:
+		return false
+	_set_section(SECTION_LIBRARY)
+	var selected_id: String = _asset_view.get_selected_asset_id() if _asset_view != null else ""
+	var opened: bool = _resource_graph.open_graph(selected_id)
+	_sync_spatial_input_ownership()
+	return opened
+
+
+func action_close_resource_graph() -> bool:
+	return _resource_graph != null and _resource_graph.action_close()
+
+
+func action_toggle_resource_graph_cursor_navigation() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_cursor_navigation()
+
+
+func action_adjust_resource_graph_zoom() -> bool:
+	return _resource_graph != null and _resource_graph.action_adjust_zoom()
+
+
+func action_toggle_resource_graph_link_mode() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_link_mode()
+
+
+func action_toggle_resource_graph_thumbnails() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_thumbnails()
+
+
+func action_resource_graph_fit_all() -> bool:
+	return _resource_graph != null and _resource_graph.action_fit_all()
+
+
+func action_resource_graph_focus_selected() -> bool:
+	return _resource_graph != null and _resource_graph.action_focus_selected()
+
+
+func action_resource_graph_reset_layout() -> bool:
+	return _resource_graph != null and _resource_graph.action_reset_layout()
+
+
+func action_resource_graph_undo() -> bool:
+	return _resource_graph != null and _resource_graph.action_undo()
+
+
+func action_resource_graph_redo() -> bool:
+	return _resource_graph != null and _resource_graph.action_redo()
+
+
+func action_resource_graph_scope_global() -> bool:
+	return _resource_graph != null and _resource_graph.action_scope_global()
+
+
+func action_resource_graph_scope_local() -> bool:
+	return _resource_graph != null and _resource_graph.action_scope_local()
+
+
+func action_resource_graph_set_hops(hops: int) -> bool:
+	return _resource_graph != null and _resource_graph.action_set_local_hops(hops)
+
+
+func action_notes_create() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_create_note()
+
+
+func action_notes_browser() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_browser()
+
+
+func action_notes_open_current(note_id: String) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_open_note_current(note_id)
+
+
+func action_notes_open_new_tab(note_id: String) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_open_note_new_tab(note_id)
+
+
+func action_notes_switch_tab_spatial() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_switch_tab_spatial()
+
+
+func action_notes_close_tab() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_close_current_tab()
+
+
+func action_notes_preview(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_preview(note_id)
+
+
+func action_notes_source(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_source(note_id)
+
+
+func action_notes_hybrid(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_hybrid(note_id)
+
+
+func action_notes_graph() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_graph()
+
+
+func action_toggle_notes_graph_cursor_navigation() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_toggle_graph_cursor_navigation()
+
+
+func action_adjust_notes_graph_zoom() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_adjust_graph_zoom()
+
+
+func action_toggle_notes_graph_link_mode() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_toggle_graph_link_mode()
+
+
+func action_notes_graph_fit_all() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_fit_all()
+
+
+func action_notes_graph_focus_selected(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_focus_selected(note_id)
+
+
+func action_notes_graph_reset_layout() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_reset_layout()
+
+
+func action_notes_graph_scope_global() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_scope_global()
+
+
+func action_notes_graph_scope_local(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_scope_local(note_id)
+
+
+func action_notes_graph_set_hops(hops: int) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_set_hops(hops)
+
+
+func action_notes_graph_undo() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_undo()
+
+
+func action_notes_graph_redo() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_redo()
+
+
+func action_notes_close() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_close()
+
+
+func action_preview_resource(asset_id: String) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or asset_library == null or asset_library.get_asset(clean_id).is_empty():
+		return false
+	_set_section(SECTION_LIBRARY)
+	_open_asset_preview(clean_id)
+	return true
+
+
+func action_install_module() -> bool:
+	if _module_view == null:
+		return false
+	_set_section(SECTION_MODULES)
+	_module_view.open_import_dialog()
+	return true
+
+
+func action_preview_module(module_id: String) -> bool:
+	var clean_id: String = module_id.strip_edges().to_lower()
+	if clean_id.is_empty() or module_registry == null:
+		return false
+	if module_registry.get_known_module_info(clean_id).is_empty():
+		return false
+	_set_section(SECTION_MODULES)
+	_open_module_preview(clean_id)
+	return true
+
+
+func show_action_message(localized_message_key: String, values: Dictionary = {}, danger: bool = false) -> void:
+	if localized_message_key.is_empty():
+		return
+	_show_error(NotLightL10n.text(localized_message_key, values), danger)
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
-	if (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible) or (_board_export_options_dialog != null and _board_export_options_dialog.visible):
+	if (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible) or (_spatial_library != null and _spatial_library.is_open()) or (_board_export_options_dialog != null and _board_export_options_dialog.visible):
 		return
 	if event is not InputEventKey:
 		return
@@ -380,6 +1032,9 @@ func _build_library_page(parent: Control) -> void:
 	_asset_view.info_requested.connect(_show_info)
 	_asset_view.asset_preview_requested.connect(_open_asset_preview)
 	_asset_view.notes_graph_requested.connect(_open_notes_graph)
+	_asset_view.resource_graph_requested.connect(action_open_resource_graph)
+	_asset_view.spatial_requested.connect(action_open_spatial_library)
+	_asset_view.feed_requested.connect(action_open_feed)
 	page.add_child(_asset_view)
 
 
@@ -446,6 +1101,13 @@ func _build_empty_state(panel: PanelContainer) -> void:
 	content.add_child(_empty_create_button)
 
 
+func _build_resource_rename_controller() -> void:
+	_resource_rename_controller = ResourceRenameController.new()
+	_resource_rename_controller.error_requested.connect(_show_error)
+	add_child(_resource_rename_controller)
+	_resource_rename_controller.configure(asset_library, note_repository)
+
+
 func _build_dialogs() -> void:
 	_create_dialog = NameDialog.new()
 	_create_dialog.submitted.connect(_create_board)
@@ -479,14 +1141,39 @@ func _build_dialogs() -> void:
 	_board_export_options_dialog = BoardExportOptionsDialog.new()
 	_board_export_options_dialog.submitted.connect(_on_board_export_options_submitted)
 	add_child(_board_export_options_dialog)
+	_feed = VideoFeedOverlay.new()
+	_feed.info_requested.connect(_show_info)
+	_feed.error_requested.connect(_show_error)
+	add_child(_feed)
+	_spatial_library = SpatialResourceLibraryOverlay.new()
+	_spatial_library.asset_preview_requested.connect(_open_asset_preview)
+	_spatial_library.error_requested.connect(_show_error)
+	add_child(_spatial_library)
+	_resource_graph = ResourceGraphOverlay.new()
+	_resource_graph.closed.connect(_on_resource_graph_closed)
+	_resource_graph.asset_preview_requested.connect(_open_asset_preview)
+	_resource_graph.error_requested.connect(_show_error)
+	add_child(_resource_graph)
 	_asset_preview = AssetPreviewOverlay.new()
+	_asset_preview.closed.connect(_on_asset_preview_closed)
+	_asset_preview.info_requested.connect(_show_info)
+	_asset_preview.error_requested.connect(_show_error)
 	add_child(_asset_preview)
 	_module_preview = ModulePreviewOverlay.new()
 	add_child(_module_preview)
 	_notes_workspace = NoteWorkspaceOverlay.new()
+	_notes_workspace.closed.connect(_on_notes_workspace_closed)
 	_notes_workspace.error_requested.connect(_show_error)
 	_notes_workspace.asset_preview_requested.connect(_open_asset_preview)
+	_notes_workspace.video_extract_requested.connect(_on_note_video_extract_requested)
 	add_child(_notes_workspace)
+	_bind_spatial_input_ownership_control(_settings_dialog)
+	_bind_spatial_input_ownership_control(_feed)
+	_bind_spatial_input_ownership_control(_spatial_library)
+	_bind_spatial_input_ownership_control(_resource_graph)
+	_bind_spatial_input_ownership_control(_asset_preview)
+	_bind_spatial_input_ownership_control(_notes_workspace)
+	call_deferred("_sync_spatial_input_ownership")
 
 
 func _open_module_preview(module_id: String) -> void:
@@ -495,14 +1182,52 @@ func _open_module_preview(module_id: String) -> void:
 	_module_preview.open_module(module_id)
 
 
+func _on_note_video_extract_requested(asset_id: String, mode: int, position_seconds: float) -> void:
+	if asset_id.is_empty() or _asset_preview == null or video_extract == null or not video_extract.is_available():
+		_show_error(NotLightL10n.text("extract.error.unavailable"))
+		return
+	_open_asset_preview(asset_id)
+	if not _asset_preview.visible:
+		return
+	var extract_mode: VideoExtractEditor.Mode = VideoExtractEditor.Mode.CLIP if mode == int(VideoExtractEditor.Mode.CLIP) else VideoExtractEditor.Mode.FRAME
+	_asset_preview.open_video_extract_at(extract_mode, position_seconds, true)
+
+
 func _open_asset_preview(asset_id: String) -> void:
+	var sequence: PackedStringArray = _library_preview_sequence(asset_id)
 	if asset_library != null and note_repository != null:
 		var asset: Dictionary = asset_library.get_asset(asset_id)
 		if int(asset.get("kind", AssetKinds.OTHER)) == AssetKinds.NOTE:
 			_notes_workspace.open_note(asset_id)
 			return
 	if _asset_preview != null:
-		_asset_preview.open_asset(asset_id)
+		if sequence.has(asset_id):
+			_asset_preview.open_asset_with_sequence(asset_id, sequence)
+		else:
+			_asset_preview.open_asset(asset_id)
+	call_deferred("_sync_spatial_input_ownership")
+
+
+func _library_preview_sequence(asset_id: String) -> PackedStringArray:
+	if _spatial_library != null and _spatial_library.is_open():
+		return _spatial_library.get_preview_sequence_ids()
+	if (_resource_graph != null and _resource_graph.is_open()) or (_notes_workspace != null and _notes_workspace.visible):
+		return PackedStringArray()
+	if _section == SECTION_LIBRARY and _asset_view != null:
+		return _asset_view.get_preview_sequence_ids()
+	return PackedStringArray()
+
+
+func _on_asset_preview_closed() -> void:
+	_sync_spatial_input_ownership()
+
+
+func _on_notes_workspace_closed() -> void:
+	_sync_spatial_input_ownership()
+
+
+func _on_resource_graph_closed() -> void:
+	_sync_spatial_input_ownership()
 
 
 func _open_notes_graph() -> void:
@@ -539,15 +1264,31 @@ func _set_section(section: int) -> void:
 		_modules_page.visible = _section == SECTION_MODULES
 	if _section_nav != null:
 		_section_nav.set_section(_section)
+	# Switching sections must not silently enter text-input mode. Keep keyboard
+	# ownership on the section surface; Search receives focus only by explicit user
+	# intent (click, Ctrl+F in a future mapping, or the Pie Search action).
+	var focused: Control = get_viewport().gui_get_focus_owner()
+	if focused != null:
+		focused.release_focus()
 	if _section == SECTION_LIBRARY and _asset_view != null:
-		_asset_view.focus_search()
+		_asset_view.resume_deferred_refresh()
 	elif _section == SECTION_MODULES and _module_view != null:
-		_module_view.focus_search()
+		_module_view.resume_deferred_refresh()
+	_sync_spatial_input_ownership()
+	call_deferred("_focus_section_context")
+
+
+func _on_boards_changed() -> void:
+	if not is_visible_in_tree():
+		_boards_refresh_pending = true
+		return
+	_reload_boards()
 
 
 func _reload_boards() -> void:
 	if repository == null:
 		return
+	_boards_refresh_pending = false
 	_all_boards = repository.list_boards()
 	_visible_board_limit = _board_page_size()
 	_render_boards()
@@ -762,7 +1503,9 @@ func _delete_board() -> void:
 
 
 func _on_files_dropped(files: PackedStringArray) -> void:
-	if _section != SECTION_MODULES or _module_view == null:
+	# AppRoot retains HubScreen while a board is active. Global window drops must
+	# belong only to the visible screen.
+	if not is_visible_in_tree() or _section != SECTION_MODULES or _module_view == null:
 		return
 	if _module_view.handle_external_files(files):
 		get_viewport().set_input_as_handled()

@@ -7,10 +7,12 @@ signal note_insert_requested(note_id: String)
 signal note_workspace_insert_requested(note_id: String)
 signal error_requested(message: String)
 signal asset_preview_requested(asset_id: String)
+signal video_extract_requested(asset_id: String, mode: int, position_seconds: float)
 
-const MODE_PREVIEW: int = 0
-const MODE_SOURCE: int = 1
-const MODE_GRAPH: int = 2
+const MODE_PREVIEW: int = NoteWorkspaceMode.READING
+const MODE_SOURCE: int = NoteWorkspaceMode.MARKDOWN
+const MODE_HYBRID: int = NoteWorkspaceMode.HYBRID
+const MODE_GRAPH: int = NoteWorkspaceMode.GRAPH
 const SOURCE_SAVE_DELAY_SECONDS: float = 0.45
 const SEARCH_DELAY_SECONDS: float = 0.12
 const FOLDER_ALL: String = AssetLibraryService.FOLDER_ANY
@@ -20,9 +22,14 @@ var _formula_service: FormulaRenderService
 var _app_settings: AppSettingsStore
 var allow_board_placement: bool = false
 var _current_note_id: String = ""
+var _note_open_generation: int = 0
 var _current_content: String = ""
 var _current_folder_filter: String = FOLDER_ALL
-var _mode: int = MODE_PREVIEW
+var _mode: int = MODE_HYBRID
+var _tabs: NoteWorkspaceTabSession = NoteWorkspaceTabSession.new()
+var _workspace_state_store: NoteWorkspaceStateStore = NoteWorkspaceStateStore.new()
+var _workspace_state_loaded: bool = false
+var _view_memory: NoteWorkspaceViewMemory = NoteWorkspaceViewMemory.new()
 var _loading_source: bool = false
 var _content_loading: bool = false
 var _source_dirty: bool = false
@@ -45,10 +52,13 @@ var _folder_menu: MenuButton
 var _folder_menu_ids: Dictionary = {}
 var _status_label: Label
 var _preview_button: Button
+var _hybrid_button: Button
 var _source_button: Button
 var _graph_button: Button
 var _insert_button: Button
 var _insert_workspace_button: Button
+var _tab_bar: NoteWorkspaceTabBar
+var _tab_value_overlay: GestureValueOverlay
 var _preview: NotePreviewEditor
 var _source: CodeEdit
 var _graph: NotesGraphCanvas
@@ -61,16 +71,35 @@ var _graph_global_button: Button
 var _graph_local_button: Button
 var _graph_hop_buttons: Array[Button] = []
 var _graph_stats_label: Label
+var _graph_link_button: Button
 var _graph_local_mode: bool = false
 var _graph_hops: int = 2
+var _graph_history: InteractionCommandHistory = InteractionCommandHistory.new()
+var _graph_history_controller: ContextualHistoryController
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	focus_mode = Control.FOCUS_ALL
 	visible = false
-	z_index = 1200
+	z_as_relative = false
+	z_index = 1900
 	_build_ui()
+	_tab_value_overlay = GestureValueOverlay.new()
+	_tab_value_overlay.name = "NotesTabGestureValueOverlay"
+	_tab_value_overlay.value_previewed.connect(_on_tab_value_previewed)
+	_tab_value_overlay.value_committed.connect(_on_tab_value_committed)
+	_tab_value_overlay.value_cancelled.connect(_on_tab_value_cancelled)
+	add_child(_tab_value_overlay)
+	_tab_value_overlay.z_index = 2100
+	_graph_history_controller = ContextualHistoryController.new()
+	_graph_history_controller.configure(_graph_history)
+	_graph_history_controller.history_action_applied.connect(func() -> void:
+		if is_graph_active():
+			_apply_graph_scope()
+	)
+	add_child(_graph_history_controller)
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
 	_folder_delete_dialog = ConfirmActionDialog.new()
 	_folder_delete_dialog.confirmed.connect(_confirm_folder_delete)
@@ -87,6 +116,13 @@ func _ready() -> void:
 	add_child(_search_timer)
 
 
+func _exit_tree() -> void:
+	_preview.flush_pending_edits()
+	_preview.deactivate_live_surfaces()
+	_flush_source_editor()
+	_persist_workspace_state()
+
+
 func configure(
 	note_repository: NoteRepository,
 	placement_enabled: bool = false,
@@ -97,12 +133,15 @@ func configure(
 	video_media: VideoMediaService = null,
 	audio_media: AudioMediaService = null,
 	pdf_media: PdfMediaService = null,
-	module_registry: ModuleRegistry = null
+	module_registry: ModuleRegistry = null,
+	workspace_state_key: String = "main"
 ) -> void:
 	if repository != null:
 		_disconnect_repository()
 	repository = note_repository
 	_formula_service = formula_service
+	_workspace_state_store.configure(workspace_state_key)
+	_workspace_state_loaded = false
 	_app_settings = app_settings
 	allow_board_placement = placement_enabled
 	if _insert_button != null:
@@ -127,52 +166,330 @@ func configure(
 		if not repository.relation_index_changed.is_connected(_on_relation_index_changed):
 			repository.relation_index_changed.connect(_on_relation_index_changed)
 	_graph.configure(repository, _app_settings)
+	_tab_bar.configure(repository)
 	_preview.configure(_formula_service, asset_library, image_cache, video_media, audio_media, pdf_media, _app_settings, module_registry)
 	if not _preview.asset_preview_requested.is_connected(_on_asset_preview_requested):
 		_preview.asset_preview_requested.connect(_on_asset_preview_requested)
+	if not _preview.video_extract_requested.is_connected(_on_video_extract_requested):
+		_preview.video_extract_requested.connect(_on_video_extract_requested)
 	_refresh_folder_tree()
 	_refresh_note_list()
+	_restore_workspace_state()
 
 
-func open_note(note_id: String, mode: int = MODE_PREVIEW) -> void:
+func open_note(note_id: String, mode: int = MODE_HYBRID) -> void:
 	if repository == null or not repository.contains(note_id):
 		_on_note_error(NotLightL10n.text("notes.error.missing"))
 		return
 	visible = true
-	_set_current_note(note_id)
+	move_to_front()
+	_open_note_in_tab(note_id, false)
 	_set_mode(mode)
-	_search.grab_focus()
+	_release_incidental_text_focus()
 
 
 func open_browser() -> void:
 	visible = true
+	move_to_front()
 	_refresh_folder_tree()
 	_refresh_note_list()
-	if _current_note_id.is_empty() and not _note_ids.is_empty():
-		_set_current_note(_note_ids[0])
-	_set_mode(MODE_PREVIEW if not _current_note_id.is_empty() else MODE_GRAPH)
-	_search.grab_focus()
+	if _current_note_id.is_empty() and not _tabs.active_note_id().is_empty():
+		_set_current_note(_tabs.active_note_id())
+	elif _current_note_id.is_empty() and not _note_ids.is_empty():
+		_open_note_in_tab(_note_ids[0], false)
+	_set_mode(MODE_HYBRID if not _current_note_id.is_empty() else MODE_GRAPH)
+	_release_incidental_text_focus()
 
 
 func open_graph(focus_note_id: String = "") -> void:
 	visible = true
+	move_to_front()
 	_refresh_folder_tree()
 	_refresh_note_list()
 	_set_mode(MODE_GRAPH)
 	if not focus_note_id.is_empty() and repository != null and repository.contains(focus_note_id):
-		_set_current_note(focus_note_id)
+		_open_note_in_tab(focus_note_id, false)
 		_graph.focus_note(focus_note_id)
+	_release_incidental_text_focus()
 
 
 func close_workspace() -> void:
 	_preview.flush_pending_edits()
+	_preview.deactivate_live_surfaces()
 	_flush_source_editor()
+	_persist_workspace_state()
 	visible = false
 	closed.emit()
 
 
+func get_interaction_note_id() -> String:
+	if not visible:
+		return ""
+	if _mode != MODE_GRAPH and _navigation_tree != null:
+		var hovered_id: String = _navigation_tree.get_hovered_note_id().strip_edges()
+		if not hovered_id.is_empty():
+			return hovered_id
+	if _mode == MODE_GRAPH and _graph != null:
+		var graph_id: String = _graph.get_interaction_node_id().strip_edges()
+		if not graph_id.is_empty():
+			return graph_id
+	return _current_note_id
+
+
+func is_navigation_note_target_active() -> bool:
+	return visible and _mode != MODE_GRAPH and _navigation_tree != null and not _navigation_tree.get_hovered_note_id().strip_edges().is_empty()
+
+
+func is_tab_strip_target_active() -> bool:
+	return visible and _mode != MODE_GRAPH and _tab_bar != null and _tab_bar.is_pointer_over()
+
+
+func get_tab_count() -> int:
+	return _tabs.tabs().size()
+
+
+func can_use_global_pie() -> bool:
+	# Text editors do not block Ctrl/Command+Space; AppRoot deliberately owns that
+	# chord before focused controls. True modal confirmation inside Notes does block
+	# the global interaction layer so Pie never competes with a destructive prompt.
+	return visible and (_tab_value_overlay == null or not _tab_value_overlay.is_open()) and (_folder_delete_dialog == null or not _folder_delete_dialog.visible) and (_navigation_tree == null or not _navigation_tree.is_context_menu_open()) and (_graph_history_controller == null or not _graph_history_controller.is_busy()) and (not is_graph_active() or _graph == null or (not _graph.is_link_mode_enabled() and not _graph.is_value_gesture_active()))
+
+
+func get_interaction_mode() -> int:
+	return _mode
+
+
+func is_graph_active() -> bool:
+	return visible and _mode == MODE_GRAPH
+
+
+func is_graph_cursor_navigation_enabled() -> bool:
+	return _graph != null and _graph.is_cursor_navigation_enabled()
+
+
+func set_spatial_input_suspended(suspended: bool) -> void:
+	if _graph != null:
+		_graph.set_interaction_suspended(suspended)
+
+
+func is_graph_local_scope_active() -> bool:
+	return is_graph_active() and _graph_local_mode
+
+
+func get_graph_local_hops() -> int:
+	return _graph_hops if is_graph_local_scope_active() else 0
+
+
+func action_create_note() -> bool:
+	if not visible or repository == null:
+		return false
+	_create_note()
+	return true
+
+
+func action_show_browser() -> bool:
+	if repository == null:
+		return false
+	open_browser()
+	return visible
+
+
+func action_open_note_current(note_id: String) -> bool:
+	return _action_open_navigation_note(note_id, false)
+
+
+func action_open_note_new_tab(note_id: String) -> bool:
+	return _action_open_navigation_note(note_id, true)
+
+
+func action_switch_tab_spatial() -> bool:
+	if not visible or _tab_bar == null or _tab_value_overlay == null or _tab_bar.tab_count() <= 1:
+		return false
+	var labels: PackedStringArray = _tab_bar.labels()
+	if labels.size() <= 1:
+		return false
+	_tab_value_overlay.open_discrete_labels("notes.tabs.spatial_title", labels, _tabs.active_index())
+	return true
+
+
+func action_close_current_tab() -> bool:
+	return _close_active_tab()
+
+
+func _action_open_navigation_note(note_id: String, new_tab: bool) -> bool:
+	var clean_id: String = note_id.strip_edges()
+	if not visible or repository == null or clean_id.is_empty() or not repository.contains(clean_id):
+		return false
+	var opened: bool = _open_note_in_tab(clean_id, new_tab)
+	if opened:
+		_set_mode(MODE_HYBRID)
+		_release_incidental_text_focus()
+	return opened
+
+
+func action_show_preview(note_id: String = "") -> bool:
+	if not visible:
+		return false
+	if not _prepare_interaction_note(note_id):
+		return false
+	_set_mode(MODE_PREVIEW)
+	_release_incidental_text_focus()
+	return true
+
+
+func action_show_source(note_id: String = "") -> bool:
+	if not visible:
+		return false
+	if not _prepare_interaction_note(note_id):
+		return false
+	_set_mode(MODE_SOURCE)
+	# Pie is an explicit mode switch, not an implicit request to begin typing.
+	# Keep focus out of CodeEdit until the user actually clicks/commands editing.
+	_release_incidental_text_focus()
+	return true
+
+
+func action_show_hybrid(note_id: String = "") -> bool:
+	if not visible:
+		return false
+	if not _prepare_interaction_note(note_id):
+		return false
+	_set_mode(MODE_HYBRID)
+	_release_incidental_text_focus()
+	return true
+
+
+func action_show_graph() -> bool:
+	# Showing the graph is a semantic navigation action, not an operation that
+	# requires the Notes workspace to be visible already. Conventional UI and
+	# Pie must therefore share the same hidden -> visible transition.
+	if repository == null:
+		return false
+	open_graph(_current_note_id)
+	return visible and _mode == MODE_GRAPH
+
+
+func action_toggle_graph_cursor_navigation() -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	_graph.toggle_cursor_navigation()
+	return true
+
+
+func action_adjust_graph_zoom() -> bool:
+	return is_graph_active() and _graph != null and _graph.action_adjust_zoom()
+
+
+func action_toggle_graph_link_mode() -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	if _graph.is_link_mode_enabled():
+		_graph.set_link_mode_enabled(false)
+	else:
+		var source_id: String = get_interaction_note_id()
+		if source_id.is_empty() or not _graph.start_link_from_node(source_id):
+			_graph.set_link_mode_enabled(true)
+	_graph.grab_focus()
+	_refresh_graph_toolbar()
+	return true
+
+
+func can_graph_undo() -> bool:
+	return is_graph_active() and _graph_history.can_undo()
+
+
+func can_graph_redo() -> bool:
+	return is_graph_active() and _graph_history.can_redo()
+
+
+func action_graph_undo() -> bool:
+	return is_graph_active() and _graph_history.undo()
+
+
+func action_graph_redo() -> bool:
+	return is_graph_active() and _graph_history.redo()
+
+
+func action_graph_fit_all() -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	_graph.fit_all()
+	return true
+
+
+func action_graph_focus_selected(note_id: String = "") -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	var target_id: String = note_id.strip_edges()
+	if target_id.is_empty():
+		target_id = get_interaction_note_id()
+	if target_id.is_empty() or repository == null or not repository.contains(target_id):
+		return false
+	_open_note_in_tab(target_id, false)
+	_graph.focus_note(target_id, true)
+	return true
+
+
+func action_graph_reset_layout() -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	_graph.reset_layout(true)
+	return true
+
+
+func action_graph_scope_global() -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	_set_graph_global()
+	return true
+
+
+func action_graph_scope_local(note_id: String = "") -> bool:
+	if not is_graph_active() or _graph == null or repository == null:
+		return false
+	var target_id: String = note_id.strip_edges()
+	if target_id.is_empty():
+		target_id = get_interaction_note_id()
+	if target_id.is_empty() or not repository.contains(target_id):
+		return false
+	if target_id != _current_note_id:
+		_open_note_in_tab(target_id, false)
+	_graph_local_mode = true
+	_graph.set_local_scope(target_id, _graph_hops)
+	_refresh_graph_toolbar()
+	return true
+
+
+func action_graph_set_hops(hops: int) -> bool:
+	if not is_graph_active() or _graph == null:
+		return false
+	_set_graph_hops(hops)
+	return true
+
+
+func _prepare_interaction_note(note_id: String) -> bool:
+	var target_id: String = note_id.strip_edges()
+	if target_id.is_empty():
+		target_id = get_interaction_note_id()
+	if target_id.is_empty() or repository == null or not repository.contains(target_id):
+		return false
+	if target_id != _current_note_id:
+		_open_note_in_tab(target_id, false)
+	return not _current_note_id.is_empty()
+
+
+func action_close() -> bool:
+	if not visible:
+		return false
+	close_workspace()
+	return true
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not visible or event is not InputEventKey:
+		return
+	if is_graph_active() and _graph_history_controller != null and _graph_history_controller.handle_input(event, true):
+		get_viewport().set_input_as_handled()
 		return
 	var key: InputEventKey = event as InputEventKey
 	if not key.pressed or key.echo:
@@ -184,6 +501,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_preview.flush_pending_edits()
 		_flush_source_editor()
 		get_viewport().set_input_as_handled()
+	elif key.ctrl_pressed and key.keycode == KEY_TAB:
+		if _activate_relative_tab(-1 if key.shift_pressed else 1):
+			get_viewport().set_input_as_handled()
+	elif key.ctrl_pressed and key.keycode == KEY_W:
+		if _close_active_tab():
+			get_viewport().set_input_as_handled()
 	elif key.ctrl_pressed and key.keycode == KEY_G:
 		_set_mode(MODE_GRAPH)
 		get_viewport().set_input_as_handled()
@@ -219,6 +542,7 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 0)
 	_workspace.add_child(root)
 	_build_topbar(root)
+	_build_tabs(root)
 	root.add_child(HSeparator.new())
 	var body: HBoxContainer = HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -270,6 +594,8 @@ func _build_topbar(parent: VBoxContainer) -> void:
 	row.add_child(_status_label)
 	_preview_button = _mode_button("notes.mode.preview", MODE_PREVIEW)
 	row.add_child(_preview_button)
+	_hybrid_button = _mode_button("notes.mode.hybrid", MODE_HYBRID)
+	row.add_child(_hybrid_button)
 	_source_button = _mode_button("notes.mode.source", MODE_SOURCE)
 	row.add_child(_source_button)
 	_graph_button = _mode_button("notes.mode.graph", MODE_GRAPH)
@@ -302,6 +628,20 @@ func _build_topbar(parent: VBoxContainer) -> void:
 	close_button.custom_minimum_size = Vector2(40.0, 40.0)
 	close_button.pressed.connect(close_workspace)
 	row.add_child(close_button)
+
+
+func _build_tabs(parent: VBoxContainer) -> void:
+	var margin: MarginContainer = MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 16)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_bottom", 6)
+	parent.add_child(margin)
+	_tab_bar = NoteWorkspaceTabBar.new()
+	_tab_bar.tab_activated.connect(_activate_tab)
+	_tab_bar.tab_closed.connect(_close_tab)
+	_tab_bar.history_back_requested.connect(_navigate_tab_history_back)
+	_tab_bar.history_forward_requested.connect(_navigate_tab_history_forward)
+	margin.add_child(_tab_bar)
 
 
 func _build_sidebar(parent: HBoxContainer) -> void:
@@ -466,8 +806,8 @@ func _build_content_area(parent: HBoxContainer) -> void:
 	_graph = NotesGraphCanvas.new()
 	_graph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_graph.note_open_requested.connect(func(note_id: String) -> void:
-		_set_current_note(note_id)
-		_set_mode(MODE_PREVIEW)
+		_open_note_in_tab(note_id, true)
+		_set_mode(MODE_HYBRID)
 	)
 	_graph.relation_create_requested.connect(_on_graph_relation_create)
 	_graph.relation_remove_requested.connect(_on_graph_relation_remove)
@@ -509,13 +849,36 @@ func _build_graph_toolbar() -> void:
 		button.pressed.connect(func() -> void: _set_graph_hops(hops))
 		_graph_hop_buttons.append(button)
 		row.add_child(button)
+	var cursor_button: Button = Button.new()
+	NotLightL10n.bind_text(cursor_button, "spatial_navigation.cursor_pan")
+	cursor_button.theme_type_variation = "GhostButton"
+	cursor_button.toggle_mode = true
+	cursor_button.focus_mode = Control.FOCUS_NONE
+	cursor_button.set_pressed_no_signal(_graph.is_cursor_navigation_enabled())
+	cursor_button.pressed.connect(func() -> void: _graph.set_cursor_navigation_enabled(cursor_button.button_pressed))
+	_graph.cursor_navigation_changed.connect(func(enabled: bool) -> void:
+		if is_instance_valid(cursor_button):
+			cursor_button.set_pressed_no_signal(enabled)
+	)
+	row.add_child(cursor_button)
+	_graph_link_button = Button.new()
+	_graph_link_button.theme_type_variation = "GhostButton"
+	_graph_link_button.toggle_mode = true
+	_graph_link_button.focus_mode = Control.FOCUS_NONE
+	_graph_link_button.pressed.connect(action_toggle_graph_link_mode)
+	_graph.link_mode_changed.connect(func(enabled: bool) -> void:
+		if is_instance_valid(_graph_link_button):
+			_graph_link_button.set_pressed_no_signal(enabled)
+		_refresh_graph_toolbar()
+	)
+	row.add_child(_graph_link_button)
 	var reset_button: Button = Button.new()
 	reset_button.icon = load("res://assets/icons/reset.svg") as Texture2D
 	reset_button.theme_type_variation = "CompactIconButton"
 	reset_button.focus_mode = Control.FOCUS_NONE
 	reset_button.custom_minimum_size = Vector2(34.0, 34.0)
 	NotLightL10n.bind_tooltip(reset_button, "notes.graph.reset")
-	reset_button.pressed.connect(func() -> void: _graph.reset_layout(true))
+	reset_button.pressed.connect(action_graph_reset_layout)
 	row.add_child(reset_button)
 	var spacer: Control = Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -529,10 +892,23 @@ func _build_graph_toolbar() -> void:
 func _mode_button(localization_key: String, requested_mode: int) -> Button:
 	var button: Button = Button.new()
 	NotLightL10n.bind_text(button, localization_key)
+	NotLightL10n.bind_tooltip(button, localization_key + ".hint")
 	button.toggle_mode = true
+	button.focus_mode = Control.FOCUS_NONE
 	button.theme_type_variation = "GhostButton"
 	button.pressed.connect(func() -> void: _set_mode(requested_mode))
 	return button
+
+
+func _release_incidental_text_focus() -> void:
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return
+	var focused: Control = viewport.gui_get_focus_owner()
+	if focused == null:
+		return
+	if focused is LineEdit or focused is TextEdit:
+		focused.release_focus()
 
 
 func _focus_source_offset(source_offset: int) -> void:
@@ -548,21 +924,26 @@ func _focus_source_offset(source_offset: int) -> void:
 
 
 func _set_mode(requested_mode: int) -> void:
-	if _mode == MODE_PREVIEW and requested_mode != MODE_PREVIEW:
+	var next_mode: int = NoteWorkspaceMode.normalize(requested_mode)
+	if next_mode != MODE_GRAPH and _current_note_id.is_empty():
+		next_mode = MODE_GRAPH
+	var was_rendered: bool = NoteWorkspaceMode.is_rendered(_mode)
+	var will_be_rendered: bool = NoteWorkspaceMode.is_rendered(next_mode)
+	if was_rendered and not will_be_rendered:
 		_preview.flush_pending_edits()
-		_preview.deactivate_module_embeds()
-	if requested_mode != MODE_GRAPH and _current_note_id.is_empty():
-		requested_mode = MODE_GRAPH
-	if _mode == MODE_SOURCE and requested_mode != MODE_SOURCE:
+		_preview.deactivate_live_surfaces()
+	if _mode == MODE_SOURCE and next_mode != MODE_SOURCE:
 		_flush_source_editor()
-	_mode = clampi(requested_mode, MODE_PREVIEW, MODE_GRAPH)
-	_preview_host.visible = _mode == MODE_PREVIEW
+	_mode = next_mode
+	_preview.set_hybrid_editing_enabled(_mode == MODE_HYBRID)
+	_preview_host.visible = will_be_rendered
 	_source_host.visible = _mode == MODE_SOURCE
 	_graph_host.visible = _mode == MODE_GRAPH
 	_preview_button.set_pressed_no_signal(_mode == MODE_PREVIEW)
+	_hybrid_button.set_pressed_no_signal(_mode == MODE_HYBRID)
 	_source_button.set_pressed_no_signal(_mode == MODE_SOURCE)
 	_graph_button.set_pressed_no_signal(_mode == MODE_GRAPH)
-	if _mode == MODE_PREVIEW:
+	if will_be_rendered:
 		if _content_loading:
 			_preview.set_markdown(NotLightL10n.text("notes.status.loading"), false)
 		else:
@@ -574,14 +955,132 @@ func _set_mode(requested_mode: int) -> void:
 		_graph.call_deferred("fit_all")
 
 
+func _open_note_in_tab(note_id: String, new_tab: bool) -> bool:
+	if repository == null or not repository.contains(note_id):
+		return false
+	var result: int = _tabs.open(note_id, new_tab)
+	if result == NoteWorkspaceTabSession.OPEN_LIMIT_REACHED:
+		_on_note_error(NotLightL10n.text("notes.tabs.limit", {"count": NoteWorkspaceContract.MAX_TABS}))
+		return false
+	_refresh_tabs()
+	if note_id != _current_note_id:
+		_set_current_note(note_id)
+	_persist_workspace_state()
+	return true
+
+
+func _refresh_tabs() -> void:
+	if _tab_bar != null:
+		_tab_bar.set_state(_tabs.tabs(), _tabs.active_index())
+		_tab_bar.set_navigation_state(_tabs.can_go_back(), _tabs.can_go_forward())
+
+
+func _activate_tab(index: int) -> void:
+	if not _tabs.activate(index):
+		return
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+
+
+func _activate_relative_tab(delta: int) -> bool:
+	if not _tabs.activate_relative(delta):
+		return false
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+	return true
+
+
+func _close_tab(index: int) -> void:
+	if not _tabs.close(index):
+		return
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+
+
+func _close_active_tab() -> bool:
+	if not _tabs.close(_tabs.active_index()):
+		return false
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+	return true
+
+
+func _on_tab_value_previewed(value: float) -> void:
+	var index: int = clampi(roundi(value), 0, maxi(0, _tabs.tabs().size() - 1))
+	if not _tabs.activate(index):
+		return
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+
+
+func _on_tab_value_committed(value: float) -> void:
+	_on_tab_value_previewed(value)
+	_persist_workspace_state()
+
+
+func _on_tab_value_cancelled(original_value: float) -> void:
+	_on_tab_value_previewed(original_value)
+
+
+func _navigate_tab_history_back() -> void:
+	_preview.flush_pending_edits()
+	_flush_source_editor()
+	if not _tabs.go_back():
+		return
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+
+
+func _navigate_tab_history_forward() -> void:
+	_preview.flush_pending_edits()
+	_flush_source_editor()
+	if not _tabs.go_forward():
+		return
+	_refresh_tabs()
+	_set_current_note(_tabs.active_note_id())
+	_persist_workspace_state()
+
+
+func _restore_workspace_state() -> void:
+	if _workspace_state_loaded or repository == null:
+		return
+	_workspace_state_loaded = true
+	var stored: Dictionary = _workspace_state_store.load_state()
+	var raw_tabs: Variant = stored.get("tabs", PackedStringArray())
+	var stored_tabs: PackedStringArray = raw_tabs if raw_tabs is PackedStringArray else PackedStringArray()
+	var valid_tabs: PackedStringArray = PackedStringArray()
+	for note_id: String in stored_tabs:
+		if repository.contains(note_id):
+			valid_tabs.append(note_id)
+	_tabs.configure(valid_tabs, int(stored.get("active_index", 0)))
+	_refresh_tabs()
+	if valid_tabs.size() != stored_tabs.size():
+		_persist_workspace_state()
+
+
+func _persist_workspace_state() -> void:
+	if not _workspace_state_loaded:
+		return
+	_workspace_state_store.save_state(_tabs.tabs(), _tabs.active_index())
+
+
 func _set_current_note(note_id: String) -> void:
 	if repository == null or not repository.contains(note_id):
 		return
+	if not _current_note_id.is_empty() and _current_note_id != note_id and repository.contains(_current_note_id):
+		_view_memory.capture(_current_note_id, _preview, _source)
 	_preview.flush_pending_edits()
 	_flush_source_editor()
 	if not _current_note_id.is_empty() and _current_note_id != note_id:
 		repository.cancel_content_load(_current_note_id)
 	_current_note_id = note_id
+	_note_open_generation += 1
+	var generation: int = _note_open_generation
 	_current_content = ""
 	_content_loading = true
 	_source.editable = false
@@ -594,16 +1093,32 @@ func _set_current_note(note_id: String) -> void:
 	_source_dirty = false
 	_preview.set_markdown(NotLightL10n.text("notes.status.loading"), false)
 	_select_current_in_list()
+	# Backlinks/folder menus and graph focus are secondary chrome. Defer them so
+	# opening a note immediately yields the workspace before auxiliary lists rebuild.
+	call_deferred("_finish_note_open_chrome", note_id, generation)
+	if repository.has_cached_content(note_id):
+		# Cached content can still be expensive to materialize as rich Controls. Let
+		# the visible loading shell reach the screen first, then progressively build.
+		call_deferred("_apply_cached_note_open", note_id, generation)
+		return
+	repository.request_content_load(note_id)
+
+
+func _apply_cached_note_open(note_id: String, generation: int) -> void:
+	if generation != _note_open_generation or note_id != _current_note_id or repository == null:
+		return
+	_apply_loaded_content(note_id, repository.peek_cached_content(note_id))
+
+
+func _finish_note_open_chrome(note_id: String, generation: int) -> void:
+	if generation != _note_open_generation or note_id != _current_note_id:
+		return
 	_refresh_backlinks()
 	_refresh_folder_menu()
 	if _mode == MODE_GRAPH:
 		_apply_graph_scope()
 	elif not _graph_local_mode:
 		_graph.focus_note(note_id, false)
-	if repository.has_cached_content(note_id):
-		_apply_loaded_content(note_id, repository.peek_cached_content(note_id))
-		return
-	repository.request_content_load(note_id)
 
 
 func _load_source_text(content: String) -> void:
@@ -633,16 +1148,23 @@ func _flush_source_editor() -> void:
 		_on_note_error(repository.get_last_error())
 
 
-func _on_preview_replace_requested(start_offset: int, end_offset: int, replacement: String, keep_live_editor: bool) -> void:
+func _on_preview_replace_requested(start_offset: int, end_offset: int, replacement: String, keep_live_editor: bool, expected_source: String) -> void:
 	if repository == null or _current_note_id.is_empty():
 		return
 	if start_offset < 0 or end_offset < start_offset or end_offset > _current_content.length():
 		_on_note_error(NotLightL10n.text("notes.error.stale_edit"))
+		_preview.set_markdown(_current_content)
 		return
-	_current_content = _current_content.substr(0, start_offset) + replacement + _current_content.substr(end_offset)
-	if not repository.request_save(_current_note_id, _current_content):
+	if _current_content.substr(start_offset, end_offset - start_offset) != expected_source:
+		_on_note_error(NotLightL10n.text("notes.error.stale_edit"))
+		_preview.set_markdown(_current_content)
+		return
+	var next_content: String = _current_content.substr(0, start_offset) + replacement + _current_content.substr(end_offset)
+	if not repository.request_save(_current_note_id, next_content):
 		_on_note_error(repository.get_last_error())
+		_preview.set_markdown(_current_content)
 		return
+	_current_content = next_content
 	NotLightL10n.bind_text(_status_label, "notes.status.saving")
 	if not keep_live_editor:
 		_preview.set_markdown(_current_content)
@@ -672,10 +1194,10 @@ func _create_note() -> void:
 		return
 	_refresh_folder_tree()
 	_refresh_note_list()
-	_set_current_note(note_id)
-	_set_mode(MODE_PREVIEW)
-	_title_edit.select_all()
-	_title_edit.grab_focus()
+	_open_note_in_tab(note_id, true)
+	_set_mode(MODE_HYBRID)
+	_title_edit.deselect()
+	_release_incidental_text_focus()
 
 
 func _toggle_folder_create() -> void:
@@ -826,16 +1348,17 @@ func _on_navigation_note_selected(note_id: String) -> void:
 	if repository == null or not repository.contains(note_id):
 		return
 	if note_id != _current_note_id:
-		_set_current_note(note_id)
+		_open_note_in_tab(note_id, false)
+		_set_mode(MODE_HYBRID)
 	if _mode == MODE_GRAPH:
 		_apply_graph_scope()
 
 
-func _on_navigation_note_open_requested(note_id: String, _open_in_new_tab: bool) -> void:
+func _on_navigation_note_open_requested(note_id: String, open_in_new_tab: bool) -> void:
 	if repository == null or not repository.contains(note_id):
 		return
-	_set_current_note(note_id)
-	_set_mode(MODE_PREVIEW)
+	if _open_note_in_tab(note_id, open_in_new_tab):
+		_set_mode(MODE_HYBRID)
 
 
 func _on_navigation_note_move_requested(note_id: String, folder_id: String) -> void:
@@ -896,8 +1419,8 @@ func _on_backlink_selected(index: int) -> void:
 		return
 	var note_id: String = str(_backlinks_list.get_item_metadata(index))
 	if repository != null and repository.contains(note_id):
-		_set_current_note(note_id)
-		_set_mode(MODE_PREVIEW)
+		_open_note_in_tab(note_id, true)
+		_set_mode(MODE_HYBRID)
 
 
 func _refresh_folder_menu() -> void:
@@ -987,6 +1510,10 @@ func _refresh_graph_toolbar() -> void:
 		var button: Button = _graph_hop_buttons[index]
 		button.set_pressed_no_signal(index + 1 == _graph_hops)
 		button.disabled = not _graph_local_mode
+	if _graph_link_button != null and _graph != null:
+		_graph_link_button.set_pressed_no_signal(_graph.is_link_mode_enabled())
+		_graph_link_button.text = NotLightL10n.text("notes.graph.link_mode.disable") if _graph.is_link_mode_enabled() else NotLightL10n.text("notes.graph.link_mode.enable")
+		_graph_link_button.tooltip_text = NotLightL10n.text("notes.graph.link_mode.help")
 	var summary: Dictionary = _graph.get_graph_summary() if _graph != null else {}
 	var nodes: int = int(summary.get("nodes", 0))
 	var textual_edges: int = int(summary.get("textual_edges", 0))
@@ -1002,6 +1529,7 @@ func _refresh_graph_toolbar() -> void:
 
 
 func _on_locale_changed(_locale: String) -> void:
+	_refresh_tabs()
 	_refresh_folder_tree()
 	_refresh_note_list()
 	_refresh_backlinks()
@@ -1017,31 +1545,71 @@ func _on_relation_index_changed() -> void:
 		_apply_graph_scope()
 
 
-func _open_wikilink_target(target: String) -> void:
+func _open_wikilink_target(target: String, open_in_new_tab: bool) -> void:
 	if repository == null:
 		return
 	var note_id: String = repository.resolve_title(target)
 	if note_id.is_empty():
 		_status_label.text = NotLightL10n.text("notes.status.unresolved_link", {"target": target.left(80)})
 		return
-	_set_current_note(note_id)
-	_set_mode(MODE_PREVIEW)
+	_open_note_in_tab(note_id, open_in_new_tab)
+	_set_mode(MODE_HYBRID)
 
 
 func _on_graph_relation_create(source_note_id: String, target_note_id: String) -> void:
-	if repository != null and not repository.add_explicit_link(source_note_id, target_note_id):
+	if repository == null or repository.has_explicit_link(source_note_id, target_note_id):
+		return
+	var label: String = _graph_relation_label("notes.graph.history.linked", source_note_id, target_note_id)
+	if not repository.add_explicit_link(source_note_id, target_note_id):
 		_on_note_error(repository.get_last_error())
+		return
+	_graph_history.record_applied(InteractionUndoCommand.make(
+		label,
+		func() -> bool: return repository.remove_explicit_link(source_note_id, target_note_id),
+		func() -> bool: return repository.add_explicit_link(source_note_id, target_note_id)
+	))
 
 
 func _on_graph_relation_remove(source_note_id: String, target_note_id: String) -> void:
-	if repository != null and not repository.remove_explicit_link(source_note_id, target_note_id):
+	if repository == null or not repository.has_explicit_link(source_note_id, target_note_id):
+		return
+	var label: String = _graph_relation_label("notes.graph.history.unlinked", source_note_id, target_note_id)
+	if not repository.remove_explicit_link(source_note_id, target_note_id):
 		_on_note_error(repository.get_last_error())
+		return
+	_graph_history.record_applied(InteractionUndoCommand.make(
+		label,
+		func() -> bool: return repository.add_explicit_link(source_note_id, target_note_id),
+		func() -> bool: return repository.remove_explicit_link(source_note_id, target_note_id)
+	))
+
+
+func _graph_relation_label(key: String, source_id: String, target_id: String) -> String:
+	var source: Dictionary = repository.get_note(source_id) if repository != null else {}
+	var target: Dictionary = repository.get_note(target_id) if repository != null else {}
+	var source_name: String = str(source.get("display_name", source_id))
+	var target_name: String = str(target.get("display_name", target_id))
+	return NotLightL10n.text(key, {"source": source_name, "target": target_name})
 
 
 func _on_notes_changed() -> void:
 	_refresh_folder_tree()
 	_refresh_note_list()
-	if not _current_note_id.is_empty() and (repository == null or not repository.contains(_current_note_id)):
+	var valid_ids: PackedStringArray = PackedStringArray()
+	if repository != null:
+		for note: Dictionary in repository.list_notes():
+			var note_id: String = str(note.get("id", ""))
+			if not note_id.is_empty():
+				valid_ids.append(note_id)
+	_view_memory.retain(valid_ids)
+	var tabs_changed: bool = _tabs.retain(valid_ids)
+	if tabs_changed:
+		_refresh_tabs()
+		_persist_workspace_state()
+	var next_active: String = _tabs.active_note_id()
+	if not next_active.is_empty() and next_active != _current_note_id:
+		_set_current_note(next_active)
+	elif not _current_note_id.is_empty() and (repository == null or not repository.contains(_current_note_id)):
 		_current_note_id = ""
 		_current_content = ""
 		_content_loading = false
@@ -1062,6 +1630,7 @@ func _on_folders_changed() -> void:
 
 func _on_note_changed(note_id: String) -> void:
 	_refresh_note_list()
+	_refresh_tabs()
 	if note_id != _current_note_id or repository == null:
 		return
 	var note: Dictionary = repository.get_note(note_id)
@@ -1099,7 +1668,8 @@ func _apply_loaded_content(note_id: String, content: String) -> void:
 	_source.editable = true
 	_current_content = content
 	_load_source_text(content)
-	_preview.set_markdown(content, false)
+	_preview.set_markdown_progressive(content, false)
+	_view_memory.restore(note_id, _preview, _source)
 	NotLightL10n.bind_text(_status_label, "notes.status.saved")
 
 
@@ -1119,6 +1689,10 @@ func _on_note_content_saved(note_id: String, _revision: int) -> void:
 
 func _on_asset_preview_requested(asset_id: String) -> void:
 	asset_preview_requested.emit(asset_id)
+
+
+func _on_video_extract_requested(asset_id: String, mode: int, position_seconds: float) -> void:
+	video_extract_requested.emit(asset_id, mode, position_seconds)
 
 
 func _on_note_error(message: String) -> void:

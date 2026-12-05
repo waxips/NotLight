@@ -11,10 +11,14 @@ var image_cache: ImageAssetCache
 var pdf_media: PdfMediaService
 var pdf_optimizer: PdfOptimizationService
 var video_media: VideoMediaService
+var video_extract: VideoExtractService
 var audio_media: AudioMediaService
 var app_audio: AppAudioService
 var voice_recording: VoiceRecordingService
 var formula_render: FormulaRenderService
+var formula_recognition: FormulaRecognitionService
+var math_computation: MathComputationService
+var handwritten_math: HandwrittenMathRecognitionService
 var power_status: PowerStatusService
 var module_registry: ModuleRegistry
 var note_repository: NoteRepository
@@ -26,6 +30,7 @@ var _audio_player_pool: AudioPlayerPool
 var _title_button: Button
 var _zoom_label: Label
 var _zoom_reset_button: Button
+var _board_spatial_button: Button
 var _monitor_strip: PerformanceMonitorStrip
 var _developer_panel: DeveloperDiagnosticsPanel
 var _status_panel: PanelContainer
@@ -42,6 +47,8 @@ var _video_import_dialog: FileDialog
 var _audio_import_dialog: FileDialog
 var _settings_dialog: SettingsDialog
 var _microphone_permission_dialog: MicrophonePermissionDialog
+var _possible_formula_paste_dialog: PossibleFormulaPasteDialog
+var _possible_formula_paste_world_position: Vector2 = Vector2.ZERO
 var _error_panel: PanelContainer
 var _error_label: Label
 var _error_timer: Timer
@@ -65,11 +72,31 @@ var _video_toolbar: VideoContextToolbar
 var _audio_toolbar: AudioContextToolbar
 var _stroke_toolbar: StrokeContextToolbar
 var _formula_toolbar: FormulaContextToolbar
+var _formula_compute_panel: FormulaComputationResultPanel
+var _applied_render_policy_signature: int = -1
 var _drawing_palette: DrawingToolPalette
 var _color_popover: BoardColorPopover
 var _formula_editor: FormulaEditorPanel
+var _latex_reference_panel: FormulaLatexReferencePanel
+var _formula_ocr_overlay: FormulaRecognitionProgressOverlay
+var _handwritten_formula_overlay: HandwrittenFormulaOverlay
+var _board_spatial_move_overlay: BoardSpatialMoveOverlay
+var _formula_ocr_request_id: String = ""
+var _formula_ocr_source_image: Image
+var _formula_ocr_target_world: Vector2 = Vector2.ZERO
+enum FormulaComputeOrigin {
+	NONE,
+	BOARD,
+	EDITOR,
+}
+var _formula_compute_origin: int = FormulaComputeOrigin.NONE
+var _formula_compute_request_id: String = ""
+var _formula_compute_source_entity_id: int = 0
+var _formula_compute_source_record: Dictionary = {}
+var _formula_compute_target_world: Vector2 = Vector2.ZERO
 var _formula_new_world_position: Vector2 = Vector2.ZERO
 var _formula_edit_entity_id: int = 0
+var _handwriting_return_to_editor: bool = false
 var _color_popover_mode: int = 0
 var _editing_text_entity_id: int = 0
 var _text_toolbar_anchor: Rect2 = Rect2()
@@ -84,6 +111,11 @@ var _module_button: Button
 var _library_drawer: PanelContainer
 var _asset_view: AssetLibraryView
 var _asset_preview: AssetPreviewOverlay
+var _feed: VideoFeedOverlay
+var _spatial_library: SpatialResourceLibraryOverlay
+var _spatial_board_anchor_world: Vector2 = Vector2.ZERO
+var _resource_graph: ResourceGraphOverlay
+var _resource_graph_board_anchor_world: Vector2 = Vector2.ZERO
 var _notes_workspace: NoteWorkspaceOverlay
 var _library_drawer_open: bool = false
 var _library_drawer_tween: Tween
@@ -111,10 +143,56 @@ var _pdf_import_target_world: Vector2 = Vector2.ZERO
 var _video_import_target_world: Vector2 = Vector2.ZERO
 var _audio_import_target_world: Vector2 = Vector2.ZERO
 var _voice_record_target_world: Vector2 = Vector2.ZERO
+var _voice_record_has_explicit_target: bool = false
 var _voice_record_panel: PanelContainer
 var _voice_record_label: Label
 var _voice_record_timer: Timer
+var _last_text_tap_msec: int = -100000
+var _command_history_overlay: CommandHistoryOverlay
+var _clipboard_history_overlay: ClipboardHistoryOverlay
+var _drawing_value_overlay: GestureValueOverlay
+var _formula_value_overlay: GestureValueOverlay
+var _rotation_value_overlay: GestureValueOverlay
+var _interaction_value_overlay: GestureValueOverlay
+var _rotation_entity_id: int = 0
+var _rotation_before_bounds: Rect2 = Rect2()
+var _rotation_before_rotation: float = 0.0
+enum InteractionValueTarget {
+	NONE,
+	BOARD_ZOOM,
+	BOARD_SCALE,
+	VIDEO_SEEK,
+	VIDEO_VOLUME,
+	AUDIO_SEEK,
+	AUDIO_VOLUME,
+	PDF_PAGE,
+}
+var _interaction_value_target: int = InteractionValueTarget.NONE
+var _interaction_value_entity_id: int = 0
+var _interaction_value_original: float = 0.0
+var _interaction_value_before_bounds: Rect2 = Rect2()
+var _interaction_value_before_rotation: float = 0.0
+var _interaction_value_before_pdf_page: int = 0
+var _formula_scale_original: float = FormulaStore.DEFAULT_FONT_SCALE
+enum FormulaScaleTarget {
+	NONE,
+	EDITOR,
+	SELECTED_FORMULA,
+}
+var _formula_scale_target: int = FormulaScaleTarget.NONE
+var _formula_scale_entity_id: int = 0
+var _formula_scale_before_record: Dictionary = {}
+var _resource_rename_controller: ResourceRenameController
+var _drawing_width_original: float = 0.0
+var _history_hold_timer: Timer
+var _history_hold_keycode: Key = KEY_NONE
+var _history_hold_key_down: bool = false
+var _applied_palette_signature: String = ""
+var _global_spatial_input_suspended: bool = false
 
+const TEXT_DOUBLE_TAP_MSEC: int = 300
+const HISTORY_HOLD_SECONDS: float = 0.22
+const HISTORY_VISIBLE_COMMANDS: int = 5
 const COLOR_POPOVER_NONE: int = 0
 const COLOR_POPOVER_TEXT: int = 1
 const COLOR_POPOVER_BACKGROUND: int = 2
@@ -123,6 +201,13 @@ const COLOR_POPOVER_DRAWING: int = 4
 const COLOR_POPOVER_STROKE: int = 5
 const COLOR_POPOVER_FORMULA_EDITOR: int = 6
 const COLOR_POPOVER_FORMULA_OBJECT: int = 7
+const FORMULA_COMPANION_MARGIN: float = 22.0
+const FORMULA_COMPANION_GAP: float = 14.0
+const FORMULA_COMPANION_REFERENCE_PREFERRED_WIDTH: float = 540.0
+const FORMULA_COMPANION_REFERENCE_MINIMUM_WIDTH: float = 380.0
+const FORMULA_COMPANION_WORKSPACE_PREFERRED_SIZE: Vector2 = Vector2(1060.0, 680.0)
+const FORMULA_COMPANION_WORKSPACE_MINIMUM_SIZE: Vector2 = Vector2(760.0, 560.0)
+const FORMULA_COMPANION_MAX_HEIGHT_RATIO: float = 0.91
 
 
 func _ready() -> void:
@@ -131,14 +216,26 @@ func _ready() -> void:
 	_build_ui()
 	_build_rename_dialog()
 	_build_asset_rename_dialog()
+	_build_resource_rename_controller()
 	_build_image_import_dialog()
 	_build_pdf_import_dialog()
 	_build_video_import_dialog()
 	_build_audio_import_dialog()
 	_build_settings_dialog()
 	_build_microphone_permission_dialog()
+	_build_possible_formula_paste_dialog()
+	_build_formula_ocr_overlay()
+	_build_handwritten_formula_overlay()
+	_build_board_spatial_move_overlay()
+	_build_command_history_overlay()
+	_build_clipboard_history_overlay()
+	_build_drawing_value_overlay()
+	_build_formula_value_overlay()
+	_build_rotation_value_overlay()
+	_build_interaction_value_overlay()
 	_build_error_message()
 	resized.connect(_update_bottom_layout)
+	resized.connect(_update_formula_companion_layout)
 	call_deferred("_update_bottom_layout")
 
 
@@ -160,11 +257,14 @@ func configure(
 	cache: ImageAssetCache = null,
 	pdf_service: PdfMediaService = null,
 	media: VideoMediaService = null,
+	video_extract_service: VideoExtractService = null,
 	audio_service: AudioMediaService = null,
 	voice_service: VoiceRecordingService = null,
 	telemetry_service: PerformanceTelemetryService = null,
 	pdf_optimization_service: PdfOptimizationService = null,
 	formula_service: FormulaRenderService = null,
+	formula_recognition_service: FormulaRecognitionService = null,
+	handwritten_math_service: HandwrittenMathRecognitionService = null,
 	power_service: PowerStatusService = null,
 	module_registry_service: ModuleRegistry = null,
 	note_repository_service: NoteRepository = null,
@@ -178,12 +278,19 @@ func configure(
 	pdf_media = pdf_service
 	pdf_optimizer = pdf_optimization_service
 	video_media = media
+	video_extract = video_extract_service
 	audio_media = audio_service
 	voice_recording = voice_service
 	formula_render = formula_service
+	if _formula_compute_panel != null:
+		_formula_compute_panel.configure(formula_render)
+	formula_recognition = formula_recognition_service
+	handwritten_math = handwritten_math_service
 	power_status = power_service
 	module_registry = module_registry_service
 	note_repository = note_repository_service
+	if _resource_rename_controller != null:
+		_resource_rename_controller.configure(asset_library, note_repository)
 	app_audio = app_audio_service
 	repository = board_repository_service
 	telemetry = telemetry_service
@@ -191,6 +298,8 @@ func configure(
 		telemetry.set_developer_context_provider(Callable(self, "_developer_diagnostics_context"))
 	if not session.metadata_changed.is_connected(_on_metadata_changed):
 		session.metadata_changed.connect(_on_metadata_changed)
+	if not session.board_opened.is_connected(_on_session_board_opened):
+		session.board_opened.connect(_on_session_board_opened)
 	if not session.save_state_changed.is_connected(_on_save_state_changed):
 		session.save_state_changed.connect(_on_save_state_changed)
 	if not session.runtime.commands.history_changed.is_connected(_on_history_changed):
@@ -212,9 +321,15 @@ func configure(
 	if _asset_view != null and asset_library != null:
 		_asset_view.configure(asset_library, image_cache, video_media, settings, audio_media, null, pdf_media, pdf_optimizer)
 	if _asset_preview != null and asset_library != null:
-		_asset_preview.configure(asset_library, image_cache, video_media, audio_media, pdf_media)
+		_asset_preview.configure(asset_library, image_cache, video_media, audio_media, pdf_media, video_extract, true)
+	if _feed != null and asset_library != null:
+		_feed.configure(asset_library, video_media, video_extract, true)
+	if _spatial_library != null and asset_library != null:
+		_spatial_library.configure(asset_library, image_cache, video_media, audio_media, pdf_media, settings, note_repository)
+	if _resource_graph != null and asset_library != null:
+		_resource_graph.configure(asset_library, settings, image_cache, video_media, audio_media, pdf_media)
 	if _notes_workspace != null:
-		_notes_workspace.configure(note_repository, true, formula_render, settings, asset_library, image_cache, video_media, audio_media, pdf_media, module_registry)
+		_notes_workspace.configure(note_repository, true, formula_render, settings, asset_library, image_cache, video_media, audio_media, pdf_media, module_registry, "board")
 	if _monitor_strip != null:
 		_monitor_strip.configure(settings, telemetry, power_status)
 	if _developer_panel != null:
@@ -256,6 +371,17 @@ func configure(
 			audio_media.preparation_failed.connect(_on_audio_preparation_failed)
 		if not audio_media.playback_ready.is_connected(_on_audio_playback_ready):
 			audio_media.playback_ready.connect(_on_audio_playback_ready)
+	if formula_recognition != null:
+		if not formula_recognition.recognition_started.is_connected(_on_formula_ocr_started):
+			formula_recognition.recognition_started.connect(_on_formula_ocr_started)
+		if not formula_recognition.recognition_status.is_connected(_on_formula_ocr_status):
+			formula_recognition.recognition_status.connect(_on_formula_ocr_status)
+		if not formula_recognition.recognition_succeeded.is_connected(_on_formula_ocr_succeeded):
+			formula_recognition.recognition_succeeded.connect(_on_formula_ocr_succeeded)
+		if not formula_recognition.recognition_failed.is_connected(_on_formula_ocr_failed):
+			formula_recognition.recognition_failed.connect(_on_formula_ocr_failed)
+		if not formula_recognition.recognition_cancelled.is_connected(_on_formula_ocr_cancelled):
+			formula_recognition.recognition_cancelled.connect(_on_formula_ocr_cancelled)
 	if voice_recording != null:
 		if not voice_recording.recording_started.is_connected(_on_voice_recording_started):
 			voice_recording.recording_started.connect(_on_voice_recording_started)
@@ -280,22 +406,51 @@ func configure(
 	_board_view.configure_module_registry(module_registry)
 	_board_view.configure_note_repository(note_repository)
 	if _module_picker != null:
-		_module_picker.configure(module_registry)
+		_module_picker.configure(module_registry, settings)
 	if _module_surface_pool != null:
 		_module_surface_pool.configure(_board_view, session, module_registry, _active_module_budget())
 	if _note_surface_pool != null:
 		_note_surface_pool.configure(_board_view, session, note_repository, formula_render, settings, asset_library, image_cache, video_media, audio_media, pdf_media, module_registry, _active_note_workspace_budget())
 	if _formula_editor != null:
 		_formula_editor.configure(formula_render)
+	if _handwritten_formula_overlay != null:
+		_handwritten_formula_overlay.configure(handwritten_math, formula_render)
+	if _latex_reference_panel != null:
+		_latex_reference_panel.configure(formula_render)
+	if _possible_formula_paste_dialog != null:
+		_possible_formula_paste_dialog.configure(formula_render)
 	if _video_player_pool != null:
-		_video_player_pool.configure(_board_view, video_media, asset_library, _active_video_budget())
+		_video_player_pool.configure(_board_view, video_media, asset_library, video_extract, _active_video_budget())
 	if _audio_player_pool != null:
 		_audio_player_pool.configure(_board_view, audio_media, asset_library, _active_audio_budget())
 	var window: Window = get_window()
 	if window != null and not window.files_dropped.is_connected(_on_files_dropped):
 		window.files_dropped.connect(_on_files_dropped)
+	_refresh_current_board_state()
+
+
+func prepare_for_activation() -> void:
+	# Session.board_opened already synchronized retained board state before the screen
+	# becomes visible. Activation itself must stay cheap and must not steal text focus.
+	_release_incidental_text_focus()
+
+
+func _on_session_board_opened(_metadata: Dictionary, _document: Dictionary) -> void:
+	_refresh_current_board_state()
+
+
+func _refresh_current_board_state() -> void:
+	if session == null or settings == null or _board_view == null:
+		return
+	settings.apply_render_policy(session.runtime.render_policy)
+	_applied_render_policy_signature = hash(settings.render_policy_snapshot())
+	_board_view.configure_runtime(session.runtime)
 	_board_view.apply_settings(settings.get_snapshot())
 	_board_view.set_active_tool(session.runtime.tools.active_tool_id)
+	# Cursor navigation is an interaction mode, not persisted board data. A board
+	# switch always starts from the conventional control baseline.
+	_board_view.set_cursor_navigation_enabled(false)
+	_refresh_board_spatial_button(false)
 	var view_state: Dictionary = session.get_view_state()
 	_board_view.set_view_state(view_state)
 	var camera_data: Dictionary = view_state.get("camera_position", {}) as Dictionary
@@ -303,10 +458,8 @@ func configure(
 		float(camera_data.get("x", 0.0)),
 		float(camera_data.get("y", 0.0))
 	)
-	if (
-		not restored_position.is_zero_approx()
-		or not is_equal_approx(float(view_state.get("zoom", 1.0)), 1.0)
-		or session.runtime.model.text_blocks.size() > 0
+	var has_content: bool = (
+		session.runtime.model.text_blocks.size() > 0
 		or session.runtime.model.images.size() > 0
 		or session.runtime.model.pdfs.size() > 0
 		or session.runtime.model.formulas.size() > 0
@@ -315,36 +468,1647 @@ func configure(
 		or session.runtime.model.modules.size() > 0
 		or session.runtime.model.note_portals.size() > 0
 		or session.runtime.model.strokes.size() > 0
-	):
-		_welcome_panel.visible = false
+	)
+	if _welcome_panel != null:
+		_welcome_panel.visible = session.current_board_id.is_empty() or (
+			restored_position.is_zero_approx()
+			and is_equal_approx(float(view_state.get("zoom", 1.0)), 1.0)
+			and not has_content
+		)
 	_on_metadata_changed(session.metadata)
 	_on_save_state_changed(session.save_state, NotLightL10n.text("library.inspector.saved"))
-	_on_history_changed(false, false, "", "")
+	_on_history_changed(
+		session.runtime.commands.can_undo(),
+		session.runtime.commands.can_redo(),
+		session.runtime.commands.get_undo_label(),
+		session.runtime.commands.get_redo_label()
+	)
 	_on_active_tool_changed(session.runtime.tools.active_tool_id)
 	_on_settings_changed(settings.get_snapshot())
+	_mark_board_search_snapshot_dirty()
+	_refresh_context_toolbars()
 	_refresh_text_toolbar()
 
 
+func _release_incidental_text_focus() -> void:
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return
+	var focused: Control = viewport.gui_get_focus_owner()
+	if focused != null and focused.is_inside_tree() and (focused is LineEdit or focused is TextEdit):
+		focused.release_focus()
+
+
+func is_global_interaction_available() -> bool:
+	if _resource_rename_controller != null and _resource_rename_controller.is_open():
+		return false
+	if _feed != null and _feed.is_open():
+		return _feed.can_use_global_pie()
+	# A spatial move is already a foreground motor session. While it is active,
+	# Space belongs exclusively to its binary decision Pie (↑ commit / ↓ cancel),
+	# not to the ordinary Board action catalog.
+	if _board_spatial_move_overlay != null and _board_spatial_move_overlay.is_open():
+		return false
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview.can_use_global_pie()
+	if _command_history_overlay != null and _command_history_overlay.is_open():
+		return false
+	if _clipboard_history_overlay != null and _clipboard_history_overlay.is_open():
+		return false
+	if _drawing_value_overlay != null and _drawing_value_overlay.is_open():
+		return false
+	if _formula_value_overlay != null and _formula_value_overlay.is_open():
+		return false
+	if _rotation_value_overlay != null and _rotation_value_overlay.is_open():
+		return false
+	if _interaction_value_overlay != null and _interaction_value_overlay.is_open():
+		return false
+	if _formula_compute_panel != null and _formula_compute_panel.visible:
+		return true
+	if _formula_ocr_overlay != null and _formula_ocr_overlay.is_open():
+		return false
+	if _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open():
+		return true
+	if _history_hold_key_down:
+		return false
+	if _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.visible:
+		return true
+	if _latex_reference_panel != null and _latex_reference_panel.is_open():
+		return true
+	if _notes_workspace != null and _notes_workspace.visible:
+		return _notes_workspace.can_use_global_pie()
+	if _resource_graph != null and _resource_graph.is_open():
+		return _resource_graph.can_use_global_pie()
+	if _spatial_library != null and _spatial_library.is_open():
+		return _spatial_library.can_use_global_pie()
+	# Settings is a first-class Pie context; do not block the global interaction
+	# layer merely because that overlay is visible.
+	if _formula_editor != null and _formula_editor.visible:
+		return _color_popover == null or not _color_popover.visible
+	if _color_popover != null and _color_popover.visible:
+		return false
+	if _board_search_panel != null and _board_search_panel.is_open():
+		return false
+	return true
+
+
+func build_interaction_context(screen_position: Vector2) -> InteractionContext:
+	var context: InteractionContext = InteractionContext.new()
+	context.screen_position = screen_position
+	if _feed != null and _feed.is_open():
+		_populate_resource_identity(context, _feed.get_current_asset_id(), AssetKinds.VIDEO)
+		_feed.apply_interaction_context(context)
+		return context
+	if _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.visible:
+		context.surface = InteractionContext.Surface.FORMULA_PASTE_DECISION
+		context.world_position = _possible_formula_paste_world_position
+		return context
+	if _formula_compute_panel != null and _formula_compute_panel.visible:
+		context.surface = InteractionContext.Surface.FORMULA_COMPUTE_RESULT
+		context.primary_entity_id = _formula_compute_source_entity_id
+		context.formula_compute_has_result = _formula_compute_panel.has_result()
+		context.formula_compute_can_place = _formula_compute_panel.can_place_result()
+		context.formula_compute_can_replace = _formula_compute_panel.can_replace_result()
+		context.formula_compute_busy = _formula_compute_panel.can_cancel_request()
+		return context
+	# The reference is a foreground companion surface. When it is open beside the
+	# handwriting workspace, Space/Pie belongs to the reference until it closes.
+	if _latex_reference_panel != null and _latex_reference_panel.is_open():
+		context.surface = InteractionContext.Surface.FORMULA_REFERENCE
+		context.world_position = _formula_new_world_position
+		context.primary_entity_id = _formula_edit_entity_id
+		context.formula_reference_entry_id = _latex_reference_panel.get_active_entry_id()
+		context.formula_reference_spatial_mode = _latex_reference_panel.is_spatial_mode()
+		return context
+	if _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open():
+		context.surface = InteractionContext.Surface.HANDWRITING
+		context.world_position = _formula_new_world_position
+		context.handwriting_has_ink = _handwritten_formula_overlay.has_ink()
+		context.handwriting_has_latex = _handwritten_formula_overlay.has_latex()
+		context.handwriting_busy = _handwritten_formula_overlay.is_busy()
+		context.handwriting_has_source_strokes = _handwritten_formula_overlay.has_source_strokes()
+		context.handwriting_replace_source = _handwritten_formula_overlay.replaces_source_strokes()
+		return context
+	if _asset_preview != null and _asset_preview.visible:
+		_populate_resource_identity(context, _asset_preview.get_interaction_asset_id(), _asset_preview.get_interaction_asset_kind())
+		_apply_spatial_board_context(context)
+		_asset_preview.apply_interaction_context(context)
+		return context
+	if _notes_workspace != null and _notes_workspace.visible:
+		context.notes_graph_active = _notes_workspace.is_graph_active()
+		context.graph_local_scope_active = _notes_workspace.is_graph_local_scope_active()
+		context.graph_local_hops = _notes_workspace.get_graph_local_hops()
+		context.surface = InteractionContext.Surface.NOTES_GRAPH if context.notes_graph_active else (InteractionContext.Surface.NOTES_TABS if _notes_workspace.is_tab_strip_target_active() else (InteractionContext.Surface.NOTES_NOTE_TARGET if _notes_workspace.is_navigation_note_target_active() else InteractionContext.Surface.NOTES))
+		context.selected_note_id = _notes_workspace.get_interaction_note_id()
+		context.notes_tab_count = _notes_workspace.get_tab_count()
+		context.cursor_navigation_enabled = _notes_workspace.is_graph_cursor_navigation_enabled()
+		context.context_history_can_undo = _notes_workspace.can_graph_undo()
+		context.context_history_can_redo = _notes_workspace.can_graph_redo()
+		if not context.selected_note_id.is_empty():
+			_populate_resource_identity(context, context.selected_note_id, AssetKinds.NOTE)
+		_apply_notes_board_context(context)
+		return context
+	if _resource_graph != null and _resource_graph.is_open():
+		context.surface = InteractionContext.Surface.RESOURCE_GRAPH
+		context.graph_local_scope_active = _resource_graph.is_local_scope_active()
+		context.graph_local_hops = _resource_graph.get_local_hops()
+		context.cursor_navigation_enabled = _resource_graph.is_cursor_navigation_enabled()
+		context.context_history_can_undo = _resource_graph.can_undo()
+		context.context_history_can_redo = _resource_graph.can_redo()
+		_populate_resource_identity(context, _resource_graph.get_interaction_asset_id())
+		_apply_resource_graph_board_context(context)
+		return context
+	if _spatial_library != null and _spatial_library.is_open():
+		context.surface = InteractionContext.Surface.SPATIAL_LIBRARY
+		context.cursor_navigation_enabled = _spatial_library.is_cursor_navigation_enabled()
+		context.spatial_filter_kind = _spatial_library.get_filter_kind()
+		context.selected_folder_id = _spatial_library.get_selected_folder_id()
+		context.spatial_can_go_up = _spatial_library.can_navigate_folder_up()
+		_populate_resource_identity(context, _spatial_library.get_selected_asset_id())
+		_apply_spatial_board_context(context)
+		return context
+	if _formula_editor != null and _formula_editor.visible:
+		context.surface = InteractionContext.Surface.FORMULA_EDITOR
+		context.world_position = _formula_new_world_position
+		context.primary_entity_id = _formula_edit_entity_id
+		var editor_math: Dictionary = _formula_editor.current_math_document()
+		context.formula_has_semantic_math = MathContractV1.is_valid_document(editor_math)
+		if math_computation != null and context.formula_has_semantic_math:
+			context.formula_can_solve = math_computation.operation_available(MathComputationOperation.SOLVE, editor_math)
+			context.formula_can_evaluate = math_computation.operation_available(MathComputationOperation.EVALUATE, editor_math)
+		return context
+	if _settings_dialog != null and _settings_dialog.visible:
+		context.surface = InteractionContext.Surface.SETTINGS
+		context.settings_page = _settings_dialog.get_current_page()
+		return context
+	if _library_drawer_open and _asset_view != null:
+		context.surface = InteractionContext.Surface.BOARD_LIBRARY
+		context.board_id = session.current_board_id if session != null else ""
+		context.world_position = _board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO
+		_populate_resource_identity(context, _asset_view.get_selected_asset_id())
+		context.can_add_selected_resource_to_board = not context.selected_resource_id.is_empty()
+		context.cursor_navigation_enabled = _asset_view.is_cursor_navigation_enabled()
+		return context
+	if _module_picker_open and _module_picker != null:
+		context.surface = InteractionContext.Surface.BOARD_MODULES
+		context.board_id = session.current_board_id if session != null else ""
+		context.world_position = _board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO
+		context.selected_module_id = _module_picker.get_selected_module_id()
+		context.cursor_navigation_enabled = _module_picker.is_cursor_navigation_enabled()
+		return context
+	context.surface = InteractionContext.Surface.BOARD
+	if _board_view != null:
+		context.world_position = _board_view.screen_to_world(screen_position)
+	if session == null:
+		return context
+	context.board_id = session.current_board_id
+	if session.runtime != null:
+		context.context_history_can_undo = session.runtime.commands.can_undo()
+		context.context_history_can_redo = session.runtime.commands.can_redo()
+		context.selected_entity_ids = session.runtime.selection.get_selected_ids()
+		context.board_selection_can_spatial_move = _board_view != null and _board_view.can_spatial_move_selection()
+		context.board_selection_all_strokes = _selection_contains_only_strokes(context.selected_entity_ids)
+		context.board_selection_math_ink = _selection_contains_only_math_ink(context.selected_entity_ids)
+		context.primary_entity_id = session.runtime.selection.primary_id
+		if context.primary_entity_id > 0 and session.runtime.model.contains(context.primary_entity_id):
+			context.primary_entity_type = session.runtime.model.get_entity_type(context.primary_entity_id)
+			_populate_resource_identity(context, _asset_id_for_board_entity(context.primary_entity_id))
+			context.video_extract_available = video_extract != null and video_extract.is_available()
+			if context.primary_entity_type == BoardEntityTypes.FORMULA and session.runtime.model.formulas.contains(context.primary_entity_id):
+				var formula_record: Dictionary = session.runtime.model.formulas.get_record(context.primary_entity_id)
+				var math_document: Dictionary = FormulaMathSemantics.document_for_record(formula_record)
+				context.formula_has_semantic_math = MathContractV1.is_valid_document(math_document)
+				if math_computation != null and context.formula_has_semantic_math:
+					context.formula_can_solve = math_computation.operation_available(MathComputationOperation.SOLVE, math_document)
+					context.formula_can_evaluate = math_computation.operation_available(MathComputationOperation.EVALUATE, math_document)
+			_populate_board_motor_context(context)
+	context.cursor_navigation_enabled = _board_view != null and _board_view.is_cursor_navigation_enabled()
+	return context
+
+
+func _populate_board_motor_context(context: InteractionContext) -> void:
+	if context == null or session == null or context.primary_entity_id <= 0:
+		return
+	var entity_id: int = context.primary_entity_id
+	match context.primary_entity_type:
+		BoardEntityTypes.VIDEO:
+			if session.runtime.model.videos.contains(entity_id):
+				context.board_media_repeat_enabled = (session.runtime.model.videos.get_flags(entity_id) & VideoStore.FLAG_LOOP) != 0
+			if _video_player_pool != null:
+				context.board_media_player_active = _video_player_pool.is_active(entity_id)
+				context.board_media_expanded = _video_player_pool.is_expanded(entity_id)
+				if context.board_media_player_active:
+					context.board_media_duration = _video_player_pool.playback_duration(entity_id)
+					context.board_media_position = _video_player_pool.playback_position(entity_id)
+					context.board_media_volume = _video_player_pool.volume_normalized(entity_id)
+		BoardEntityTypes.AUDIO:
+			if session.runtime.model.audios.contains(entity_id):
+				context.board_media_repeat_enabled = (session.runtime.model.audios.get_flags(entity_id) & AudioStore.FLAG_LOOP) != 0
+			if _audio_player_pool != null:
+				context.board_media_player_active = _audio_player_pool.is_active(entity_id)
+				if context.board_media_player_active:
+					context.board_media_duration = _audio_player_pool.playback_duration(entity_id)
+					context.board_media_position = _audio_player_pool.playback_position(entity_id)
+					context.board_media_volume = _audio_player_pool.volume_normalized(entity_id)
+		BoardEntityTypes.PDF:
+			if session.runtime.model.pdfs.contains(entity_id):
+				context.board_pdf_page_index = session.runtime.model.pdfs.get_page_index(entity_id)
+				context.board_pdf_page_count = session.runtime.model.pdfs.get_page_count(entity_id)
+
+
+func _apply_spatial_board_context(context: InteractionContext) -> void:
+	if context == null or session == null or _spatial_library == null or not _spatial_library.is_open():
+		return
+	context.board_id = session.current_board_id
+	context.spatial_origin_active = true
+	context.world_position = _spatial_board_anchor_world
+	context.can_add_selected_resource_to_board = not context.selected_resource_id.is_empty()
+
+
+func _apply_notes_board_context(context: InteractionContext) -> void:
+	if context == null or session == null or _notes_workspace == null or not _notes_workspace.visible:
+		return
+	context.board_id = session.current_board_id
+	context.world_position = _board_view.get_view_center_world_position() if _board_view != null else Vector2.ZERO
+	context.can_add_selected_resource_to_board = not context.selected_resource_id.is_empty()
+
+
+func _apply_resource_graph_board_context(context: InteractionContext) -> void:
+	if context == null or session == null or _resource_graph == null or not _resource_graph.is_open():
+		return
+	context.board_id = session.current_board_id
+	context.world_position = _resource_graph_board_anchor_world
+	context.can_add_selected_resource_to_board = not context.selected_resource_id.is_empty()
+
+
+func _populate_resource_identity(context: InteractionContext, asset_id: String, known_kind: int = AssetKinds.OTHER) -> void:
+	if context == null or asset_library == null:
+		return
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty():
+		return
+	var asset: Dictionary = asset_library.get_asset(clean_id)
+	if asset.is_empty():
+		return
+	context.selected_resource_id = clean_id
+	context.selected_resource_kind = int(asset.get("kind", known_kind))
+	context.selected_resource_hash = "" if context.selected_resource_kind == AssetKinds.NOTE else str(asset.get("hash_sha256", "")).strip_edges().to_lower()
+
+
+func get_active_resource_preview() -> AssetPreviewOverlay:
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview
+	return null
+
+
+func action_create_text(world_position: Vector2) -> bool:
+	return _board_view != null and _board_view.create_text_block_at(world_position, true) > 0
+
+
+func action_set_tool(tool_id: StringName) -> bool:
+	if session == null:
+		return false
+	_set_active_tool(tool_id)
+	return true
+
+
+func action_select_drawing_style(style_id: int) -> bool:
+	if _drawing_palette == null or session == null:
+		return false
+	_set_active_tool(BoardToolController.TOOL_DRAW)
+	return _drawing_palette.action_select_style(style_id)
+
+
+func action_select_drawing_eraser() -> bool:
+	if _drawing_palette == null or session == null:
+		return false
+	_set_active_tool(BoardToolController.TOOL_DRAW)
+	return _drawing_palette.action_select_eraser()
+
+
+func action_adjust_drawing_width() -> bool:
+	if _drawing_palette == null or _drawing_value_overlay == null or session == null:
+		return false
+	_set_active_tool(BoardToolController.TOOL_DRAW)
+	_drawing_width_original = _drawing_palette.get_effective_width()
+	_drawing_value_overlay.open_value(
+		"drawing.width.gesture_title",
+		_drawing_palette.get_width_minimum(),
+		_drawing_palette.get_width_maximum(),
+		1.0 if _drawing_palette.is_eraser_enabled() else 0.5,
+		_drawing_width_original,
+		"ui.format.width_px"
+	)
+	return true
+
+
+func _on_drawing_width_previewed(value: float) -> void:
+	if _drawing_palette != null:
+		_drawing_palette.action_set_width(value)
+
+
+func _on_drawing_width_committed(value: float) -> void:
+	if _drawing_palette != null:
+		_drawing_palette.action_set_width(value)
+	_drawing_width_original = value
+
+
+func _on_drawing_width_cancelled(original_value: float) -> void:
+	if _drawing_palette != null:
+		_drawing_palette.action_set_width(original_value)
+	_drawing_width_original = original_value
+
+
+func action_open_library() -> bool:
+	_set_library_drawer_open(true)
+	return true
+
+
+func action_open_feed() -> bool:
+	if _feed == null:
+		return false
+	var opened: bool = _feed.open_feed()
+	if opened and _board_view != null:
+		_board_view.set_process_unhandled_key_input(false)
+	return opened
+
+
+func action_close_feed() -> bool:
+	return _feed != null and _feed.action_close()
+
+
+func action_feed_previous() -> bool:
+	return _feed != null and _feed.action_previous()
+
+
+func action_feed_next() -> bool:
+	return _feed != null and _feed.action_next()
+
+
+func action_feed_toggle_playback() -> bool:
+	return _feed != null and _feed.action_toggle_playback()
+
+
+func action_feed_toggle_like() -> bool:
+	return _feed != null and _feed.action_toggle_like()
+
+
+func action_feed_adjust_seek() -> bool:
+	return _feed != null and _feed.action_adjust_seek()
+
+
+func action_video_extract_frame() -> bool:
+	if _feed != null and _feed.is_open():
+		return _feed.action_open_extract_frame()
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview.action_video_extract_frame()
+	return _open_selected_board_video_extract(VideoExtractEditor.Mode.FRAME)
+
+
+func action_video_extract_clip() -> bool:
+	if _feed != null and _feed.is_open():
+		return _feed.action_open_extract_clip()
+	if _asset_preview != null and _asset_preview.visible:
+		return _asset_preview.action_video_extract_clip()
+	return _open_selected_board_video_extract(VideoExtractEditor.Mode.CLIP)
+
+
+func _open_selected_board_video_extract(mode: VideoExtractEditor.Mode) -> bool:
+	if session == null or _asset_preview == null or video_extract == null or not video_extract.is_available():
+		return false
+	var selected_ids: PackedInt64Array = session.runtime.selection.get_selected_ids()
+	if selected_ids.size() != 1:
+		return false
+	var entity_id: int = int(selected_ids[0])
+	if not session.runtime.model.contains(entity_id) or session.runtime.model.get_entity_type(entity_id) != BoardEntityTypes.VIDEO:
+		return false
+	var selected_asset_id: String = session.runtime.model.videos.get_asset_id(entity_id)
+	if selected_asset_id.is_empty():
+		return false
+	var position: float = _video_player_pool.playback_position(entity_id) if _video_player_pool != null and _video_player_pool.is_active(entity_id) else 0.0
+	_open_asset_preview(selected_asset_id)
+	return _asset_preview.visible and _asset_preview.open_video_extract_at(mode, position, true)
+
+
+func action_extract_adjust_position() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_position()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_position()
+
+
+func action_extract_adjust_start() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_start()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_start()
+
+
+func action_extract_adjust_end() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_adjust_end()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_adjust_end()
+
+
+func action_extract_toggle_playback() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_toggle_playback()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_toggle_playback()
+
+
+func action_extract_execute() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_execute()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_execute()
+
+
+func action_extract_save_result() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_save_result()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_save_result()
+
+
+func action_extract_place_result() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_place_result()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_place_result()
+
+
+func action_extract_edit_again() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_edit_again()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_edit_again()
+
+
+func action_extract_close() -> bool:
+	if _feed != null and _feed.is_extract_editor_open():
+		return _feed.action_extract_close()
+	return _asset_preview != null and _asset_preview.is_extract_editor_open() and _asset_preview.action_extract_close()
+
+
+func _on_note_video_extract_requested(asset_id: String, mode: int, position_seconds: float) -> void:
+	_open_video_extract_from_resource(asset_id, mode, position_seconds)
+
+
+func _on_video_player_extract_requested(asset_id: String, mode: int, position_seconds: float) -> void:
+	_open_video_extract_from_resource(asset_id, mode, position_seconds)
+
+
+func _open_video_extract_from_resource(asset_id: String, mode: int, position_seconds: float) -> bool:
+	if asset_id.is_empty() or _asset_preview == null or video_extract == null or not video_extract.is_available():
+		_show_error(NotLightL10n.text("extract.error.unavailable"))
+		return false
+	_open_asset_preview(asset_id)
+	if not _asset_preview.visible:
+		return false
+	var extract_mode: VideoExtractEditor.Mode = VideoExtractEditor.Mode.CLIP if mode == int(VideoExtractEditor.Mode.CLIP) else VideoExtractEditor.Mode.FRAME
+	return _asset_preview.open_video_extract_at(extract_mode, position_seconds, true)
+
+
+func _on_extracted_resource_place_requested(asset_id: String) -> void:
+	if asset_id.is_empty() or _board_view == null:
+		return
+	action_add_current_resource_to_board(asset_id, _board_view.get_view_center_world_position())
+
+
+func action_open_spatial_library() -> bool:
+	if _spatial_library == null:
+		return false
+	_set_library_drawer_open(false)
+	_set_module_picker_open(false)
+	if _board_view != null:
+		_spatial_board_anchor_world = _board_view.get_view_center_world_position()
+	if not _spatial_library.open_library():
+		return false
+	if _board_view != null:
+		_board_view.set_process_unhandled_key_input(false)
+	return true
+
+
+func action_close_spatial_library() -> bool:
+	return _spatial_library != null and _spatial_library.action_close()
+
+
+func action_set_spatial_filter(kind: int) -> bool:
+	return _spatial_library != null and _spatial_library.action_set_filter(kind)
+
+
+func action_rename_spatial_resource(asset_id: String) -> bool:
+	return action_rename_interaction_resource(asset_id)
+
+
+func action_rename_interaction_resource(asset_id: String) -> bool:
+	return _resource_rename_controller != null and _resource_rename_controller.open_resource(asset_id)
+
+
+func action_adjust_spatial_scroll_speed() -> bool:
+	return _spatial_library != null and _spatial_library.action_adjust_scroll_speed()
+
+
+func action_toggle_spatial_cursor_navigation() -> bool:
+	return _spatial_library != null and _spatial_library.action_toggle_cursor_navigation()
+
+
+func action_open_selected_spatial_folder() -> bool:
+	return _spatial_library != null and _spatial_library.action_open_selected_folder()
+
+
+func action_spatial_back() -> bool:
+	return _spatial_library != null and _spatial_library.action_back()
+
+
+func action_open_resource_graph() -> bool:
+	if _resource_graph == null:
+		return false
+	_set_library_drawer_open(false)
+	_set_module_picker_open(false)
+	if _spatial_library != null and _spatial_library.is_open():
+		_spatial_library.set_navigation_suspended(true)
+	if _board_view != null:
+		_resource_graph_board_anchor_world = _board_view.get_view_center_world_position()
+	var selected_id: String = _asset_view.get_selected_asset_id() if _asset_view != null else ""
+	if not _resource_graph.open_graph(selected_id):
+		return false
+	if _board_view != null:
+		_board_view.set_process_unhandled_key_input(false)
+	return true
+
+
+func action_close_resource_graph() -> bool:
+	return _resource_graph != null and _resource_graph.action_close()
+
+
+func action_toggle_resource_graph_cursor_navigation() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_cursor_navigation()
+
+
+func action_adjust_resource_graph_zoom() -> bool:
+	return _resource_graph != null and _resource_graph.action_adjust_zoom()
+
+
+func action_toggle_resource_graph_link_mode() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_link_mode()
+
+
+func action_toggle_resource_graph_thumbnails() -> bool:
+	return _resource_graph != null and _resource_graph.action_toggle_thumbnails()
+
+
+func action_resource_graph_fit_all() -> bool:
+	return _resource_graph != null and _resource_graph.action_fit_all()
+
+
+func action_resource_graph_focus_selected() -> bool:
+	return _resource_graph != null and _resource_graph.action_focus_selected()
+
+
+func action_resource_graph_reset_layout() -> bool:
+	return _resource_graph != null and _resource_graph.action_reset_layout()
+
+
+func action_resource_graph_undo() -> bool:
+	return _resource_graph != null and _resource_graph.action_undo()
+
+
+func action_resource_graph_redo() -> bool:
+	return _resource_graph != null and _resource_graph.action_redo()
+
+
+func action_resource_graph_scope_global() -> bool:
+	return _resource_graph != null and _resource_graph.action_scope_global()
+
+
+func action_resource_graph_scope_local() -> bool:
+	return _resource_graph != null and _resource_graph.action_scope_local()
+
+
+func action_resource_graph_set_hops(hops: int) -> bool:
+	return _resource_graph != null and _resource_graph.action_set_local_hops(hops)
+
+
+func action_add_current_resource_to_board(asset_id: String, world_position: Vector2) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or asset_library == null or asset_library.get_asset(clean_id).is_empty():
+		return false
+	var target: Vector2 = world_position
+	if target == Vector2.ZERO:
+		if _spatial_library != null and _spatial_library.is_open():
+			target = _spatial_board_anchor_world
+		elif _resource_graph != null and _resource_graph.is_open():
+			target = _resource_graph_board_anchor_world
+		elif _board_view != null:
+			target = _board_view.get_pointer_world_position()
+	return _place_library_asset_at(clean_id, target, false)
+
+
+# Compatibility adapter for older interaction contracts. New callers should use
+# action_add_current_resource_to_board(): placement belongs to the board, not to
+# whichever resource representation happened to invoke it.
+func action_add_resource_from_spatial(asset_id: String, world_position: Vector2) -> bool:
+	return action_add_current_resource_to_board(asset_id, world_position)
+
+
+func action_add_current_resource_to_board_and_return(asset_id: String, world_position: Vector2) -> bool:
+	if _spatial_library == null or not _spatial_library.is_open():
+		return false
+	if not action_add_current_resource_to_board(asset_id, world_position):
+		return false
+	_spatial_library.close_library()
+	return true
+
+
+func action_import_resource() -> bool:
+	if _asset_view == null:
+		return false
+	_asset_view.open_import_dialog()
+	return true
+
+
+func action_preview_resource(asset_id: String) -> bool:
+	var clean_id: String = asset_id.strip_edges()
+	if clean_id.is_empty() or asset_library == null or asset_library.get_asset(clean_id).is_empty():
+		return false
+	_open_asset_preview(clean_id)
+	return true
+
+
+func action_notes_create() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_create_note()
+
+
+func action_notes_browser() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_browser()
+
+
+func action_notes_open_current(note_id: String) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_open_note_current(note_id)
+
+
+func action_notes_open_new_tab(note_id: String) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_open_note_new_tab(note_id)
+
+
+func action_notes_switch_tab_spatial() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_switch_tab_spatial()
+
+
+func action_notes_close_tab() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_close_current_tab()
+
+
+func action_notes_preview(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_preview(note_id)
+
+
+func action_notes_source(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_source(note_id)
+
+
+func action_notes_hybrid(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_hybrid(note_id)
+
+
+func action_notes_graph() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_show_graph()
+
+
+func action_toggle_notes_graph_cursor_navigation() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_toggle_graph_cursor_navigation()
+
+
+func action_adjust_notes_graph_zoom() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_adjust_graph_zoom()
+
+
+func action_toggle_notes_graph_link_mode() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_toggle_graph_link_mode()
+
+
+func action_notes_graph_fit_all() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_fit_all()
+
+
+func action_notes_graph_focus_selected(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_focus_selected(note_id)
+
+
+func action_notes_graph_reset_layout() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_reset_layout()
+
+
+func action_notes_graph_scope_global() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_scope_global()
+
+
+func action_notes_graph_scope_local(note_id: String = "") -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_scope_local(note_id)
+
+
+func action_notes_graph_set_hops(hops: int) -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_set_hops(hops)
+
+
+func action_notes_graph_undo() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_undo()
+
+
+func action_notes_graph_redo() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_graph_redo()
+
+
+func action_notes_close() -> bool:
+	return _notes_workspace != null and _notes_workspace.action_close()
+
+
+func action_clear_board_selection() -> bool:
+	if session == null or session.runtime == null or session.runtime.selection.size() <= 0:
+		return false
+	session.runtime.selection.clear()
+	return true
+
+
+func action_undo() -> bool:
+	if session == null or _board_view == null:
+		return false
+	_board_view.commit_active_editor()
+	return session.undo()
+
+
+func action_redo() -> bool:
+	if session == null or _board_view == null:
+		return false
+	_board_view.commit_active_editor()
+	return session.redo()
+
+
+func action_clear_library_selection() -> bool:
+	return _library_drawer_open and _asset_view != null and _asset_view.clear_interaction_selection()
+
+
+func action_toggle_library_cursor_navigation() -> bool:
+	return _library_drawer_open and _asset_view != null and _asset_view.action_toggle_cursor_navigation()
+
+
+func action_reset_library_filters() -> bool:
+	return _library_drawer_open and _asset_view != null and _asset_view.action_reset_filters()
+
+
+func action_set_library_kind_filter(kind: int) -> bool:
+	return _library_drawer_open and _asset_view != null and _asset_view.action_set_kind_filter(kind)
+
+
+func action_set_library_usage_filter(usage: int) -> bool:
+	return _library_drawer_open and _asset_view != null and _asset_view.action_set_usage_filter(usage)
+
+
+func action_clear_module_selection() -> bool:
+	return _module_picker_open and _module_picker != null and _module_picker.clear_interaction_selection()
+
+
+func action_toggle_module_cursor_navigation() -> bool:
+	return _module_picker_open and _module_picker != null and _module_picker.action_toggle_cursor_navigation()
+
+
+func action_close_library_drawer() -> bool:
+	if not _library_drawer_open:
+		return false
+	_set_library_drawer_open(false)
+	return true
+
+
+func action_focus_library_search() -> bool:
+	if not _library_drawer_open or _asset_view == null:
+		return false
+	_asset_view.focus_search()
+	return true
+
+
+func action_close_module_picker() -> bool:
+	if not _module_picker_open:
+		return false
+	_set_module_picker_open(false)
+	return true
+
+
+func action_focus_module_search() -> bool:
+	if not _module_picker_open or _module_picker == null:
+		return false
+	_module_picker.focus_search()
+	return true
+
+
+func action_create_selected_module() -> bool:
+	return _module_picker_open and _module_picker != null and _module_picker.action_create_selected()
+
+
+func action_open_modules() -> bool:
+	_set_module_picker_open(true)
+	return true
+
+
+func action_open_notes() -> bool:
+	_open_notes_browser()
+	return _notes_workspace != null and _notes_workspace.visible
+
+
+func action_open_search() -> bool:
+	if _board_search_panel == null:
+		return false
+	if not _board_search_panel.is_open():
+		_toggle_board_search()
+	return _board_search_panel.is_open()
+
+
+func action_open_settings() -> bool:
+	if _settings_dialog == null:
+		return false
+	_settings_dialog.open_dialog(SettingsDialog.PAGE_FEEL)
+	return true
+
+
+func action_show_settings_page(page: int) -> bool:
+	return _settings_dialog != null and _settings_dialog.visible and _settings_dialog.action_show_page(page)
+
+
+func action_close_settings() -> bool:
+	return _settings_dialog != null and _settings_dialog.action_close()
+
+
+func action_create_formula(world_position: Vector2) -> bool:
+	_on_formula_create_requested(world_position)
+	return _formula_editor != null and _formula_editor.visible
+
+
+func action_create_handwritten_formula(world_position: Vector2) -> bool:
+	if _handwritten_formula_overlay == null or handwritten_math == null:
+		return false
+	_formula_edit_entity_id = 0
+	_formula_new_world_position = world_position if world_position != Vector2.ZERO else (_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
+	_handwriting_return_to_editor = false
+	var draft: HandwrittenFormulaDraft = HandwrittenFormulaDraft.new()
+	draft.target_world_position = _formula_new_world_position
+	_handwritten_formula_overlay.open_draft(draft)
+	return true
+
+
+func action_recognize_selected_strokes() -> bool:
+	if session == null or _handwritten_formula_overlay == null or handwritten_math == null:
+		return false
+	var selected_ids: PackedInt64Array = session.runtime.selection.get_selected_ids()
+	if not _selection_contains_only_math_ink(selected_ids):
+		return false
+	var draft: HandwrittenFormulaDraft = BoardStrokeInkAdapter.from_selection(session.runtime, selected_ids)
+	if draft.expression.is_empty():
+		return false
+	_formula_edit_entity_id = 0
+	_formula_new_world_position = draft.target_world_position
+	_handwriting_return_to_editor = false
+	_handwritten_formula_overlay.open_draft(draft, true)
+	return true
+
+
+func action_recognize_formula_clipboard(world_position: Vector2) -> bool:
+	if formula_recognition == null or _formula_ocr_overlay == null:
+		return false
+	if not ClipboardService.has_image():
+		_show_error(NotLightL10n.text("formula.ocr.error.clipboard_has_no_image"))
+		return false
+	var image: Image = ClipboardService.read_image()
+	if image == null or image.is_empty():
+		_show_error(NotLightL10n.text("formula.ocr.error.clipboard_has_no_image"))
+		return false
+	_formula_ocr_target_world = world_position if world_position != Vector2.ZERO else (_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
+	_formula_ocr_source_image = Image.create_from_data(image.get_width(), image.get_height(), image.has_mipmaps(), image.get_format(), image.get_data())
+	var request_id: String = formula_recognition.request_image(image)
+	if request_id.is_empty():
+		_formula_ocr_source_image = null
+		_show_error(NotLightL10n.text("formula.ocr.error.image_too_large"))
+		return false
+	_formula_ocr_request_id = request_id
+	_formula_ocr_overlay.open_for_image(request_id, _formula_ocr_source_image)
+	var current_status: String = formula_recognition.status_key_for_request(request_id)
+	if not current_status.is_empty():
+		_formula_ocr_overlay.set_status_key(request_id, current_status)
+	return true
+
+
+func action_text_to_formula() -> bool:
+	if _board_view == null or _formula_editor == null:
+		return false
+	var candidate: Dictionary = _board_view.get_primary_text_formula_candidate()
+	if candidate.is_empty():
+		return false
+	var interpretation: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret(str(candidate.get("text", "")))
+	if not interpretation.recognized or interpretation.latex.is_empty():
+		_show_error(NotLightL10n.text("formula.text_math.not_recognized"))
+		return false
+	_formula_edit_entity_id = 0
+	_formula_new_world_position = candidate.get("world_position", _board_view.get_pointer_world_position()) as Vector2
+	_formula_editor.open_editor({
+		"source_latex": interpretation.latex,
+		"math": interpretation.math,
+		"display_mode": FormulaStore.DEFAULT_DISPLAY_MODE,
+		"font_scale": FormulaStore.DEFAULT_FONT_SCALE,
+		"foreground": FormulaStore.DEFAULT_FOREGROUND,
+	}, true)
+	return true
+
+
+func action_adjust_selection_rotation() -> bool:
+	if session == null or _rotation_value_overlay == null or _board_view == null:
+		return false
+	if session.runtime.selection.size() != 1:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.contains(entity_id):
+		return false
+	if session.runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR:
+		return false
+	_rotation_entity_id = entity_id
+	_rotation_before_bounds = session.runtime.model.get_entity_bounds(entity_id)
+	_rotation_before_rotation = session.runtime.model.transforms.get_rotation(entity_id)
+	_rotation_value_overlay.open_value(
+		"board.rotation.title",
+		-180.0,
+		180.0,
+		1.0,
+		rad_to_deg(_rotation_before_rotation),
+		"ui.format.degrees"
+	)
+	return true
+
+
+func action_toggle_board_cursor_navigation() -> bool:
+	if _board_view == null:
+		return false
+	var enabled: bool = _board_view.toggle_cursor_navigation()
+	_refresh_board_spatial_button(enabled)
+	return true
+
+
+func action_adjust_board_zoom() -> bool:
+	if _board_view == null or _interaction_value_overlay == null:
+		return false
+	_interaction_value_target = InteractionValueTarget.BOARD_ZOOM
+	_interaction_value_original = _board_view.target_zoom()
+	_interaction_value_overlay.open_value(
+		"spatial_navigation.board_zoom_title",
+		NativeBoardView.MIN_ZOOM * 100.0,
+		NativeBoardView.MAX_ZOOM * 100.0,
+		1.0,
+		_interaction_value_original * 100.0,
+		"ui.format.percent_zero"
+	)
+	return true
+
+
+func action_adjust_selection_scale() -> bool:
+	if session == null or _interaction_value_overlay == null or session.runtime.selection.size() != 1:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.contains(entity_id) or session.runtime.model.get_entity_type(entity_id) == BoardEntityTypes.CONNECTOR:
+		return false
+	_interaction_value_target = InteractionValueTarget.BOARD_SCALE
+	_interaction_value_entity_id = entity_id
+	_interaction_value_original = 100.0
+	_interaction_value_before_bounds = session.runtime.model.get_entity_bounds(entity_id)
+	_interaction_value_before_rotation = session.runtime.model.transforms.get_rotation(entity_id)
+	_interaction_value_overlay.open_value("spatial_navigation.object_scale_title", 25.0, 400.0, 1.0, 100.0, "ui.format.percent_zero")
+	return true
+
+
+func action_move_selection_spatial() -> bool:
+	if _board_view == null or _board_spatial_move_overlay == null or not _board_view.can_spatial_move_selection():
+		return false
+	if not _board_view.begin_spatial_move():
+		return false
+	_board_spatial_move_overlay.open_overlay()
+	return true
+
+
+func action_board_media_toggle_playback() -> bool:
+	if session == null or session.runtime.selection.size() != 1:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	var type_id: StringName = session.runtime.model.get_entity_type(entity_id)
+	if type_id == BoardEntityTypes.VIDEO and _video_player_pool != null:
+		return _video_player_pool.toggle_playback(entity_id, session.runtime.model.videos.get_asset_id(entity_id))
+	if type_id == BoardEntityTypes.AUDIO and _audio_player_pool != null:
+		return _audio_player_pool.toggle_playback(entity_id, session.runtime.model.audios.get_asset_id(entity_id))
+	return false
+
+
+func action_board_media_toggle_repeat() -> bool:
+	if session == null or session.runtime.selection.size() != 1:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.contains(entity_id):
+		return false
+	var type_id: StringName = session.runtime.model.get_entity_type(entity_id)
+	if type_id == BoardEntityTypes.VIDEO and session.runtime.model.videos.contains(entity_id):
+		var flags: int = session.runtime.model.videos.get_flags(entity_id)
+		var enabled: bool = (flags & VideoStore.FLAG_LOOP) == 0
+		if _video_player_pool != null and _video_player_pool.is_active(entity_id):
+			return _video_player_pool.set_repeat_enabled(entity_id, enabled)
+		flags = (flags | VideoStore.FLAG_LOOP) if enabled else (flags & ~VideoStore.FLAG_LOOP)
+		return session.runtime.model.videos.set_flags(entity_id, flags)
+	if type_id == BoardEntityTypes.AUDIO and session.runtime.model.audios.contains(entity_id):
+		var audio_flags: int = session.runtime.model.audios.get_flags(entity_id)
+		var audio_enabled: bool = (audio_flags & AudioStore.FLAG_LOOP) == 0
+		if _audio_player_pool != null and _audio_player_pool.is_active(entity_id):
+			return _audio_player_pool.set_repeat_enabled(entity_id, audio_enabled)
+		audio_flags = (audio_flags | AudioStore.FLAG_LOOP) if audio_enabled else (audio_flags & ~AudioStore.FLAG_LOOP)
+		return session.runtime.model.audios.set_flags(entity_id, audio_flags)
+	return false
+
+
+func action_board_media_adjust_seek() -> bool:
+	return _open_board_media_value(true)
+
+
+func action_board_media_adjust_volume() -> bool:
+	return _open_board_media_value(false)
+
+
+func action_board_media_toggle_fullscreen() -> bool:
+	if session == null or session.runtime.selection.size() != 1 or _video_player_pool == null:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.videos.contains(entity_id):
+		return false
+	if not _video_player_pool.is_active(entity_id):
+		var asset_id: String = session.runtime.model.videos.get_asset_id(entity_id)
+		if asset_id.is_empty() or not _video_player_pool.activate(entity_id, asset_id):
+			return false
+	return _video_player_pool.toggle_expanded(entity_id)
+
+
+func action_board_media_close_player() -> bool:
+	if session == null or session.runtime.selection.size() != 1:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.contains(entity_id):
+		return false
+	var type_id: StringName = session.runtime.model.get_entity_type(entity_id)
+	if type_id == BoardEntityTypes.VIDEO and _video_player_pool != null and _video_player_pool.is_active(entity_id):
+		_video_player_pool.deactivate(entity_id)
+		_refresh_context_toolbars()
+		return true
+	if type_id == BoardEntityTypes.AUDIO and _audio_player_pool != null and _audio_player_pool.is_active(entity_id):
+		_audio_player_pool.deactivate(entity_id)
+		_refresh_context_toolbars()
+		return true
+	return false
+
+
+func action_board_pdf_previous() -> bool:
+	var entity_id: int = _selected_pdf_id()
+	if entity_id <= 0 or session == null:
+		return false
+	_show_pdf_page(session.runtime.model.pdfs.get_page_index(entity_id) - 1)
+	return true
+
+
+func action_board_pdf_next() -> bool:
+	var entity_id: int = _selected_pdf_id()
+	if entity_id <= 0 or session == null:
+		return false
+	_show_pdf_page(session.runtime.model.pdfs.get_page_index(entity_id) + 1)
+	return true
+
+
+func action_board_pdf_adjust_page() -> bool:
+	var entity_id: int = _selected_pdf_id()
+	if entity_id <= 0 or session == null or _interaction_value_overlay == null:
+		return false
+	var count: int = session.runtime.model.pdfs.get_page_count(entity_id)
+	if count <= 1:
+		return false
+	_interaction_value_target = InteractionValueTarget.PDF_PAGE
+	_interaction_value_entity_id = entity_id
+	_interaction_value_before_pdf_page = session.runtime.model.pdfs.get_page_index(entity_id)
+	_interaction_value_original = float(_interaction_value_before_pdf_page + 1)
+	_interaction_value_overlay.open_value("board.media.pdf_page_title", 1.0, float(count), 1.0, _interaction_value_original, "ui.format.integer")
+	return true
+
+
+func _open_board_media_value(seek: bool) -> bool:
+	if session == null or session.runtime.selection.size() != 1 or _interaction_value_overlay == null:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	var type_id: StringName = session.runtime.model.get_entity_type(entity_id)
+	var duration: float = 0.0
+	var current: float = 0.0
+	if type_id == BoardEntityTypes.VIDEO and _video_player_pool != null and _video_player_pool.is_active(entity_id):
+		duration = _video_player_pool.playback_duration(entity_id)
+		current = _video_player_pool.playback_position(entity_id) if seek else _video_player_pool.volume_normalized(entity_id) * 100.0
+		_interaction_value_target = InteractionValueTarget.VIDEO_SEEK if seek else InteractionValueTarget.VIDEO_VOLUME
+	elif type_id == BoardEntityTypes.AUDIO and _audio_player_pool != null and _audio_player_pool.is_active(entity_id):
+		duration = _audio_player_pool.playback_duration(entity_id)
+		current = _audio_player_pool.playback_position(entity_id) if seek else _audio_player_pool.volume_normalized(entity_id) * 100.0
+		_interaction_value_target = InteractionValueTarget.AUDIO_SEEK if seek else InteractionValueTarget.AUDIO_VOLUME
+	else:
+		return false
+	_interaction_value_entity_id = entity_id
+	_interaction_value_original = current
+	if seek:
+		if duration <= 0.01:
+			_reset_interaction_value_target()
+			return false
+		_interaction_value_overlay.open_media_time("board.media.seek_title", duration, current, 0.25)
+	else:
+		_interaction_value_overlay.open_value("board.media.volume_title", 0.0, 100.0, 1.0, current, "ui.format.percent_zero")
+	return true
+
+
+func action_formula_open_reference(spatial_mode: bool = true) -> bool:
+	if _formula_editor == null or not _formula_editor.visible or _latex_reference_panel == null:
+		return false
+	_latex_reference_panel.toggle(spatial_mode)
+	return true
+
+
+func action_formula_open_handwriting() -> bool:
+	if _formula_editor == null or not _formula_editor.visible:
+		return false
+	_on_formula_editor_handwriting_requested()
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open()
+
+
+func action_handwriting_commit() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_commit()
+
+
+func action_handwriting_recognize() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_recognize()
+
+
+func action_handwriting_undo_stroke() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_undo_stroke()
+
+
+func action_handwriting_clear() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_clear()
+
+
+func action_handwriting_toggle_reference() -> bool:
+	if _handwritten_formula_overlay == null or not _handwritten_formula_overlay.is_open() or _latex_reference_panel == null:
+		return false
+	if _latex_reference_panel.is_open() and _latex_reference_panel.is_compact_mode():
+		_latex_reference_panel.close()
+		return true
+	_update_formula_companion_layout(true)
+	_latex_reference_panel.open_compact()
+	_update_formula_companion_layout()
+	return true
+
+
+func action_handwriting_focus_source() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_focus_source()
+
+
+func action_handwriting_toggle_disposition() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_toggle_disposition()
+
+
+func action_handwriting_cancel() -> bool:
+	return _handwritten_formula_overlay != null and _handwritten_formula_overlay.action_cancel()
+
+
+func action_formula_reference_insert_current() -> bool:
+	return _latex_reference_panel != null and _latex_reference_panel.activate_current_entry()
+
+
+func action_formula_reference_focus_search() -> bool:
+	return _latex_reference_panel != null and _latex_reference_panel.focus_search()
+
+
+func action_formula_reference_close() -> bool:
+	if _latex_reference_panel == null or not _latex_reference_panel.is_open():
+		return false
+	_latex_reference_panel.close()
+	return true
+
+
+func action_formula_reference_toggle_mode() -> bool:
+	return _latex_reference_panel != null and _latex_reference_panel.toggle_mode()
+
+
+func action_formula_paste_as_text() -> bool:
+	return _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.request_paste_as_text()
+
+
+func action_formula_paste_direct() -> bool:
+	return _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.request_paste_as_formula()
+
+
+func action_formula_paste_edit() -> bool:
+	return _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.request_edit_formula()
+
+
+func action_formula_paste_cancel() -> bool:
+	return _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.request_cancel()
+
+
+func action_formula_apply() -> bool:
+	return _formula_editor != null and _formula_editor.action_apply()
+
+
+func action_formula_cancel() -> bool:
+	return _formula_editor != null and _formula_editor.action_cancel()
+
+
+func action_formula_recognize_clipboard() -> bool:
+	return _formula_editor != null and _formula_editor.action_recognize_clipboard()
+
+
+func action_formula_copy_latex() -> bool:
+	if _formula_editor != null and _formula_editor.visible:
+		return _formula_editor.action_copy_latex()
+	return _copy_selected_formula_latex_action()
+
+
+func action_formula_focus_source() -> bool:
+	if _formula_editor != null and _formula_editor.visible:
+		return _formula_editor.action_focus_source()
+	var entity_id: int = _selected_formula_id()
+	if entity_id <= 0:
+		return false
+	_on_formula_edit_requested(entity_id)
+	return _formula_editor != null and _formula_editor.visible
+
+
+func action_formula_set_display_mode(mode: int) -> bool:
+	if _formula_editor != null and _formula_editor.visible:
+		return _formula_editor.action_set_display_mode(mode)
+	return _change_selected_formula_mode(mode)
+
+
+func action_formula_open_color() -> bool:
+	if _formula_editor != null and _formula_editor.visible:
+		return _formula_editor.action_open_color_picker()
+	var entity_id: int = _selected_formula_id()
+	if session == null or entity_id <= 0:
+		return false
+	var anchor: Rect2 = _text_toolbar_anchor
+	if not anchor.has_area():
+		anchor = Rect2(get_viewport().get_mouse_position(), Vector2.ONE)
+	_open_formula_object_color_popover(anchor, session.runtime.model.formulas.get_foreground(entity_id))
+	return _color_popover != null and _color_popover.visible
+
+
+func action_formula_adjust_scale() -> bool:
+	if _formula_value_overlay == null:
+		return false
+	_reset_formula_scale_target()
+	if _formula_editor != null and _formula_editor.visible:
+		_formula_scale_target = FormulaScaleTarget.EDITOR
+		_formula_scale_original = _formula_editor.get_scale_value()
+	else:
+		var entity_id: int = _selected_formula_id()
+		if session == null or entity_id <= 0:
+			return false
+		_formula_scale_target = FormulaScaleTarget.SELECTED_FORMULA
+		_formula_scale_entity_id = entity_id
+		_formula_scale_before_record = session.runtime.model.formulas.get_record(entity_id).duplicate(true)
+		_formula_scale_original = float(_formula_scale_before_record.get("font_scale", FormulaStore.DEFAULT_FONT_SCALE))
+	_formula_value_overlay.open_value(
+		"formula.editor.scale",
+		FormulaStore.MIN_FONT_SCALE,
+		FormulaStore.MAX_FONT_SCALE,
+		0.05,
+		_formula_scale_original,
+		"ui.format.scale_two_decimals"
+	)
+	return true
+
+
+func action_import_image(world_position: Vector2) -> bool:
+	if _image_import_dialog == null:
+		return false
+	_image_import_target_world = world_position
+	_image_import_dialog.popup_centered_ratio(0.72)
+	return true
+
+
+func action_import_pdf(world_position: Vector2) -> bool:
+	if _pdf_import_dialog == null:
+		return false
+	_pdf_import_target_world = world_position
+	_pdf_import_dialog.popup_centered_ratio(0.72)
+	return true
+
+
+func action_import_video(world_position: Vector2) -> bool:
+	if _video_import_dialog == null:
+		return false
+	_video_import_target_world = world_position
+	_video_import_dialog.popup_centered_ratio(0.72)
+	return true
+
+
+func action_import_audio(world_position: Vector2) -> bool:
+	if _audio_import_dialog == null:
+		return false
+	_audio_import_target_world = world_position
+	_audio_import_dialog.popup_centered_ratio(0.72)
+	return true
+
+
+func action_record_voice(world_position: Vector2) -> bool:
+	if voice_recording == null:
+		return false
+	_voice_record_target_world = world_position
+	_voice_record_has_explicit_target = true
+	_toggle_voice_recording()
+	return true
+
+
+func action_paste(world_position: Vector2) -> bool:
+	_paste_from_system_clipboard_at(world_position)
+	return true
+
+
+func action_open_clipboard_history(world_position: Vector2) -> bool:
+	if _clipboard_history_overlay == null or _board_view == null:
+		return false
+	ClipboardService.capture_current()
+	var target: Vector2 = world_position if world_position != Vector2.ZERO else _board_view.get_pointer_world_position()
+	return _clipboard_history_overlay.open_history(ClipboardService.history_snapshot(), target)
+
+
+func action_copy_selection() -> bool:
+	return _copy_selection_semantic()
+
+
+func action_copy_objects() -> bool:
+	return _board_view != null and _board_view.copy_selection()
+
+
+func action_copy_primary_latex() -> bool:
+	if session == null:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	if entity_id <= 0 or not session.runtime.model.formulas.contains(entity_id):
+		return false
+	ClipboardService.copy_text(session.runtime.model.formulas.get_source(entity_id))
+	return true
+
+
+func action_copy_primary_sha256() -> bool:
+	if session == null or asset_library == null:
+		return false
+	var entity_id: int = session.runtime.selection.primary_id
+	var asset_id: String = _asset_id_for_board_entity(entity_id)
+	if asset_id.is_empty():
+		return false
+	var asset: Dictionary = asset_library.get_asset(asset_id)
+	var hash_sha256: String = str(asset.get("hash_sha256", "")).strip_edges().to_lower()
+	if hash_sha256.is_empty():
+		return false
+	return ClipboardService.copy_text(hash_sha256)
+
+
+func action_duplicate_selection() -> bool:
+	return _board_view != null and _board_view.duplicate_selection()
+
+
+func action_delete_selection() -> bool:
+	if _board_view == null or session == null or session.runtime.selection.size() <= 0:
+		return false
+	_board_view.delete_selection()
+	return true
+
+
+func action_back_to_hub() -> bool:
+	back_requested.emit()
+	return true
+
+
+func show_action_error(localized_message_key: String, values: Dictionary = {}) -> void:
+	if localized_message_key.is_empty():
+		return
+	_show_error(NotLightL10n.text(localized_message_key, values))
+
+
 func _input(event: InputEvent) -> void:
+	if _formula_ocr_overlay != null and _formula_ocr_overlay.is_open():
+		if event is InputEventKey:
+			var overlay_key: InputEventKey = event as InputEventKey
+			if overlay_key.pressed and not overlay_key.echo and overlay_key.keycode == KEY_ESCAPE:
+				_on_formula_ocr_cancel_requested(_formula_ocr_overlay.active_request_id())
+				get_viewport().set_input_as_handled()
+		return
+	# Modal value overlays own their input completely. Do this before Formula
+	# Editor shortcuts and before the global Pie gets a chance to open: otherwise
+	# Space intended for value confirmation can be stolen by another interaction
+	# layer, and Esc can accidentally close the whole Formula Editor.
+	if _formula_value_overlay != null and _formula_value_overlay.is_open():
+		return
+	if _drawing_value_overlay != null and _drawing_value_overlay.is_open():
+		return
+	if _rotation_value_overlay != null and _rotation_value_overlay.is_open():
+		return
+	# The LaTeX reference owns only explicit navigation/Escape. Space deliberately
+	# stays unconsumed so AppRoot can open the reference-specific semantic Pie; a
+	# hovered entry is merely context until the player chooses Insert.
+	if _latex_reference_panel != null and _latex_reference_panel.is_open():
+		if _latex_reference_panel.handle_input(event):
+			get_viewport().set_input_as_handled()
+			return
+	if _formula_editor != null and _formula_editor.visible and event is InputEventKey:
+		var formula_key: InputEventKey = event as InputEventKey
+		if formula_key.pressed and not formula_key.echo:
+			var formula_command: bool = formula_key.ctrl_pressed or formula_key.meta_pressed
+			if formula_key.keycode == KEY_ESCAPE:
+				_formula_editor.action_cancel()
+				get_viewport().set_input_as_handled()
+				return
+			if formula_command and formula_key.keycode == KEY_ENTER:
+				_formula_editor.action_apply()
+				get_viewport().set_input_as_handled()
+				return
+			if formula_command and formula_key.alt_pressed and formula_key.keycode == KEY_V:
+				_formula_editor.action_recognize_clipboard()
+				get_viewport().set_input_as_handled()
+				return
+	if _clipboard_history_overlay != null and _clipboard_history_overlay.is_open():
+		return
+	if _command_history_overlay != null and _command_history_overlay.is_open():
+		if _command_history_overlay.handle_input(event):
+			get_viewport().set_input_as_handled()
+		return
+	if _handle_history_hold_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _asset_preview != null and _asset_preview.visible:
 		return
 	# Ctrl/Command+F is a board-level shortcut and must win even when an inline
 	# text editor or LineEdit currently owns GUI focus. _input runs before the GUI
-	# consumes text-editing shortcuts; every other key stays on the normal path.
+	# consumes text-editing shortcuts. Other board commands use the ownership guard below.
 	if event is not InputEventKey:
 		return
 	var key_event: InputEventKey = event as InputEventKey
 	if not key_event.pressed or key_event.echo:
 		return
-	if (key_event.ctrl_pressed or key_event.meta_pressed) and key_event.keycode == KEY_F:
+	if (key_event.ctrl_pressed or key_event.meta_pressed) and _physical_keycode(key_event) == KEY_F:
 		_toggle_board_search()
 		get_viewport().set_input_as_handled()
+		return
+	if _handle_board_keyboard_shortcut(key_event):
+		get_viewport().set_input_as_handled()
+
+
+func _handle_board_keyboard_shortcut(event: InputEventKey) -> bool:
+	# Capture only when the board owns input. GUI text editing and modal/pie
+	# workspaces retain their own undo and keyboard semantics.
+	if not is_visible_in_tree() or session == null or _board_view == null:
+		return false
+	if _board_view.is_spatial_input_suspended() or _active_text_input_has_focus() or _board_view.is_text_editor_active():
+		return false
+	if event.alt_pressed:
+		return false
+	var key: Key = _physical_keycode(event)
+	var command: bool = event.ctrl_pressed or event.meta_pressed
+	if command:
+		# Prefer explicit Latin layout keys (e.g. QWERTZ), otherwise use the
+		# physical position so Cyrillic keyboard layouts work as well.
+		if event.keycode == KEY_Z or event.keycode == KEY_Y:
+			key = event.keycode
+		if key == KEY_Z:
+			if event.shift_pressed:
+				action_redo()
+			else:
+				action_undo()
+			return true
+		if key == KEY_Y:
+			action_redo()
+			return true
+		return false
+	if event.shift_pressed:
+		return false
+	match key:
+		KEY_V, KEY_1:
+			_set_active_tool(BoardToolController.TOOL_SELECT)
+		KEY_H, KEY_2:
+			_last_text_tap_msec = -100000
+			_set_active_tool(BoardToolController.TOOL_HAND)
+		KEY_T:
+			_handle_text_shortcut()
+		KEY_3:
+			_last_text_tap_msec = -100000
+			_set_active_tool(BoardToolController.TOOL_TEXT)
+		KEY_B, KEY_4:
+			_set_active_tool(BoardToolController.TOOL_DRAW)
+		KEY_M, KEY_5:
+			_set_active_tool(BoardToolController.TOOL_FORMULA)
+		_:
+			return false
+	return true
+
+
+func _handle_history_hold_input(event: InputEvent) -> bool:
+	if event is not InputEventKey:
+		return false
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event.ctrl_pressed or key_event.meta_pressed or key_event.alt_pressed:
+		return false
+	var physical_key: Key = _physical_keycode(key_event)
+	if physical_key != KEY_Z and physical_key != KEY_Y:
+		return false
+	if _active_text_input_has_focus():
+		return false
+	if key_event.pressed:
+		if key_event.echo:
+			return true
+		if not _can_open_command_history_overlay():
+			return false
+		_history_hold_keycode = physical_key
+		_history_hold_key_down = true
+		if _history_hold_timer != null:
+			_history_hold_timer.start(HISTORY_HOLD_SECONDS)
+		return true
+	if _history_hold_key_down and physical_key == _history_hold_keycode:
+		_history_hold_key_down = false
+		_history_hold_keycode = KEY_NONE
+		if _history_hold_timer != null:
+			_history_hold_timer.stop()
+		return true
+	return false
+
+
+func _physical_keycode(event: InputEventKey) -> Key:
+	return event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
+
+
+func _active_text_input_has_focus() -> bool:
+	var focused: Control = get_viewport().gui_get_focus_owner()
+	if focused == null or not focused.is_inside_tree() or not focused.is_visible_in_tree():
+		return false
+	return focused is LineEdit or focused is TextEdit
+
+
+func _can_open_command_history_overlay() -> bool:
+	if session == null or _board_view == null:
+		return false
+	if _asset_preview != null and _asset_preview.visible:
+		return false
+	if _notes_workspace != null and _notes_workspace.visible:
+		return false
+	# Settings is a first-class Pie context; do not block the global interaction
+	# layer merely because that overlay is visible.
+	if _formula_editor != null and _formula_editor.visible:
+		return false
+	if _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.visible:
+		return false
+	if _library_drawer_open or _module_picker_open:
+		return false
+	if _board_search_panel != null and _board_search_panel.is_open():
+		return false
+	return true
+
+
+func _on_history_hold_timeout() -> void:
+	if not _history_hold_key_down or _command_history_overlay == null or session == null:
+		return
+	var direction: CommandHistoryOverlay.Direction = CommandHistoryOverlay.Direction.UNDO if _history_hold_keycode == KEY_Z else CommandHistoryOverlay.Direction.REDO
+	var labels: PackedStringArray = (
+		session.runtime.commands.get_recent_undo_labels(HISTORY_VISIBLE_COMMANDS)
+		if direction == CommandHistoryOverlay.Direction.UNDO
+		else session.runtime.commands.get_recent_redo_labels(HISTORY_VISIBLE_COMMANDS)
+	)
+	if labels.is_empty():
+		return
+	_board_view.commit_active_editor()
+	_command_history_overlay.open_history(direction, labels)
+
+
+func _on_history_steps_committed(direction: CommandHistoryOverlay.Direction, steps: int) -> void:
+	_history_hold_key_down = false
+	_history_hold_keycode = KEY_NONE
+	if _history_hold_timer != null:
+		_history_hold_timer.stop()
+	if session == null or _board_view == null:
+		return
+	_board_view.commit_active_editor()
+	var count: int = clampi(steps, 1, HISTORY_VISIBLE_COMMANDS)
+	for _index: int in range(count):
+		var succeeded: bool = session.undo() if direction == CommandHistoryOverlay.Direction.UNDO else session.redo()
+		if not succeeded:
+			break
+
+
+func _on_history_overlay_cancelled() -> void:
+	_history_hold_key_down = false
+	_history_hold_keycode = KEY_NONE
+	if _history_hold_timer != null:
+		_history_hold_timer.stop()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _asset_preview != null and _asset_preview.visible:
 		return
 	if _notes_workspace != null and _notes_workspace.visible:
+		return
+	if _spatial_library != null and _spatial_library.is_open():
 		return
 	if event is not InputEventKey:
 		return
@@ -389,8 +2153,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_board_view.copy_selection()
 		get_viewport().set_input_as_handled()
 		return
+	if command_modifier and key_event.alt_pressed and key_event.keycode == KEY_V:
+		action_recognize_formula_clipboard(_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
+		get_viewport().set_input_as_handled()
+		return
 	if command_modifier and key_event.keycode == KEY_V:
-		_paste_from_system_clipboard()
+		if key_event.shift_pressed:
+			action_open_clipboard_history(_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
+		else:
+			_paste_from_system_clipboard()
 		get_viewport().set_input_as_handled()
 		return
 	if command_modifier and key_event.keycode == KEY_D:
@@ -401,37 +2172,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_save_now()
 		get_viewport().set_input_as_handled()
 		return
-	if command_modifier and key_event.keycode == KEY_Z:
-		_board_view.commit_active_editor()
-		if session != null:
-			if key_event.shift_pressed:
-				session.redo()
-			else:
-				session.undo()
-		get_viewport().set_input_as_handled()
-		return
-	if command_modifier and key_event.keycode == KEY_Y:
-		_board_view.commit_active_editor()
-		if session != null:
-			session.redo()
-		get_viewport().set_input_as_handled()
-		return
 	if not command_modifier:
 		match key_event.keycode:
 			KEY_L:
 				_set_library_drawer_open(not _library_drawer_open)
 			KEY_N:
 				_open_notes_browser()
-			KEY_V, KEY_1:
-				_set_active_tool(BoardToolController.TOOL_SELECT)
-			KEY_H, KEY_2:
-				_set_active_tool(BoardToolController.TOOL_HAND)
-			KEY_T, KEY_3:
-				_set_active_tool(BoardToolController.TOOL_TEXT)
-			KEY_B, KEY_4:
-				_set_active_tool(BoardToolController.TOOL_DRAW)
-			KEY_M, KEY_5:
-				_set_active_tool(BoardToolController.TOOL_FORMULA)
 			KEY_I:
 				_open_image_import_dialog()
 			KEY_F:
@@ -440,6 +2186,17 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_:
 				return
 		get_viewport().set_input_as_handled()
+
+
+func _handle_text_shortcut() -> void:
+	var now_msec: int = Time.get_ticks_msec()
+	var is_double_tap: bool = now_msec - _last_text_tap_msec <= TEXT_DOUBLE_TAP_MSEC
+	_set_active_tool(BoardToolController.TOOL_TEXT)
+	if is_double_tap and _board_view != null:
+		_last_text_tap_msec = -100000
+		_board_view.create_text_block_at(_board_view.get_pointer_world_position(), true)
+	else:
+		_last_text_tap_msec = now_msec
 
 
 func _build_ui() -> void:
@@ -454,6 +2211,7 @@ func _build_ui() -> void:
 	_board_view.video_open_requested.connect(_open_board_video)
 	_board_view.audio_open_requested.connect(_open_board_audio)
 	_board_view.formula_create_requested.connect(_on_formula_create_requested)
+	_board_view.drawing_started.connect(_on_drawing_started)
 	_board_view.formula_edit_requested.connect(_on_formula_edit_requested)
 	_board_view.module_open_requested.connect(_on_module_open_requested)
 	_board_view.note_open_requested.connect(_open_board_note)
@@ -475,16 +2233,37 @@ func _build_ui() -> void:
 	_build_audio_context_toolbar()
 	_build_stroke_context_toolbar()
 	_build_formula_context_toolbar()
+	_build_formula_computation_result_panel()
 	_build_drawing_palette()
 	_build_color_popover()
 	_build_formula_editor_panel()
+	_build_latex_reference_panel()
 	_build_status_controls()
 	_build_hint()
 	_build_video_player()
 	_build_audio_player()
 	_build_voice_recording_panel()
+	_feed = VideoFeedOverlay.new()
+	_feed.closed.connect(_on_feed_closed)
+	_feed.info_requested.connect(_show_info)
+	_feed.error_requested.connect(_show_error)
+	_feed.place_resource_requested.connect(_on_extracted_resource_place_requested)
+	add_child(_feed)
+	_spatial_library = SpatialResourceLibraryOverlay.new()
+	_spatial_library.closed.connect(_on_spatial_library_closed)
+	_spatial_library.asset_preview_requested.connect(_open_asset_preview)
+	_spatial_library.error_requested.connect(_show_error)
+	add_child(_spatial_library)
+	_resource_graph = ResourceGraphOverlay.new()
+	_resource_graph.closed.connect(_on_resource_graph_closed)
+	_resource_graph.asset_preview_requested.connect(_open_asset_preview)
+	_resource_graph.error_requested.connect(_show_error)
+	add_child(_resource_graph)
 	_asset_preview = AssetPreviewOverlay.new()
 	_asset_preview.closed.connect(_on_asset_preview_closed)
+	_asset_preview.info_requested.connect(_show_info)
+	_asset_preview.error_requested.connect(_show_error)
+	_asset_preview.place_resource_requested.connect(_on_extracted_resource_place_requested)
 	add_child(_asset_preview)
 	_notes_workspace = NoteWorkspaceOverlay.new()
 	_notes_workspace.closed.connect(_on_notes_workspace_closed)
@@ -492,10 +2271,109 @@ func _build_ui() -> void:
 	_notes_workspace.note_workspace_insert_requested.connect(_place_note_workspace_from_workspace)
 	_notes_workspace.error_requested.connect(_show_error)
 	_notes_workspace.asset_preview_requested.connect(_open_asset_preview)
+	_notes_workspace.video_extract_requested.connect(_on_note_video_extract_requested)
 	add_child(_notes_workspace)
+	_bind_spatial_input_ownership_control(_library_drawer)
+	_bind_spatial_input_ownership_control(_module_picker)
+	_bind_spatial_input_ownership_control(_board_search_panel)
+	_bind_spatial_input_ownership_control(_color_popover)
+	_bind_spatial_input_ownership_control(_formula_editor)
+	_bind_spatial_input_ownership_control(_latex_reference_panel)
+	_bind_spatial_input_ownership_control(_feed)
+	_bind_spatial_input_ownership_control(_spatial_library)
+	_bind_spatial_input_ownership_control(_resource_graph)
+	_bind_spatial_input_ownership_control(_asset_preview)
+	_bind_spatial_input_ownership_control(_notes_workspace)
+	call_deferred("_sync_spatial_input_ownership")
+
+
+
+
+func set_global_spatial_input_suspended(suspended: bool) -> void:
+	if _global_spatial_input_suspended == suspended:
+		return
+	_global_spatial_input_suspended = suspended
+	_sync_spatial_input_ownership()
+
+
+func _bind_spatial_input_ownership_control(control: Control) -> void:
+	if control == null:
+		return
+	if not control.visibility_changed.is_connected(_sync_spatial_input_ownership):
+		control.visibility_changed.connect(_sync_spatial_input_ownership)
+
+
+func _bind_spatial_input_ownership_window(window: Window) -> void:
+	if window == null:
+		return
+	if not window.visibility_changed.is_connected(_sync_spatial_input_ownership):
+		window.visibility_changed.connect(_sync_spatial_input_ownership)
+
+
+func _sync_spatial_input_ownership() -> void:
+	# Cursor-driven spatial movement is an input mode, not background animation.
+	# Only the uppermost interactive surface may sample pointer position; otherwise a
+	# board/graph/library can drift while the same cursor is being used in an overlay.
+	var formula_reference_open: bool = _latex_reference_panel != null and _latex_reference_panel.is_open()
+	var formula_paste_open: bool = _possible_formula_paste_dialog != null and _possible_formula_paste_dialog.visible
+	var formula_editor_open: bool = _formula_editor != null and _formula_editor.visible
+	var feed_open: bool = _feed != null and _feed.is_open()
+	var settings_open: bool = _settings_dialog != null and _settings_dialog.visible
+	var search_open: bool = _board_search_panel != null and _board_search_panel.is_open()
+	var formula_ocr_open: bool = _formula_ocr_overlay != null and _formula_ocr_overlay.is_open()
+	var handwriting_open: bool = _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open()
+	var spatial_move_open: bool = _board_spatial_move_overlay != null and _board_spatial_move_overlay.is_open()
+	var value_overlay_open: bool = (
+		(_drawing_value_overlay != null and _drawing_value_overlay.is_open())
+		or (_formula_value_overlay != null and _formula_value_overlay.is_open())
+		or (_rotation_value_overlay != null and _rotation_value_overlay.is_open())
+		or (_interaction_value_overlay != null and _interaction_value_overlay.is_open())
+	)
+	var transient_overlay_open: bool = (
+		(_command_history_overlay != null and _command_history_overlay.visible)
+		or (_clipboard_history_overlay != null and _clipboard_history_overlay.visible)
+		or (_color_popover != null and _color_popover.visible)
+		or (_formula_compute_panel != null and _formula_compute_panel.visible)
+		or (_microphone_permission_dialog != null and _microphone_permission_dialog.visible)
+		or (_voice_record_panel != null and _voice_record_panel.visible)
+	)
+	var global_modal_open: bool = _global_spatial_input_suspended or feed_open or formula_reference_open or formula_paste_open or formula_editor_open or settings_open or search_open or formula_ocr_open or handwriting_open or spatial_move_open or value_overlay_open or transient_overlay_open
+	var preview_open: bool = _asset_preview != null and _asset_preview.visible
+	var notes_open: bool = _notes_workspace != null and _notes_workspace.visible
+	var graph_open: bool = _resource_graph != null and _resource_graph.is_open()
+	var spatial_open: bool = _spatial_library != null and _spatial_library.is_open()
+	var library_surface_visible: bool = _library_drawer != null and _library_drawer.visible
+	var module_surface_visible: bool = _module_picker != null and _module_picker.visible
+
+	var notes_owns_pointer: bool = notes_open and not preview_open and not global_modal_open
+	var graph_owns_pointer: bool = graph_open and not notes_open and not preview_open and not global_modal_open
+	var spatial_owns_pointer: bool = spatial_open and not graph_open and not notes_open and not preview_open and not global_modal_open
+	var library_owns_pointer: bool = _library_drawer_open and library_surface_visible and not spatial_open and not graph_open and not notes_open and not preview_open and not global_modal_open
+	var modules_own_pointer: bool = _module_picker_open and module_surface_visible and not spatial_open and not graph_open and not notes_open and not preview_open and not global_modal_open
+
+	if _board_view != null:
+		var board_blocked: bool = global_modal_open or preview_open or notes_open or graph_open or spatial_open or library_surface_visible or module_surface_visible
+		_board_view.set_spatial_input_suspended(board_blocked)
+	if _spatial_library != null and spatial_open:
+		_spatial_library.set_navigation_suspended(not spatial_owns_pointer)
+	if _resource_graph != null and graph_open:
+		_resource_graph.set_navigation_suspended(not graph_owns_pointer)
+	if _notes_workspace != null:
+		_notes_workspace.set_spatial_input_suspended(not notes_owns_pointer)
+	if _latex_reference_panel != null:
+		_latex_reference_panel.set_spatial_input_suspended(_global_spatial_input_suspended)
+	if _asset_view != null:
+		_asset_view.set_spatial_input_suspended(not library_owns_pointer)
+	if _module_picker != null:
+		_module_picker.set_spatial_input_suspended(not modules_own_pointer)
 
 
 func _open_asset_preview(asset_id: String) -> void:
+	var sequence: PackedStringArray = _library_preview_sequence(asset_id)
+	if _spatial_library != null and _spatial_library.is_open():
+		_spatial_library.set_navigation_suspended(true)
+	if _resource_graph != null and _resource_graph.is_open():
+		_resource_graph.set_navigation_suspended(true)
 	if asset_library != null:
 		var asset: Dictionary = asset_library.get_asset(asset_id)
 		if int(asset.get("kind", AssetKinds.OTHER)) == AssetKinds.NOTE:
@@ -503,13 +2381,51 @@ func _open_asset_preview(asset_id: String) -> void:
 			return
 	if _asset_preview == null:
 		return
-	_asset_preview.open_asset(asset_id)
+	if sequence.has(asset_id):
+		_asset_preview.open_asset_with_sequence(asset_id, sequence)
+	else:
+		_asset_preview.open_asset(asset_id)
 	if _asset_preview.visible:
 		_board_view.set_process_unhandled_key_input(false)
 
 
+func _library_preview_sequence(asset_id: String) -> PackedStringArray:
+	if _spatial_library != null and _spatial_library.is_open():
+		return _spatial_library.get_preview_sequence_ids()
+	if (_resource_graph != null and _resource_graph.is_open()) or (_notes_workspace != null and _notes_workspace.visible):
+		return PackedStringArray()
+	if _library_drawer_open and _asset_view != null:
+		return _asset_view.get_preview_sequence_ids()
+	return PackedStringArray()
+
+
+func _on_feed_closed() -> void:
+	_sync_spatial_input_ownership()
+	if _board_view != null and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible) and (_spatial_library == null or not _spatial_library.is_open()) and (_resource_graph == null or not _resource_graph.is_open()):
+		_board_view.set_process_unhandled_key_input(true)
+
+
 func _on_asset_preview_closed() -> void:
-	if _board_view != null and (_notes_workspace == null or not _notes_workspace.visible):
+	if _spatial_library != null and _spatial_library.is_open():
+		var notes_still_open: bool = _notes_workspace != null and _notes_workspace.visible
+		_spatial_library.set_navigation_suspended(notes_still_open)
+	if _resource_graph != null and _resource_graph.is_open():
+		var notes_still_open_graph: bool = _notes_workspace != null and _notes_workspace.visible
+		_resource_graph.set_navigation_suspended(notes_still_open_graph)
+	if _board_view != null and (_notes_workspace == null or not _notes_workspace.visible) and (_spatial_library == null or not _spatial_library.is_open()) and (_resource_graph == null or not _resource_graph.is_open()):
+		_board_view.set_process_unhandled_key_input(true)
+
+
+func _on_spatial_library_closed() -> void:
+	if _board_view != null and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible) and (_resource_graph == null or not _resource_graph.is_open()):
+		_board_view.set_process_unhandled_key_input(true)
+
+
+func _on_resource_graph_closed() -> void:
+	if _spatial_library != null and _spatial_library.is_open():
+		var upper_modal_open: bool = (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible)
+		_spatial_library.set_navigation_suspended(upper_modal_open)
+	if _board_view != null and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible) and (_spatial_library == null or not _spatial_library.is_open()):
 		_board_view.set_process_unhandled_key_input(true)
 
 
@@ -555,7 +2471,13 @@ func _open_board_note(note_id: String, entity_id: int) -> void:
 
 
 func _on_notes_workspace_closed() -> void:
-	if _board_view != null and (_asset_preview == null or not _asset_preview.visible):
+	if _spatial_library != null and _spatial_library.is_open():
+		var preview_still_open: bool = _asset_preview != null and _asset_preview.visible
+		_spatial_library.set_navigation_suspended(preview_still_open)
+	if _resource_graph != null and _resource_graph.is_open():
+		var preview_still_open_graph: bool = _asset_preview != null and _asset_preview.visible
+		_resource_graph.set_navigation_suspended(preview_still_open_graph)
+	if _board_view != null and (_asset_preview == null or not _asset_preview.visible) and (_spatial_library == null or not _spatial_library.is_open()) and (_resource_graph == null or not _resource_graph.is_open()):
 		_board_view.set_process_unhandled_key_input(true)
 
 
@@ -573,9 +2495,18 @@ func _build_video_player() -> void:
 	_video_player_pool = VideoPlayerPool.new()
 	_video_player_pool.name = "VideoPlayerPool"
 	_video_player_pool.message_requested.connect(_show_error)
+	_video_player_pool.expanded_state_changed.connect(_on_video_expanded_state_changed)
+	_video_player_pool.video_extract_requested.connect(_on_video_player_extract_requested)
 	add_child(_video_player_pool)
 	if video_media != null:
-		_video_player_pool.configure(_board_view, video_media, asset_library, _active_video_budget())
+		_video_player_pool.configure(_board_view, video_media, asset_library, video_extract, _active_video_budget())
+
+
+func _on_video_expanded_state_changed(_entity_id: int, _expanded: bool) -> void:
+	# Expanded video owns the foreground presentation. The floating selection HUD is
+	# useful on the board but becomes visual noise over a fullscreen player; refresh
+	# immediately both when entering and when returning/destroying the player.
+	_refresh_context_toolbars()
 
 
 func _build_audio_player() -> void:
@@ -846,6 +2777,17 @@ func _build_board_utilities() -> void:
 	box.add_child(_save_button)
 	_configure_square_icon_button(_save_button)
 
+	_board_spatial_button = Button.new()
+	_board_spatial_button.icon = load("res://assets/icons/cursor.svg") as Texture2D
+	_board_spatial_button.theme_type_variation = "IconButton"
+	_board_spatial_button.toggle_mode = true
+	_board_spatial_button.focus_mode = Control.FOCUS_NONE
+	_board_spatial_button.custom_minimum_size = Vector2(44.0, 40.0)
+	_board_spatial_button.pressed.connect(func() -> void: action_toggle_board_cursor_navigation())
+	box.add_child(_board_spatial_button)
+	_configure_square_icon_button(_board_spatial_button)
+	_refresh_board_spatial_button(false)
+
 	var separator: HSeparator = HSeparator.new()
 	separator.custom_minimum_size = Vector2(0.0, 4.0)
 	box.add_child(separator)
@@ -890,6 +2832,9 @@ func _build_asset_library_drawer() -> void:
 	_asset_view.note_workspace_insert_requested.connect(_place_library_note_workspace)
 	_asset_view.asset_preview_requested.connect(_open_asset_preview)
 	_asset_view.notes_graph_requested.connect(_open_notes_graph)
+	_asset_view.resource_graph_requested.connect(action_open_resource_graph)
+	_asset_view.spatial_requested.connect(action_open_spatial_library)
+	_asset_view.feed_requested.connect(action_open_feed)
 	_library_drawer.add_child(_asset_view)
 
 
@@ -901,6 +2846,7 @@ func _set_library_drawer_open(should_open: bool) -> void:
 			_library_button.set_pressed_no_signal(false)
 		return
 	_library_drawer_open = should_open
+	call_deferred("_sync_spatial_input_ownership")
 	if _library_button != null:
 		_library_button.set_pressed_no_signal(should_open)
 	if _library_drawer == null:
@@ -920,7 +2866,11 @@ func _set_library_drawer_open(should_open: bool) -> void:
 		_library_drawer_tween.tween_property(_library_drawer, "offset_right", -22.0, 0.22)
 		_library_drawer_tween.tween_property(_library_drawer, "modulate:a", 1.0, 0.16)
 		if _asset_view != null:
-			_asset_view.call_deferred("focus_search")
+			# The compact Library is configured while its drawer is hidden. AssetLibraryView
+			# deliberately defers expensive card materialization in that state, so opening
+			# the drawer must explicitly consume the pending refresh before taking focus.
+			_asset_view.resume_deferred_refresh()
+			_asset_view.call_deferred("focus_context")
 	else:
 		_library_drawer_tween.tween_property(_library_drawer, "offset_left", 16.0, 0.18)
 		_library_drawer_tween.tween_property(_library_drawer, "offset_right", 448.0, 0.18)
@@ -934,6 +2884,8 @@ func _finish_library_drawer_close() -> void:
 		_library_drawer.offset_left = -448.0
 		_library_drawer.offset_right = -22.0
 		_library_drawer.modulate.a = 1.0
+		if _board_view != null and (_spatial_library == null or not _spatial_library.is_open()) and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible):
+			_board_view.grab_focus()
 
 
 func _build_module_surface_pool() -> void:
@@ -955,6 +2907,7 @@ func _build_note_surface_pool() -> void:
 	_note_surface_pool.z_index = 190
 	_note_surface_pool.surface_error.connect(_show_error)
 	_note_surface_pool.asset_preview_requested.connect(_open_asset_preview)
+	_note_surface_pool.video_extract_requested.connect(_on_note_video_extract_requested)
 	_board_view.add_child(_note_surface_pool)
 
 
@@ -981,6 +2934,7 @@ func _set_module_picker_open(should_open: bool) -> void:
 	if should_open and _library_drawer_open:
 		_set_library_drawer_open(false)
 	_module_picker_open = should_open
+	call_deferred("_sync_spatial_input_ownership")
 	if _module_button != null:
 		_module_button.set_pressed_no_signal(should_open)
 	if _module_picker == null:
@@ -1000,7 +2954,7 @@ func _set_module_picker_open(should_open: bool) -> void:
 		_module_picker_tween.tween_property(_module_picker, "offset_left", -448.0, 0.22)
 		_module_picker_tween.tween_property(_module_picker, "offset_right", -22.0, 0.22)
 		_module_picker_tween.tween_property(_module_picker, "modulate:a", 1.0, 0.16)
-		_module_picker.call_deferred("focus_search")
+		_module_picker.call_deferred("focus_context")
 	else:
 		_module_picker_tween.tween_property(_module_picker, "offset_left", 16.0, 0.18)
 		_module_picker_tween.tween_property(_module_picker, "offset_right", 448.0, 0.18)
@@ -1014,6 +2968,8 @@ func _finish_module_picker_close() -> void:
 		_module_picker.offset_left = -448.0
 		_module_picker.offset_right = -22.0
 		_module_picker.modulate.a = 1.0
+		if _board_view != null and (_spatial_library == null or not _spatial_library.is_open()) and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible):
+			_board_view.grab_focus()
 
 
 func _create_module_object(module_id: String) -> void:
@@ -1120,6 +3076,7 @@ func _current_board_search_signature() -> String:
 func _build_text_context_toolbar() -> void:
 	_text_toolbar = TextContextToolbar.new()
 	_text_toolbar.edit_requested.connect(func() -> void: _board_view.edit_primary_text(false))
+	_text_toolbar.convert_formula_requested.connect(action_text_to_formula)
 	_text_toolbar.delete_requested.connect(_board_view.delete_selection)
 	_text_toolbar.font_family_requested.connect(_set_selected_font_family)
 	_text_toolbar.font_size_requested.connect(_set_selected_font_size)
@@ -1203,7 +3160,19 @@ func _build_formula_context_toolbar() -> void:
 	_formula_toolbar.color_picker_requested.connect(_open_formula_object_color_popover)
 	_formula_toolbar.duplicate_requested.connect(_board_view.duplicate_selection)
 	_formula_toolbar.delete_requested.connect(_board_view.delete_selection)
+	_formula_toolbar.compute_requested.connect(action_formula_compute)
 	add_child(_formula_toolbar)
+
+
+func _build_formula_computation_result_panel() -> void:
+	_formula_compute_panel = FormulaComputationResultPanel.new()
+	_formula_compute_panel.configure(formula_render)
+	_formula_compute_panel.place_requested.connect(_on_formula_compute_place_requested)
+	_formula_compute_panel.replace_requested.connect(_on_formula_compute_replace_requested)
+	_formula_compute_panel.cancel_requested.connect(_on_formula_compute_cancel_requested)
+	_formula_compute_panel.close_requested.connect(_on_formula_compute_close_requested)
+	add_child(_formula_compute_panel)
+	_bind_spatial_input_ownership_control(_formula_compute_panel)
 
 
 func _build_drawing_palette() -> void:
@@ -1352,6 +3321,13 @@ func _build_rename_dialog() -> void:
 	add_child(_rename_dialog)
 
 
+func _build_resource_rename_controller() -> void:
+	_resource_rename_controller = ResourceRenameController.new()
+	_resource_rename_controller.error_requested.connect(_show_error)
+	add_child(_resource_rename_controller)
+	_resource_rename_controller.configure(asset_library, note_repository)
+
+
 func _build_asset_rename_dialog() -> void:
 	_asset_rename_dialog = NameDialog.new()
 	_asset_rename_dialog.submitted.connect(_rename_selected_asset)
@@ -1410,6 +3386,7 @@ func _build_settings_dialog() -> void:
 	_settings_dialog = SettingsDialog.new()
 	_settings_dialog.visible = false
 	add_child(_settings_dialog)
+	_bind_spatial_input_ownership_control(_settings_dialog)
 
 
 func _build_microphone_permission_dialog() -> void:
@@ -1418,6 +3395,263 @@ func _build_microphone_permission_dialog() -> void:
 	_microphone_permission_dialog.decline_requested.connect(_on_microphone_permission_declined)
 	_microphone_permission_dialog.system_settings_requested.connect(_open_system_microphone_settings)
 	add_child(_microphone_permission_dialog)
+	_bind_spatial_input_ownership_window(_microphone_permission_dialog)
+
+
+func _build_command_history_overlay() -> void:
+	_command_history_overlay = CommandHistoryOverlay.new()
+	_command_history_overlay.steps_committed.connect(_on_history_steps_committed)
+	_command_history_overlay.cancelled.connect(_on_history_overlay_cancelled)
+	add_child(_command_history_overlay)
+	_bind_spatial_input_ownership_control(_command_history_overlay)
+	_history_hold_timer = Timer.new()
+	_history_hold_timer.one_shot = true
+	_history_hold_timer.wait_time = HISTORY_HOLD_SECONDS
+	_history_hold_timer.timeout.connect(_on_history_hold_timeout)
+	add_child(_history_hold_timer)
+
+
+func _build_clipboard_history_overlay() -> void:
+	_clipboard_history_overlay = ClipboardHistoryOverlay.new()
+	_clipboard_history_overlay.entry_committed.connect(_on_clipboard_history_entry_committed)
+	add_child(_clipboard_history_overlay)
+	_bind_spatial_input_ownership_control(_clipboard_history_overlay)
+
+
+func _build_drawing_value_overlay() -> void:
+	_drawing_value_overlay = GestureValueOverlay.new()
+	_drawing_value_overlay.value_previewed.connect(_on_drawing_width_previewed)
+	_drawing_value_overlay.value_committed.connect(_on_drawing_width_committed)
+	_drawing_value_overlay.value_cancelled.connect(_on_drawing_width_cancelled)
+	add_child(_drawing_value_overlay)
+	_bind_spatial_input_ownership_control(_drawing_value_overlay)
+
+
+func _build_formula_value_overlay() -> void:
+	_formula_value_overlay = GestureValueOverlay.new()
+	_formula_value_overlay.name = "FormulaScaleGestureValueOverlay"
+	_formula_value_overlay.value_previewed.connect(_on_formula_scale_previewed)
+	_formula_value_overlay.value_committed.connect(_on_formula_scale_committed)
+	_formula_value_overlay.value_cancelled.connect(_on_formula_scale_cancelled)
+	add_child(_formula_value_overlay)
+	_bind_spatial_input_ownership_control(_formula_value_overlay)
+
+
+func _build_rotation_value_overlay() -> void:
+	_rotation_value_overlay = GestureValueOverlay.new()
+	_rotation_value_overlay.name = "BoardRotationGestureValueOverlay"
+	_rotation_value_overlay.value_previewed.connect(_on_rotation_previewed)
+	_rotation_value_overlay.value_committed.connect(_on_rotation_committed)
+	_rotation_value_overlay.value_cancelled.connect(_on_rotation_cancelled)
+	add_child(_rotation_value_overlay)
+	_bind_spatial_input_ownership_control(_rotation_value_overlay)
+
+
+func _build_interaction_value_overlay() -> void:
+	_interaction_value_overlay = GestureValueOverlay.new()
+	_interaction_value_overlay.name = "BoardMotorGestureValueOverlay"
+	_interaction_value_overlay.value_previewed.connect(_on_interaction_value_previewed)
+	_interaction_value_overlay.value_committed.connect(_on_interaction_value_committed)
+	_interaction_value_overlay.value_cancelled.connect(_on_interaction_value_cancelled)
+	add_child(_interaction_value_overlay)
+	_bind_spatial_input_ownership_control(_interaction_value_overlay)
+
+
+func _on_interaction_value_previewed(value: float) -> void:
+	_apply_interaction_value(value)
+
+
+func _on_interaction_value_committed(value: float) -> void:
+	_apply_interaction_value(value)
+	if _interaction_value_target == InteractionValueTarget.BOARD_SCALE and session != null and _interaction_value_entity_id > 0 and session.runtime.model.contains(_interaction_value_entity_id):
+		var after_bounds: Rect2 = session.runtime.model.get_entity_bounds(_interaction_value_entity_id)
+		if after_bounds != _interaction_value_before_bounds:
+			var ids: PackedInt64Array = PackedInt64Array([_interaction_value_entity_id])
+			var before_bounds: Array[Rect2] = [_interaction_value_before_bounds]
+			var after_bounds_array: Array[Rect2] = [after_bounds]
+			var before_rotations: PackedFloat32Array = PackedFloat32Array([_interaction_value_before_rotation])
+			var after_rotations: PackedFloat32Array = PackedFloat32Array([_interaction_value_before_rotation])
+			var command: TransformEntitiesCommand = TransformEntitiesCommand.new(ids, before_bounds, after_bounds_array, before_rotations, after_rotations)
+			command.label = NotLightL10n.text("board.scale.command")
+			command.merge_key = StringName()
+			session.runtime.commands.record_applied(command)
+	elif _interaction_value_target == InteractionValueTarget.PDF_PAGE and session != null and _interaction_value_entity_id > 0 and session.runtime.model.pdfs.contains(_interaction_value_entity_id):
+		var after_page: int = session.runtime.model.pdfs.get_page_index(_interaction_value_entity_id)
+		if after_page != _interaction_value_before_pdf_page:
+			var page_command: UpdatePdfPageCommand = UpdatePdfPageCommand.new(_interaction_value_entity_id, _interaction_value_before_pdf_page, after_page)
+			session.runtime.commands.record_applied(page_command)
+	_reset_interaction_value_target()
+
+
+func _on_interaction_value_cancelled(_original_value: float) -> void:
+	match _interaction_value_target:
+		InteractionValueTarget.BOARD_ZOOM:
+			if _board_view != null:
+				_board_view.set_zoom(_interaction_value_original, _board_view.get_pointer_screen_position())
+		InteractionValueTarget.BOARD_SCALE:
+			if session != null and _interaction_value_entity_id > 0 and session.runtime.model.contains(_interaction_value_entity_id):
+				session.runtime.set_entity_transform(_interaction_value_entity_id, _interaction_value_before_bounds, _interaction_value_before_rotation)
+				_board_view.notify_transform_preview()
+		InteractionValueTarget.VIDEO_SEEK:
+			if _video_player_pool != null:
+				_video_player_pool.seek_to(_interaction_value_entity_id, _interaction_value_original)
+		InteractionValueTarget.VIDEO_VOLUME:
+			if _video_player_pool != null:
+				_video_player_pool.set_volume_normalized(_interaction_value_entity_id, _interaction_value_original / 100.0)
+		InteractionValueTarget.AUDIO_SEEK:
+			if _audio_player_pool != null:
+				_audio_player_pool.seek_to(_interaction_value_entity_id, _interaction_value_original)
+		InteractionValueTarget.AUDIO_VOLUME:
+			if _audio_player_pool != null:
+				_audio_player_pool.set_volume_normalized(_interaction_value_entity_id, _interaction_value_original / 100.0)
+		InteractionValueTarget.PDF_PAGE:
+			if _board_view != null:
+				_board_view.preview_pdf_page(_interaction_value_entity_id, _interaction_value_before_pdf_page)
+	_reset_interaction_value_target()
+
+
+func _apply_interaction_value(value: float) -> void:
+	match _interaction_value_target:
+		InteractionValueTarget.BOARD_ZOOM:
+			if _board_view != null:
+				_board_view.set_zoom(value / 100.0, _board_view.get_pointer_screen_position())
+		InteractionValueTarget.BOARD_SCALE:
+			if session != null and _interaction_value_entity_id > 0 and session.runtime.model.contains(_interaction_value_entity_id):
+				var factor: float = maxf(0.01, value / 100.0)
+				var center: Vector2 = _interaction_value_before_bounds.get_center()
+				var next_size: Vector2 = Vector2(maxf(18.0, _interaction_value_before_bounds.size.x * factor), maxf(18.0, _interaction_value_before_bounds.size.y * factor))
+				var next_bounds: Rect2 = Rect2(center - next_size * 0.5, next_size)
+				session.runtime.set_entity_transform(_interaction_value_entity_id, next_bounds, _interaction_value_before_rotation)
+				_board_view.notify_transform_preview()
+		InteractionValueTarget.VIDEO_SEEK:
+			if _video_player_pool != null:
+				_video_player_pool.seek_to(_interaction_value_entity_id, value)
+		InteractionValueTarget.VIDEO_VOLUME:
+			if _video_player_pool != null:
+				_video_player_pool.set_volume_normalized(_interaction_value_entity_id, value / 100.0)
+		InteractionValueTarget.AUDIO_SEEK:
+			if _audio_player_pool != null:
+				_audio_player_pool.seek_to(_interaction_value_entity_id, value)
+		InteractionValueTarget.AUDIO_VOLUME:
+			if _audio_player_pool != null:
+				_audio_player_pool.set_volume_normalized(_interaction_value_entity_id, value / 100.0)
+		InteractionValueTarget.PDF_PAGE:
+			if _board_view != null:
+				_board_view.preview_pdf_page(_interaction_value_entity_id, int(round(value)) - 1)
+
+
+func _reset_interaction_value_target() -> void:
+	_interaction_value_target = InteractionValueTarget.NONE
+	_interaction_value_entity_id = 0
+	_interaction_value_original = 0.0
+	_interaction_value_before_bounds = Rect2()
+	_interaction_value_before_rotation = 0.0
+	_interaction_value_before_pdf_page = 0
+
+
+func _refresh_board_spatial_button(enabled: bool = false) -> void:
+	if _board_spatial_button == null:
+		return
+	var active: bool = _board_view.is_cursor_navigation_enabled() if _board_view != null else enabled
+	_board_spatial_button.set_pressed_no_signal(active)
+	_board_spatial_button.tooltip_text = NotLightL10n.text("spatial_navigation.board_disable_help" if active else "spatial_navigation.board_enable_help")
+
+
+func _on_rotation_previewed(value: float) -> void:
+	_apply_rotation_preview(value)
+
+
+func _on_rotation_committed(value: float) -> void:
+	if session == null or _rotation_entity_id <= 0 or not session.runtime.model.contains(_rotation_entity_id):
+		_reset_rotation_target()
+		return
+	_apply_rotation_preview(value)
+	var after_rotation: float = session.runtime.model.transforms.get_rotation(_rotation_entity_id)
+	if not is_equal_approx(after_rotation, _rotation_before_rotation):
+		var ids: PackedInt64Array = PackedInt64Array([_rotation_entity_id])
+		var before_bounds: Array[Rect2] = [_rotation_before_bounds]
+		var after_bounds: Array[Rect2] = [session.runtime.model.get_entity_bounds(_rotation_entity_id)]
+		var before_rotations: PackedFloat32Array = PackedFloat32Array([_rotation_before_rotation])
+		var after_rotations: PackedFloat32Array = PackedFloat32Array([after_rotation])
+		var command: TransformEntitiesCommand = TransformEntitiesCommand.new(
+			ids, before_bounds, after_bounds, before_rotations, after_rotations
+		)
+		command.label = NotLightL10n.text("board.rotation.command")
+		command.merge_key = StringName()
+		session.runtime.commands.record_applied(command)
+	_reset_rotation_target()
+
+
+func _on_rotation_cancelled(_original_value: float) -> void:
+	if session != null and _rotation_entity_id > 0 and session.runtime.model.contains(_rotation_entity_id):
+		session.runtime.set_entity_transform(_rotation_entity_id, _rotation_before_bounds, _rotation_before_rotation)
+		if _board_view != null:
+			_board_view.notify_transform_preview()
+	_reset_rotation_target()
+
+
+func _apply_rotation_preview(value: float) -> void:
+	if session == null or _rotation_entity_id <= 0 or not session.runtime.model.contains(_rotation_entity_id):
+		return
+	var rotation: float = BoardTransformGeometry.normalize_rotation(deg_to_rad(value))
+	session.runtime.set_entity_transform(_rotation_entity_id, _rotation_before_bounds, rotation)
+	if _board_view != null:
+		_board_view.notify_transform_preview()
+
+
+func _reset_rotation_target() -> void:
+	_rotation_entity_id = 0
+	_rotation_before_bounds = Rect2()
+	_rotation_before_rotation = 0.0
+
+
+func _on_formula_scale_previewed(value: float) -> void:
+	if _formula_scale_target == FormulaScaleTarget.EDITOR and _formula_editor != null:
+		_formula_editor.action_set_scale(value)
+
+
+func _on_formula_scale_committed(value: float) -> void:
+	if _formula_scale_target == FormulaScaleTarget.EDITOR and _formula_editor != null:
+		_formula_editor.action_set_scale(value)
+	elif _formula_scale_target == FormulaScaleTarget.SELECTED_FORMULA:
+		_commit_selected_formula_scale(value)
+	_formula_scale_original = value
+	_reset_formula_scale_target()
+
+
+func _on_formula_scale_cancelled(original_value: float) -> void:
+	if _formula_scale_target == FormulaScaleTarget.EDITOR and _formula_editor != null:
+		_formula_editor.action_set_scale(original_value)
+	_reset_formula_scale_target()
+
+
+func _commit_selected_formula_scale(value: float) -> bool:
+	if session == null or _formula_scale_entity_id <= 0 or _formula_scale_before_record.is_empty():
+		return false
+	if not session.runtime.model.formulas.contains(_formula_scale_entity_id):
+		return false
+	var after: Dictionary = _formula_scale_before_record.duplicate(true)
+	after["font_scale"] = clampf(value, FormulaStore.MIN_FONT_SCALE, FormulaStore.MAX_FONT_SCALE)
+	if FormulaRenderService.normalize_record(_formula_scale_before_record) == FormulaRenderService.normalize_record(after):
+		return true
+	return session.execute_command(UpdateFormulaCommand.new(_formula_scale_entity_id, _formula_scale_before_record, after))
+
+
+func _reset_formula_scale_target() -> void:
+	_formula_scale_target = FormulaScaleTarget.NONE
+	_formula_scale_entity_id = 0
+	_formula_scale_before_record = {}
+
+
+func _build_possible_formula_paste_dialog() -> void:
+	_possible_formula_paste_dialog = PossibleFormulaPasteDialog.new()
+	_possible_formula_paste_dialog.paste_as_text_requested.connect(_on_possible_formula_paste_as_text)
+	_possible_formula_paste_dialog.paste_as_formula_requested.connect(_on_possible_formula_paste_as_formula)
+	_possible_formula_paste_dialog.edit_formula_requested.connect(_on_possible_formula_edit_requested)
+	add_child(_possible_formula_paste_dialog)
+	_bind_spatial_input_ownership_control(_possible_formula_paste_dialog)
+	if formula_render != null:
+		_possible_formula_paste_dialog.configure(formula_render)
 
 
 func _build_error_message() -> void:
@@ -1467,8 +3701,19 @@ func _save_now() -> void:
 
 
 func _set_active_tool(tool_id: StringName) -> void:
-	if session != null:
+	if session == null:
+		return
+	if tool_id == BoardToolController.TOOL_DRAW and session.runtime.tools.active_tool_id == tool_id:
+		if _drawing_palette != null and _tool_rail != null:
+			_drawing_palette.set_tool_active(true, size, _tool_rail.get_global_rect())
+	else:
 		session.runtime.tools.set_active_tool(tool_id)
+
+
+func _on_drawing_started() -> void:
+	if _drawing_palette != null:
+		_drawing_palette.hide()
+
 
 
 func _on_view_state_changed(view_state: Dictionary) -> void:
@@ -1582,22 +3827,45 @@ func _on_board_interaction_activity() -> void:
 
 
 func _on_settings_changed(snapshot: Dictionary) -> void:
+	if settings != null and session != null:
+		var signature: int = hash(settings.render_policy_snapshot())
+		if signature != _applied_render_policy_signature:
+			_applied_render_policy_signature = signature
+			settings.apply_render_policy(session.runtime.render_policy)
+			_board_view.refresh_render_policy()
 	_board_view.apply_settings(snapshot)
-	_board_view.refresh_palette()
+	# Slider changes are intentionally cheap. Rebuilding palette-dependent retained
+	# drawing and propagating theme changes through pooled surfaces on every pointer
+	# sample made otherwise-native HSliders feel as if they lagged behind the mouse.
+	# Only palette mutations need those operations; numeric/render budgets are applied
+	# independently and remain live.
+	var palette_signature: String = _settings_palette_signature(snapshot)
+	if palette_signature != _applied_palette_signature:
+		_applied_palette_signature = palette_signature
+		_board_view.refresh_palette()
+		if _module_surface_pool != null:
+			_module_surface_pool.push_theme_changed()
+		if _note_surface_pool != null:
+			_note_surface_pool.push_theme_changed()
 	if _video_player_pool != null:
 		_video_player_pool.set_active_player_budget(_active_video_budget())
 	if _module_surface_pool != null:
 		_module_surface_pool.set_active_surface_budget(_active_module_budget())
-		_module_surface_pool.push_theme_changed()
 	if _note_surface_pool != null:
 		_note_surface_pool.set_active_surface_budget(_active_note_workspace_budget())
-		_note_surface_pool.push_theme_changed()
 	_update_bottom_layout()
 	# Live video/module/rich-Notes budgets are safe to adjust while a board is open.
 	# Lowering a pool deterministically releases presentation instances only; canonical
 	# board/module/note state remains host-owned. Raising a pool allocates nothing until
 	# the user activates another player/surface.
 	_update_hint_text()
+
+
+func _settings_palette_signature(snapshot: Dictionary) -> String:
+	return JSON.stringify([
+		snapshot.get("palette_id", ""),
+		snapshot.get("custom_palette", {}),
+	])
 
 
 func _update_bottom_layout() -> void:
@@ -1687,16 +3955,12 @@ func _layout_left_controls() -> void:
 
 func _on_undo_pressed() -> void:
 	_discard_formula_draft()
-	_board_view.commit_active_editor()
-	if session != null:
-		session.undo()
+	action_undo()
 
 
 func _on_redo_pressed() -> void:
 	_discard_formula_draft()
-	_board_view.commit_active_editor()
-	if session != null:
-		session.redo()
+	action_redo()
 
 
 func _hide_welcome() -> void:
@@ -1825,7 +4089,12 @@ func _reposition_context_toolbars() -> void:
 	if telemetry != null:
 		telemetry.record_developer_counter(&"context_repositions")
 	var editor_blocks_context: bool = _formula_editor != null and _formula_editor.visible
-	var entity_context_allowed: bool = session.runtime.tools.active_tool_id != BoardToolController.TOOL_DRAW and not editor_blocks_context
+	var fullscreen_media_blocks_context: bool = _video_player_pool != null and _video_player_pool.has_expanded_player()
+	var entity_context_allowed: bool = (
+		session.runtime.tools.active_tool_id != BoardToolController.TOOL_DRAW
+		and not editor_blocks_context
+		and not fullscreen_media_blocks_context
+	)
 	var show_anchor: bool = _text_toolbar_should_show and entity_context_allowed and not _selection_has_mixed_entity_types()
 	if _text_toolbar != null:
 		_text_toolbar.set_toolbar_anchor(_text_toolbar_anchor, size, show_anchor)
@@ -2266,39 +4535,164 @@ func _queue_image_files(paths: PackedStringArray, world_position: Vector2) -> vo
 
 
 func _paste_from_system_clipboard() -> void:
+	if _board_view == null:
+		return
+	_paste_from_system_clipboard_at(_board_view.get_pointer_world_position())
+
+
+func _paste_from_system_clipboard_at(world_position: Vector2) -> void:
 	# Internal board copies take priority. Some desktop clipboard providers can
 	# retain both text and image flavors, so checking the marker first prevents
 	# a stale image flavor from hijacking an object paste.
-	var clipboard_text: String = DisplayServer.clipboard_get()
+	ClipboardService.capture_current()
+	var clipboard_text: String = ClipboardService.read_text()
 	if clipboard_text == NativeBoardView.INTERNAL_CLIPBOARD_MARKER:
-		_board_view.paste_clipboard()
+		_board_view.paste_clipboard_at(world_position)
 		return
-	if DisplayServer.clipboard_has_image():
-		var image: Image = DisplayServer.clipboard_get_image()
-		if image != null and not image.is_empty() and asset_library != null:
-			var job_id: String = asset_library.import_image(image)
-			if not job_id.is_empty():
-				_pending_image_jobs[job_id] = _board_view.get_pointer_world_position()
+	if ClipboardService.has_image():
+		var image: Image = ClipboardService.read_image()
+		if _paste_image_payload_at(image, world_position):
 			return
-	if not clipboard_text.is_empty():
-		_board_view.paste_external_text(clipboard_text, _board_view.get_pointer_world_position())
+	_paste_text_payload_at(clipboard_text, world_position)
+
+
+func _paste_text_payload_at(text: String, world_position: Vector2) -> bool:
+	if text.is_empty() or _board_view == null:
+		return false
+	var interpretation: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret(text)
+	if interpretation.recognized and _possible_formula_paste_dialog != null:
+		_possible_formula_paste_world_position = world_position
+		_possible_formula_paste_dialog.open_for_text(text)
+		return true
+	_board_view.paste_external_text(text, world_position)
+	return true
+
+
+func _paste_image_payload_at(image: Image, world_position: Vector2) -> bool:
+	if image == null or image.is_empty() or asset_library == null:
+		return false
+	var job_id: String = asset_library.import_image(image)
+	if job_id.is_empty():
+		return false
+	_pending_image_jobs[job_id] = world_position
+	return true
+
+
+func _on_clipboard_history_entry_committed(entry: ClipboardHistoryEntry, world_position: Vector2) -> void:
+	if entry == null or not entry.is_valid():
+		return
+	if entry.kind == ClipboardHistoryEntry.Kind.IMAGE:
+		_paste_image_payload_at(entry.image, world_position)
+	else:
+		_paste_text_payload_at(entry.text, world_position)
+
+
+func _on_possible_formula_paste_as_text(text: String) -> void:
+	if _board_view != null and not text.is_empty():
+		_board_view.paste_external_text(text, _possible_formula_paste_world_position)
+
+
+func _on_possible_formula_paste_as_formula(text: String) -> void:
+	var record: Dictionary = _formula_record_from_plain_text(text)
+	if record.is_empty():
+		return
+	_create_formula_record_at(record, _possible_formula_paste_world_position)
+
+
+func _on_possible_formula_edit_requested(text: String) -> void:
+	if _formula_editor == null:
+		return
+	var record: Dictionary = _formula_record_from_plain_text(text)
+	if record.is_empty():
+		return
+	_formula_edit_entity_id = 0
+	_formula_new_world_position = _possible_formula_paste_world_position
+	_formula_editor.open_editor(record, true)
+
+
+func _formula_record_from_plain_text(text: String) -> Dictionary:
+	var interpretation: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret(text)
+	if not interpretation.recognized or interpretation.latex.is_empty():
+		return {}
+	return FormulaRenderService.normalize_record({
+		"source_latex": interpretation.latex,
+		"math": interpretation.math,
+		"display_mode": FormulaStore.DEFAULT_DISPLAY_MODE,
+		"font_scale": FormulaStore.DEFAULT_FONT_SCALE,
+		"foreground": FormulaStore.DEFAULT_FOREGROUND,
+	})
+
+
+func _copy_selection_semantic() -> bool:
+	if session == null or _board_view == null or session.runtime.selection.size() <= 0:
+		return false
+	_board_view.commit_active_editor()
+	var selected: PackedInt64Array = session.runtime.selection.get_selected_ids()
+	if selected.size() != 1:
+		return _board_view.copy_selection()
+	var entity_id: int = int(selected[0])
+	var type_id: StringName = session.runtime.model.get_entity_type(entity_id)
+	match type_id:
+		BoardEntityTypes.TEXT:
+			ClipboardService.copy_text(session.runtime.model.text_blocks.get_text(entity_id))
+			return true
+		BoardEntityTypes.FORMULA:
+			ClipboardService.copy_text(session.runtime.model.formulas.get_source(entity_id))
+			return true
+		BoardEntityTypes.IMAGE, BoardEntityTypes.VIDEO, BoardEntityTypes.AUDIO, BoardEntityTypes.PDF:
+			var asset_id: String = _asset_id_for_board_entity(entity_id)
+			if asset_id.is_empty() or asset_library == null:
+				return _board_view.copy_selection()
+			var path: String = asset_library.resolve_asset_path(asset_id)
+			# Godot 4.4 can read image clipboard contents but its DisplayServer has no
+			# cross-platform image setter. Copy the owned local resource path as the
+			# most useful OS-level representation; exact object copying stays available
+			# as the adjacent Pie action.
+			ClipboardService.copy_text(path if not path.is_empty() else asset_id)
+			return true
+		BoardEntityTypes.NOTE_PORTAL:
+			ClipboardService.copy_text(session.runtime.model.note_portals.get_note_id(entity_id))
+			return true
+	return _board_view.copy_selection()
+
+
+func _asset_id_for_board_entity(entity_id: int) -> String:
+	if session == null or entity_id <= 0:
+		return ""
+	var model: BoardModel = session.runtime.model
+	var type_id: StringName = model.get_entity_type(entity_id)
+	match type_id:
+		BoardEntityTypes.IMAGE:
+			return model.images.get_asset_id(entity_id)
+		BoardEntityTypes.VIDEO:
+			return model.videos.get_asset_id(entity_id)
+		BoardEntityTypes.AUDIO:
+			return model.audios.get_asset_id(entity_id)
+		BoardEntityTypes.PDF:
+			return model.pdfs.get_asset_id(entity_id)
+	return ""
 
 
 func _place_library_asset(asset_id: String) -> void:
-	if asset_library == null:
+	if _board_view == null:
 		return
+	_place_library_asset_at(asset_id, _board_view.get_view_center_world_position(), true)
+
+
+func _place_library_asset_at(asset_id: String, world_position: Vector2, close_library_drawer: bool) -> bool:
+	if asset_library == null:
+		return false
 	var asset: Dictionary = asset_library.get_asset(asset_id)
 	if asset.is_empty():
 		_show_error(NotLightL10n.text("runtime.ui.board_screen.3b9f1609f0"))
-		return
+		return false
 	var kind: int = int(asset.get("kind", AssetKinds.OTHER))
-	var world_position: Vector2 = _board_view.get_view_center_world_position()
 	if kind == AssetKinds.PDF:
 		_queue_pdf_placement(asset_id, world_position)
 	elif kind == AssetKinds.IMAGE:
 		if image_cache == null:
 			_show_error(NotLightL10n.text("runtime.ui.board_screen.c44befd4d3"))
-			return
+			return false
 		_queue_asset_placement(asset_id, world_position)
 	elif kind == AssetKinds.VIDEO:
 		_queue_video_placement(asset_id, world_position)
@@ -2308,8 +4702,10 @@ func _place_library_asset(asset_id: String) -> void:
 		_place_note_portal(asset_id, world_position)
 	else:
 		_show_error(NotLightL10n.text("runtime.ui.board_screen.d4cbf110cc"))
-		return
-	_set_library_drawer_open(false)
+		return false
+	if close_library_drawer:
+		_set_library_drawer_open(false)
+	return true
 
 
 func _place_library_note_workspace(asset_id: String) -> void:
@@ -2665,7 +5061,9 @@ func _start_voice_recording_after_consent() -> void:
 		_show_error(NotLightL10n.text("voice.error.input_disabled"))
 		_open_microphone_permission_dialog()
 		return
-	_voice_record_target_world = _board_view.get_view_center_world_position()
+	if not _voice_record_has_explicit_target:
+		_voice_record_target_world = _board_view.get_view_center_world_position()
+	_voice_record_has_explicit_target = false
 	if not voice_recording.start_recording():
 		_set_voice_recording_ui(false)
 
@@ -2925,7 +5323,12 @@ func _change_selected_connector_direction(direction: int) -> void:
 	var after: Dictionary = before.duplicate(true)
 	after["direction"] = safe_direction
 	var command: UpdateConnectorCommand = UpdateConnectorCommand.new(connector_id, before, after, NotLightL10n.text("runtime.ui.board_screen.aa891d7fe0"))
-	session.runtime.commands.execute(command, session.runtime)
+	if session.execute_command(command):
+		# Direction is a small, direct manipulation; make the semantic renderer
+		# catch up in the same frame instead of waiting for the retained refresh
+		# budget. This also keeps the toolbar radio state and arrowheads atomic.
+		_board_view.refresh_connector_visuals_now()
+		_refresh_context_toolbars()
 
 
 func _selected_text_ids() -> PackedInt64Array:
@@ -3278,24 +5681,34 @@ func _rename_current_board(clean_name: String) -> void:
 		session.rename_current_board(clean_name)
 
 
-func _show_error(message: String) -> void:
+func _show_info(message: String) -> void:
 	if message.is_empty():
 		return
+	_error_label.add_theme_color_override("font_color", NotLightTheme.semantic_color("accent"))
 	_error_label.text = message
 	_error_panel.visible = true
 	_error_timer.start()
 
 
-func _change_selected_formula_mode(mode: int) -> void:
+func _show_error(message: String) -> void:
+	if message.is_empty():
+		return
+	_error_label.add_theme_color_override("font_color", NotLightTheme.semantic_color("danger"))
+	_error_label.text = message
+	_error_panel.visible = true
+	_error_timer.start()
+
+
+func _change_selected_formula_mode(mode: int) -> bool:
 	var entity_id: int = _selected_formula_id()
 	if session == null or entity_id <= 0:
-		return
+		return false
 	var before: Dictionary = session.runtime.model.formulas.get_record(entity_id)
 	var after: Dictionary = before.duplicate(true)
 	after["display_mode"] = FormulaStore.normalize_display_mode(mode)
 	if FormulaRenderService.normalize_record(before) == FormulaRenderService.normalize_record(after):
-		return
-	session.execute_command(UpdateFormulaCommand.new(entity_id, before, after))
+		return true
+	return session.execute_command(UpdateFormulaCommand.new(entity_id, before, after))
 
 
 func _change_selected_formula_color(color: Color) -> void:
@@ -3310,17 +5723,352 @@ func _change_selected_formula_color(color: Color) -> void:
 	session.execute_command(UpdateFormulaCommand.new(entity_id, before, after))
 
 
+func action_formula_compute_result_place() -> bool:
+	return _formula_compute_panel != null and _formula_compute_panel.action_place()
+
+
+func action_formula_compute_result_replace() -> bool:
+	return _formula_compute_panel != null and _formula_compute_panel.action_replace()
+
+
+func action_formula_compute_result_copy() -> bool:
+	return _formula_compute_panel != null and _formula_compute_panel.action_copy()
+
+
+func action_formula_compute_result_cancel() -> bool:
+	return _formula_compute_panel != null and _formula_compute_panel.action_cancel()
+
+
+func action_formula_compute_result_close() -> bool:
+	return _formula_compute_panel != null and _formula_compute_panel.action_close()
+
+
+func action_formula_compute(operation: StringName) -> bool:
+	# Formula Actions keep one semantic owner. When the editor is foreground, the
+	# exact same Action computes the current unsaved draft; on the board it computes
+	# the selected Formula. Buttons and Pie therefore never diverge in meaning.
+	if _formula_editor != null and _formula_editor.visible:
+		return _formula_editor.action_compute(operation)
+	if session == null or math_computation == null:
+		_show_error(NotLightL10n.text("formula.compute.error.unavailable"))
+		return false
+	var entity_id: int = _selected_formula_id()
+	if entity_id <= 0 or not session.runtime.model.formulas.contains(entity_id):
+		return false
+	var source_record: Dictionary = FormulaMathSemantics.record_with_resolved_semantics(
+		session.runtime.model.formulas.get_record(entity_id)
+	)
+	var math_document: Dictionary = MathContractV1.normalize_document(source_record.get("math", {}))
+	if not MathContractV1.is_valid_document(math_document):
+		_show_error(NotLightL10n.text("formula.compute.error.no_semantics"))
+		return false
+	if not math_computation.operation_available(operation, math_document):
+		_show_error(NotLightL10n.text("formula.compute.error.unavailable_operation"))
+		return false
+	var bounds: Rect2 = session.runtime.model.get_entity_bounds(entity_id)
+	_formula_compute_origin = FormulaComputeOrigin.BOARD
+	_formula_compute_source_entity_id = entity_id
+	_formula_compute_source_record = source_record.duplicate(true)
+	_formula_compute_source_record["math"] = math_document
+	_formula_compute_target_world = Vector2(bounds.end.x + maxf(180.0, bounds.size.x * 0.35), bounds.get_center().y)
+	var request_id: String = math_computation.request(operation, math_document)
+	if request_id.is_empty():
+		_clear_formula_compute_state()
+		_show_error(NotLightL10n.text("formula.compute.error.unavailable_operation"))
+		return false
+	_formula_compute_request_id = request_id
+	if _formula_compute_panel != null:
+		_formula_compute_panel.show_pending(operation, _text_toolbar_anchor, size)
+	return true
+
+
+func _on_formula_editor_compute_requested(operation: StringName, record: Dictionary) -> void:
+	if _formula_editor == null or not _formula_editor.visible:
+		return
+	if math_computation == null:
+		_formula_editor.show_compute_error_key("formula.compute.error.unavailable")
+		return
+	# Use the exact semantic record emitted by FormulaEditorPanel. Re-normalizing
+	# presentation and reparsing the source here used to create a second semantic
+	# path, which is precisely how a root Formula could succeed on the Board but
+	# fail inside the editor. Both surfaces now submit one canonical Math Contract.
+	var resolved_record: Dictionary = FormulaMathSemantics.record_with_resolved_semantics(record)
+	var math_document: Dictionary = MathContractV1.normalize_document(resolved_record.get("math", {}))
+	if not MathContractV1.is_valid_document(math_document):
+		_formula_editor.show_compute_error_key("formula.compute.error.no_semantics")
+		return
+	if not math_computation.operation_available(operation, math_document):
+		_formula_editor.show_compute_error_key("formula.compute.error.unavailable_operation")
+		return
+	resolved_record["math"] = math_document
+	if not _formula_compute_request_id.is_empty() and math_computation.active_request_id() == _formula_compute_request_id:
+		math_computation.cancel_request(_formula_compute_request_id)
+	_formula_compute_origin = FormulaComputeOrigin.EDITOR
+	_formula_compute_source_entity_id = _formula_edit_entity_id
+	_formula_compute_source_record = resolved_record.duplicate(true)
+	var request_id: String = math_computation.request(operation, math_document)
+	if request_id.is_empty():
+		_clear_formula_compute_state()
+		_formula_editor.show_compute_error_key("formula.compute.error.unavailable_operation")
+		return
+	_formula_compute_request_id = request_id
+	_formula_editor.show_compute_pending(operation)
+
+
+func _on_formula_editor_compute_cancel_requested() -> void:
+	if _formula_compute_origin != FormulaComputeOrigin.EDITOR:
+		return
+	if math_computation != null and not _formula_compute_request_id.is_empty():
+		math_computation.cancel_request(_formula_compute_request_id)
+	else:
+		_clear_formula_compute_state()
+
+
+func set_math_computation_service(service: MathComputationService) -> void:
+	if math_computation == service:
+		return
+	if math_computation != null:
+		if math_computation.computation_succeeded.is_connected(_on_formula_compute_succeeded):
+			math_computation.computation_succeeded.disconnect(_on_formula_compute_succeeded)
+		if math_computation.computation_failed.is_connected(_on_formula_compute_failed):
+			math_computation.computation_failed.disconnect(_on_formula_compute_failed)
+		if math_computation.computation_cancelled.is_connected(_on_formula_compute_cancelled):
+			math_computation.computation_cancelled.disconnect(_on_formula_compute_cancelled)
+	math_computation = service
+	if math_computation == null:
+		return
+	if not math_computation.computation_succeeded.is_connected(_on_formula_compute_succeeded):
+		math_computation.computation_succeeded.connect(_on_formula_compute_succeeded)
+	if not math_computation.computation_failed.is_connected(_on_formula_compute_failed):
+		math_computation.computation_failed.connect(_on_formula_compute_failed)
+	if not math_computation.computation_cancelled.is_connected(_on_formula_compute_cancelled):
+		math_computation.computation_cancelled.connect(_on_formula_compute_cancelled)
+
+
+func _on_formula_compute_succeeded(request_id: String, result: MathComputationResult) -> void:
+	if request_id != _formula_compute_request_id or result == null:
+		return
+	if _formula_compute_origin == FormulaComputeOrigin.EDITOR:
+		if _formula_editor != null and _formula_editor.visible:
+			_formula_editor.show_compute_result(result)
+		_clear_formula_compute_state()
+		return
+	var can_replace: bool = result.operation != MathComputationOperation.SOLVE
+	if _formula_compute_panel != null:
+		_formula_compute_panel.show_result(result, _formula_compute_source_record, can_replace)
+
+
+func _on_formula_compute_failed(request_id: String, error_code: StringName, detail: String) -> void:
+	if request_id != _formula_compute_request_id:
+		return
+	var message_key: String = _formula_compute_error_key(error_code)
+	if _formula_compute_origin == FormulaComputeOrigin.EDITOR:
+		if _formula_editor != null and _formula_editor.visible:
+			_formula_editor.show_compute_error_key(message_key)
+		_clear_formula_compute_state()
+	elif _formula_compute_panel != null:
+		_formula_compute_panel.show_error_key(message_key)
+	if not detail.strip_edges().is_empty():
+		push_warning(String(error_code) + ": " + detail.left(2048))
+
+
+func _on_formula_compute_cancelled(request_id: String) -> void:
+	if request_id != _formula_compute_request_id:
+		return
+	if _formula_compute_origin == FormulaComputeOrigin.EDITOR:
+		if _formula_editor != null and _formula_editor.visible:
+			_formula_editor.clear_compute_feedback()
+	else:
+		if _formula_compute_panel != null:
+			_formula_compute_panel.close_panel()
+	_clear_formula_compute_state()
+
+
+func _on_formula_compute_place_requested(result: MathComputationResult) -> void:
+	if result == null or not result.ok:
+		return
+	var record: Dictionary = result.formula_record(_formula_compute_source_record)
+	if record.is_empty():
+		return
+	if _create_formula_record_at(record, _formula_compute_target_world):
+		if _formula_compute_panel != null:
+			_formula_compute_panel.close_panel()
+		_clear_formula_compute_state()
+
+
+func _on_formula_compute_replace_requested(result: MathComputationResult) -> void:
+	if result == null or not result.ok or session == null:
+		return
+	var entity_id: int = _formula_compute_source_entity_id
+	if entity_id <= 0 or not session.runtime.model.formulas.contains(entity_id):
+		_show_error(NotLightL10n.text("formula.compute.error.source_changed"))
+		return
+	var before: Dictionary = session.runtime.model.formulas.get_record(entity_id)
+	var after: Dictionary = result.formula_record(before)
+	if after.is_empty():
+		return
+	if not session.execute_command(UpdateFormulaCommand.new(entity_id, before, after)):
+		_show_error(NotLightL10n.text("formula.error.update_failed"))
+		return
+	session.runtime.selection.set_single(entity_id)
+	_mark_board_search_snapshot_dirty()
+	if _formula_compute_panel != null:
+		_formula_compute_panel.close_panel()
+	_clear_formula_compute_state()
+
+
+func _on_formula_compute_cancel_requested() -> void:
+	if math_computation != null and not _formula_compute_request_id.is_empty():
+		math_computation.cancel_request(_formula_compute_request_id)
+	else:
+		_on_formula_compute_close_requested()
+
+
+func _on_formula_compute_close_requested() -> void:
+	if math_computation != null and not _formula_compute_request_id.is_empty() and math_computation.active_request_id() == _formula_compute_request_id:
+		math_computation.cancel_request(_formula_compute_request_id)
+	if _formula_compute_panel != null:
+		_formula_compute_panel.close_panel()
+	_clear_formula_compute_state()
+
+
+func _clear_formula_compute_state() -> void:
+	_formula_compute_origin = FormulaComputeOrigin.NONE
+	_formula_compute_request_id = ""
+	_formula_compute_source_entity_id = 0
+	_formula_compute_source_record = {}
+	_formula_compute_target_world = Vector2.ZERO
+
+
+func _formula_compute_error_key(error_code: StringName) -> String:
+	match String(error_code):
+		"formula.compute.error.runtime_missing":
+			return "formula.compute.error.runtime_missing"
+		"formula.compute.error.sidecar_missing":
+			return "formula.compute.error.sidecar_missing"
+		"formula.compute.error.runtime_unverified":
+			return "formula.compute.error.runtime_unverified"
+		"formula.compute.error.backend_start", "formula.compute.error.backend_exit":
+			return "formula.compute.error.backend"
+		"formula.compute.error.timeout":
+			return "formula.compute.error.timeout"
+		"formula.compute.error.submit":
+			return "formula.compute.error.submit"
+		"formula.compute.error.protocol", "formula.compute.error.invalid_result", "invalid_protocol", "invalid_json", "invalid_request":
+			return "formula.compute.error.protocol"
+		"invalid_math_contract":
+			return "formula.compute.error.math_contract"
+		"internal_error":
+			return "formula.compute.error.internal"
+		"solve_requires_equation", "solve_requires_relation", "solve_symbol_missing", "solve_requires_one_unknown":
+			return "formula.compute.error.solve_shape"
+		"evaluate_requires_expression", "evaluate_requires_constant_expression", "evaluate_requires_known_expression":
+			return "formula.compute.error.evaluate_shape"
+		"outside_real_domain":
+			return "formula.compute.error.real_domain"
+		"unsupported_solution_set", "unsupported_solution_family", "unsupported_multivariable_inequality_system", "solve_system_size", "unsupported_result", "unsupported_domain":
+			return "formula.compute.error.unsupported_result"
+		"result_too_complex", "result_too_large":
+			return "formula.compute.error.result_too_large"
+		_:
+			return "formula.compute.error.generic"
+
+
 func _copy_selected_formula_latex() -> void:
+	_copy_selected_formula_latex_action()
+
+
+func _copy_selected_formula_latex_action() -> bool:
 	var entity_id: int = _selected_formula_id()
 	if session == null or entity_id <= 0:
+		return false
+	ClipboardService.copy_text(session.runtime.model.formulas.get_source(entity_id))
+	return true
+
+
+func _build_formula_ocr_overlay() -> void:
+	_formula_ocr_overlay = FormulaRecognitionProgressOverlay.new()
+	_formula_ocr_overlay.name = "FormulaRecognitionProgressOverlay"
+	_formula_ocr_overlay.cancel_requested.connect(_on_formula_ocr_cancel_requested)
+	add_child(_formula_ocr_overlay)
+	_bind_spatial_input_ownership_control(_formula_ocr_overlay)
+
+
+func _on_formula_ocr_started(request_id: String) -> void:
+	_formula_ocr_request_id = request_id
+
+
+func _on_formula_ocr_status(request_id: String, status_key: String) -> void:
+	if _formula_ocr_overlay != null:
+		_formula_ocr_overlay.set_status_key(request_id, status_key)
+
+
+func _on_formula_ocr_succeeded(request_id: String, result: FormulaRecognitionResult) -> void:
+	if request_id != _formula_ocr_request_id or result == null or not result.is_valid():
 		return
-	DisplayServer.clipboard_set(session.runtime.model.formulas.get_source(entity_id))
+	if _formula_ocr_overlay != null:
+		_formula_ocr_overlay.close()
+	var source_image: Image = _formula_ocr_source_image
+	if _formula_editor == null:
+		_clear_formula_ocr_state()
+		return
+	if _formula_editor.visible:
+		_formula_editor.apply_recognized_source(result.latex, source_image)
+	else:
+		_formula_edit_entity_id = 0
+		_formula_new_world_position = _formula_ocr_target_world
+		_formula_editor.open_recognized_draft({
+			"source_latex": result.latex,
+			"display_mode": FormulaStore.DEFAULT_DISPLAY_MODE,
+			"font_scale": FormulaStore.DEFAULT_FONT_SCALE,
+			"foreground": FormulaStore.DEFAULT_FOREGROUND,
+		}, source_image)
+	_clear_formula_ocr_state()
+
+
+func _on_formula_ocr_failed(request_id: String, message_key: String, detail: String) -> void:
+	if request_id != _formula_ocr_request_id:
+		return
+	if _formula_ocr_overlay != null:
+		_formula_ocr_overlay.show_error(request_id, NotLightL10n.text(message_key), detail)
+	_formula_ocr_source_image = null
+
+
+func _on_formula_ocr_cancelled(request_id: String) -> void:
+	if request_id != _formula_ocr_request_id:
+		return
+	if _formula_ocr_overlay != null:
+		_formula_ocr_overlay.close()
+	_clear_formula_ocr_state()
+
+
+func _on_formula_ocr_cancel_requested(request_id: String) -> void:
+	if formula_recognition != null and not request_id.is_empty() and formula_recognition.cancel_request(request_id):
+		return
+	if _formula_ocr_overlay != null:
+		_formula_ocr_overlay.close()
+	_clear_formula_ocr_state()
+
+
+func _clear_formula_ocr_state() -> void:
+	_formula_ocr_request_id = ""
+	_formula_ocr_source_image = null
+	_formula_ocr_target_world = Vector2.ZERO
+
+
+func _on_formula_editor_recognize_clipboard_requested() -> void:
+	action_recognize_formula_clipboard(_formula_new_world_position if _formula_edit_entity_id <= 0 else Vector2.ZERO)
 
 
 func _on_formula_editor_visibility_changed(active: bool) -> void:
 	_close_color_popover()
 	if active:
 		_set_library_drawer_open(false)
+	else:
+		if _formula_compute_origin == FormulaComputeOrigin.EDITOR and math_computation != null and not _formula_compute_request_id.is_empty():
+			math_computation.cancel_request(_formula_compute_request_id)
+		if _latex_reference_panel != null:
+			_latex_reference_panel.close()
 	if _library_button != null:
 		_library_button.disabled = active
 		_library_button.tooltip_text = (
@@ -3332,6 +6080,164 @@ func _on_formula_editor_visibility_changed(active: bool) -> void:
 	_update_hint_text()
 
 
+func _build_handwritten_formula_overlay() -> void:
+	_handwritten_formula_overlay = HandwrittenFormulaOverlay.new()
+	_handwritten_formula_overlay.name = "HandwrittenFormulaOverlay"
+	_handwritten_formula_overlay.draft_committed.connect(_on_handwritten_formula_committed)
+	_handwritten_formula_overlay.closed.connect(_on_handwriting_overlay_closed)
+	_handwritten_formula_overlay.error_requested.connect(_show_error)
+	_handwritten_formula_overlay.latex_reference_requested.connect(action_handwriting_toggle_reference)
+	add_child(_handwritten_formula_overlay)
+	_handwritten_formula_overlay.configure(handwritten_math, formula_render)
+	_bind_spatial_input_ownership_control(_handwritten_formula_overlay)
+
+
+func _build_board_spatial_move_overlay() -> void:
+	_board_spatial_move_overlay = BoardSpatialMoveOverlay.new()
+	_board_spatial_move_overlay.name = "BoardSpatialMoveOverlay"
+	_board_spatial_move_overlay.pointer_moved.connect(_on_spatial_move_pointer_moved)
+	_board_spatial_move_overlay.committed.connect(_on_spatial_move_committed)
+	_board_spatial_move_overlay.cancelled.connect(_on_spatial_move_cancelled)
+	add_child(_board_spatial_move_overlay)
+	_bind_spatial_input_ownership_control(_board_spatial_move_overlay)
+
+
+func _on_formula_editor_handwriting_requested() -> void:
+	if _handwritten_formula_overlay == null or handwritten_math == null or _formula_editor == null or not _formula_editor.visible:
+		return
+	# A reference opened from the compact Formula Editor is a different surface
+	# contract. Close it before entering the handwriting workspace; handwriting can
+	# reopen the same catalog as a coordinated companion surface immediately after.
+	if _latex_reference_panel != null and _latex_reference_panel.is_open():
+		_latex_reference_panel.close()
+	_handwriting_return_to_editor = true
+	var draft: HandwrittenFormulaDraft = HandwrittenFormulaDraft.new()
+	draft.formula_record = _formula_editor.current_record()
+	draft.target_world_position = _formula_new_world_position
+	_handwritten_formula_overlay.open_draft(draft)
+
+
+func _on_handwriting_overlay_closed() -> void:
+	if _latex_reference_panel != null and _latex_reference_panel.is_compact_mode():
+		_latex_reference_panel.close()
+	_clear_formula_companion_layout()
+	_handwriting_return_to_editor = false
+
+
+func _on_handwritten_formula_committed(draft: HandwrittenFormulaDraft) -> void:
+	# The unified workspace supersedes the old open_handwritten_draft editor hop;
+	# only an explicitly opened Formula Editor receives the recognized source back.
+	if draft == null:
+		return
+	var normalized: Dictionary = draft.normalized_record()
+	var latex: String = str(normalized.get("source_latex", ""))
+	if latex.is_empty():
+		return
+	if _handwriting_return_to_editor and _formula_editor.visible:
+		_formula_editor.apply_handwritten_source(latex)
+	elif not _create_formula_from_handwritten_draft(draft):
+		return
+	_handwriting_return_to_editor = false
+
+
+func _create_formula_from_handwritten_draft(draft: HandwrittenFormulaDraft) -> bool:
+	if session == null or draft == null:
+		return false
+	var normalized: Dictionary = draft.normalized_record()
+	if str(normalized.get("source_latex", "")).strip_edges().is_empty():
+		return false
+	var center: Vector2 = draft.target_world_position
+	if center == Vector2.ZERO:
+		center = _formula_new_world_position
+	var bounds: Rect2 = _recommended_formula_bounds(normalized, center)
+	var foreground_value: Variant = normalized.get("foreground", FormulaStore.DEFAULT_FOREGROUND)
+	var foreground: Color = foreground_value if foreground_value is Color else FormulaStore.DEFAULT_FOREGROUND
+	var create_formula: CreateFormulaCommand = CreateFormulaCommand.new(
+		bounds,
+		str(normalized.get("source_latex", "")),
+		int(normalized.get("display_mode", FormulaStore.DEFAULT_DISPLAY_MODE)),
+		float(normalized.get("font_scale", FormulaStore.DEFAULT_FONT_SCALE)),
+		foreground,
+		session.runtime.model.get_max_z_order() + 1
+	)
+	var replace_source: bool = draft.source_disposition == HandwrittenFormulaDraft.SourceDisposition.REPLACE_STROKES
+	var command: CreateFormulaFromStrokesCommand = CreateFormulaFromStrokesCommand.new(create_formula, draft.source_stroke_ids, replace_source)
+	if not session.execute_command(command):
+		_show_error(NotLightL10n.text("handwriting.error.commit_failed"))
+		return false
+	if create_formula.created_entity_id > 0:
+		session.runtime.selection.set_single(create_formula.created_entity_id)
+	_set_active_tool(BoardToolController.TOOL_SELECT)
+	_mark_board_search_snapshot_dirty()
+	return true
+
+
+func _selection_contains_only_strokes(entity_ids: PackedInt64Array) -> bool:
+	if session == null or entity_ids.is_empty():
+		return false
+	for entity_id: int in entity_ids:
+		if not session.runtime.model.contains(entity_id) or session.runtime.model.get_entity_type(entity_id) != BoardEntityTypes.STROKE:
+			return false
+	return true
+
+
+func _selection_contains_only_math_ink(entity_ids: PackedInt64Array) -> bool:
+	if not _selection_contains_only_strokes(entity_ids) or session == null:
+		return false
+	for entity_id: int in entity_ids:
+		if session.runtime.model.strokes.get_style_id(entity_id) != StrokeStore.STYLE_PEN:
+			return false
+	return true
+
+
+func _on_spatial_move_pointer_moved(viewport_position: Vector2) -> void:
+	if _board_view != null:
+		# BoardSpatialMoveOverlay reports Viewport coordinates so the modal overlay
+		# and the Board do not need to share the same local origin. Godot 4.4.1
+		# provides the inverse conversion directly on CanvasItem.
+		var board_local: Vector2 = _board_view.make_canvas_position_local(viewport_position)
+		_board_view.update_spatial_move_pointer(board_local)
+
+
+func _on_spatial_move_committed() -> void:
+	if _board_view != null:
+		_board_view.commit_spatial_move()
+
+
+func _on_spatial_move_cancelled() -> void:
+	if _board_view != null:
+		_board_view.cancel_spatial_move()
+
+
+func _update_formula_companion_layout(preparing_reference: bool = false) -> void:
+	if _handwritten_formula_overlay == null or not _handwritten_formula_overlay.is_open() or _latex_reference_panel == null:
+		_clear_formula_companion_layout()
+		return
+	var reference_active: bool = preparing_reference or (_latex_reference_panel.is_open() and _latex_reference_panel.is_compact_mode())
+	if not reference_active:
+		_clear_formula_companion_layout()
+		return
+	var plan: CompanionPanelLayoutPlan = CompanionPanelLayout.horizontal(
+		size,
+		FORMULA_COMPANION_WORKSPACE_PREFERRED_SIZE,
+		FORMULA_COMPANION_WORKSPACE_MINIMUM_SIZE,
+		FORMULA_COMPANION_REFERENCE_PREFERRED_WIDTH,
+		FORMULA_COMPANION_REFERENCE_MINIMUM_WIDTH,
+		FORMULA_COMPANION_GAP,
+		FORMULA_COMPANION_MARGIN,
+		FORMULA_COMPANION_MAX_HEIGHT_RATIO
+	)
+	_handwritten_formula_overlay.apply_companion_layout(plan)
+	_latex_reference_panel.set_layout_rect_override(plan.companion_rect)
+
+
+func _clear_formula_companion_layout() -> void:
+	if _handwritten_formula_overlay != null:
+		_handwritten_formula_overlay.clear_companion_layout()
+	if _latex_reference_panel != null:
+		_latex_reference_panel.clear_layout_rect_override()
+
+
 func _build_formula_editor_panel() -> void:
 	_formula_editor = FormulaEditorPanel.new()
 	_formula_editor.name = "FormulaEditorPanel"
@@ -3339,7 +6245,41 @@ func _build_formula_editor_panel() -> void:
 	_formula_editor.canceled.connect(_on_formula_editor_canceled)
 	_formula_editor.color_picker_requested.connect(_open_formula_editor_color_popover)
 	_formula_editor.editor_visibility_changed.connect(_on_formula_editor_visibility_changed)
+	_formula_editor.recognize_clipboard_requested.connect(_on_formula_editor_recognize_clipboard_requested)
+	_formula_editor.handwriting_requested.connect(_on_formula_editor_handwriting_requested)
+	_formula_editor.latex_reference_requested.connect(_on_formula_reference_requested)
+	_formula_editor.compute_requested.connect(_on_formula_editor_compute_requested)
+	_formula_editor.compute_cancel_requested.connect(_on_formula_editor_compute_cancel_requested)
 	add_child(_formula_editor)
+
+
+func _build_latex_reference_panel() -> void:
+	_latex_reference_panel = FormulaLatexReferencePanel.new()
+	_latex_reference_panel.name = "FormulaLatexReferencePanel"
+	_latex_reference_panel.entry_requested.connect(_on_latex_reference_entry_requested)
+	_latex_reference_panel.closed.connect(_on_latex_reference_closed)
+	add_child(_latex_reference_panel)
+	if formula_render != null:
+		_latex_reference_panel.configure(formula_render)
+
+
+func _on_formula_reference_requested(spatial_mode: bool) -> void:
+	action_formula_open_reference(spatial_mode)
+
+
+func _on_latex_reference_entry_requested(entry_id: StringName) -> void:
+	if _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open():
+		_handwritten_formula_overlay.insert_reference_entry(entry_id)
+	elif _formula_editor != null and _formula_editor.visible:
+		_formula_editor.insert_reference_entry(entry_id)
+
+
+func _on_latex_reference_closed() -> void:
+	if _handwritten_formula_overlay != null and _handwritten_formula_overlay.is_open():
+		_clear_formula_companion_layout()
+		return
+	if _formula_editor != null and _formula_editor.visible:
+		_formula_editor.action_focus_source()
 
 
 func _on_formula_create_requested(world_position: Vector2) -> void:
@@ -3385,7 +6325,19 @@ func _on_formula_editor_apply(record: Dictionary) -> void:
 		_formula_edit_entity_id = 0
 		_mark_board_search_snapshot_dirty()
 		return
-	var bounds: Rect2 = _recommended_formula_bounds(normalized, _formula_new_world_position)
+	if not _create_formula_record_at(normalized, _formula_new_world_position):
+		return
+	_formula_editor.close_editor()
+	_formula_edit_entity_id = 0
+
+
+func _create_formula_record_at(record: Dictionary, world_position: Vector2) -> bool:
+	if session == null:
+		return false
+	var normalized: Dictionary = FormulaRenderService.normalize_record(record)
+	if str(normalized.get("source_latex", "")).strip_edges().is_empty():
+		return false
+	var bounds: Rect2 = _recommended_formula_bounds(normalized, world_position)
 	var z_order: int = session.runtime.model.get_max_z_order() + 1
 	var foreground_value: Variant = normalized.get("foreground", FormulaStore.DEFAULT_FOREGROUND)
 	var foreground: Color = foreground_value if foreground_value is Color else FormulaStore.DEFAULT_FOREGROUND
@@ -3395,20 +6347,19 @@ func _on_formula_editor_apply(record: Dictionary) -> void:
 		int(normalized.get("display_mode", FormulaStore.DEFAULT_DISPLAY_MODE)),
 		float(normalized.get("font_scale", FormulaStore.DEFAULT_FONT_SCALE)),
 		foreground,
-		z_order
+		z_order,
+		MathContractV1.normalize_document(normalized.get("math", {}))
 	)
 	if not session.execute_command(create_command):
 		_show_error(NotLightL10n.text("formula.error.create_failed"))
-		return
-	_formula_editor.close_editor()
-	_formula_edit_entity_id = 0
+		return false
 	if create_command.created_entity_id > 0:
 		session.runtime.selection.set_single(create_command.created_entity_id)
-	# Creation is a one-shot placement action. Returning to selection prevents an
-	# accidental second FormulaObject on the next board click and matches image/PDF
-	# placement expectations.
+	# Formula creation is a one-shot placement action regardless of whether it
+	# came from the editor, plain-text preview or a future semantic input path.
 	_set_active_tool(BoardToolController.TOOL_SELECT)
 	_mark_board_search_snapshot_dirty()
+	return true
 
 
 func _on_formula_editor_canceled() -> void:
@@ -3432,7 +6383,7 @@ func _recommended_formula_bounds(record: Dictionary, center: Vector2) -> Rect2:
 		if texture != null:
 			var source: Vector2 = texture.get_size()
 			if source.x > 0.0 and source.y > 0.0:
-				var width: float = clampf(source.x * 0.48, 180.0, 520.0)
-				var height: float = clampf(width * source.y / source.x, 52.0, 260.0)
-				default_size = Vector2(width, height) + Vector2(18.0, 18.0)
+				var scale_value: float = minf(0.48, minf(520.0 / source.x, 260.0 / source.y))
+				default_size = (source * scale_value).ceil() + Vector2.ONE * 8.0
+				default_size = default_size.max(Vector2(36.0, 28.0))
 	return Rect2(center - default_size * 0.5, default_size)

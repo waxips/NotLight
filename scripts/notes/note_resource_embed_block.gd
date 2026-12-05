@@ -4,6 +4,7 @@ extends PanelContainer
 
 signal preview_requested(asset_id: String)
 signal live_activation_requested(block: NoteResourceEmbedBlock)
+signal video_extract_requested(asset_id: String, mode: int, position_seconds: float)
 
 const IMAGE_MIN_HEIGHT: float = 180.0
 const IMAGE_MAX_HEIGHT: float = 420.0
@@ -20,6 +21,9 @@ const PDF_ZOOM_MAX: float = 4.0
 const PDF_ZOOM_STEP: float = 0.25
 const PDF_PAGE_MARGIN: float = 28.0
 const PROCESS_INTERVAL_SECONDS: float = 0.12
+const ICON_MEDIA_PLAY: Texture2D = preload("res://assets/icons/feed_play.svg")
+const ICON_MEDIA_PAUSE: Texture2D = preload("res://assets/icons/feed_pause.svg")
+const ICON_VIDEO_EXTRACT: Texture2D = preload("res://assets/icons/extract.svg")
 
 var _library: AssetLibraryService
 var _image_cache: ImageAssetCache
@@ -33,6 +37,7 @@ var _kind: int = AssetKinds.OTHER
 var _rich_preview_enabled: bool = true
 var _root: VBoxContainer
 var _title_label: Label
+var _kind_label: Label
 var _meta_label: Label
 var _content: VBoxContainer
 var _open_button: Button
@@ -46,14 +51,18 @@ var _video_placeholder: Label
 var _video_play_button: Button
 var _video_seek: HSlider
 var _video_seek_dragging: bool = false
+var _video_scrub_assist: VideoScrubAssist
 var _video_time: Label
+var _video_extract_menu: MenuButton
 var _video_aspect_ratio: float = VIDEO_DEFAULT_ASPECT
+var _video_activation_pending: bool = false
 var _video_live_aspect_resolved: bool = false
 var _audio_player: AudioStreamPlayer
 var _audio_waveform: TextureRect
 var _audio_play_button: Button
 var _audio_seek: HSlider
 var _audio_time: Label
+var _repeat_button: Button
 var _pdf_scroll: ScrollContainer
 var _pdf_canvas: Control
 var _pdf_view: TextureRect
@@ -67,6 +76,7 @@ var _pdf_page_count: int = 0
 var _live_materialized: bool = false
 var _saved_position: float = 0.0
 var _process_accumulator: float = 0.0
+var _cycle: MediaPlaybackCycleState = MediaPlaybackCycleState.new()
 
 
 func _ready() -> void:
@@ -74,6 +84,9 @@ func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	set_process(false)
 	_build_ui()
+	_video_scrub_assist = VideoScrubAssist.new()
+	_video_scrub_assist.name = "VideoScrubAssist"
+	add_child(_video_scrub_assist)
 	_refresh()
 
 
@@ -102,6 +115,7 @@ func configure(
 	_hash_sha256 = hash_sha256.strip_edges().to_lower()
 	_caption = caption.strip_edges()
 	_rich_preview_enabled = rich_preview_enabled
+	_cycle.reset(false)
 	_connect_services()
 	if _root != null:
 		_refresh()
@@ -125,24 +139,30 @@ func activate_live() -> bool:
 		_video_live_aspect_resolved = false
 		_video_poster.visible = false
 		_video_player.visible = true
+		var video_duration: float = maxf(0.0, _video_player.get_stream_length())
+		_saved_position = _cycle.resume_position(_saved_position, video_duration)
 		_video_player.play()
-		if _saved_position > 0.0:
-			_video_player.stream_position = _saved_position
-		_video_play_button.text = "Ⅱ"
+		_video_player.paused = true
+		_video_player.stream_position = _saved_position
+		_video_player.paused = false
+		_set_play_button_state(_video_play_button, true)
 		set_process(true)
 		return true
 	if _kind == AssetKinds.AUDIO:
 		if not _ensure_audio_stream():
 			return false
 		_live_materialized = true
+		var audio_duration: float = maxf(0.0, _audio_player.stream.get_length())
+		_saved_position = _cycle.resume_position(_saved_position, audio_duration)
 		_audio_player.play(_saved_position)
-		_audio_play_button.text = "Ⅱ"
+		_set_play_button_state(_audio_play_button, true)
 		set_process(true)
 		return true
 	return false
 
 
 func deactivate_live() -> void:
+	_video_activation_pending = false
 	if _video_player != null and _video_player.stream != null:
 		if _video_player.is_playing():
 			_saved_position = maxf(0.0, _video_player.stream_position)
@@ -152,14 +172,14 @@ func deactivate_live() -> void:
 		if _video_poster != null:
 			_video_poster.visible = true
 		if _video_play_button != null:
-			_video_play_button.text = "▶"
+			_set_play_button_state(_video_play_button, false)
 	if _audio_player != null and _audio_player.stream != null:
 		if _audio_player.has_stream_playback():
 			_saved_position = maxf(0.0, _audio_player.get_playback_position())
 		_audio_player.stop()
 		_audio_player.stream = null
 		if _audio_play_button != null:
-			_audio_play_button.text = "▶"
+			_set_play_button_state(_audio_play_button, false)
 	_live_materialized = false
 	set_process(false)
 
@@ -177,6 +197,7 @@ func _process(delta: float) -> void:
 				_video_live_aspect_resolved = true
 		var duration: float = maxf(0.0, _video_player.get_stream_length())
 		var position: float = maxf(0.0, _video_player.stream_position)
+		_saved_position = position
 		if duration > 0.0 and not _video_seek_dragging:
 			_video_seek.max_value = duration
 			_video_seek.value = minf(position, duration)
@@ -184,6 +205,7 @@ func _process(delta: float) -> void:
 	if _kind == AssetKinds.AUDIO and _audio_player != null and _audio_player.stream != null:
 		var audio_duration: float = maxf(0.0, _audio_player.stream.get_length())
 		var audio_position: float = maxf(0.0, _audio_player.get_playback_position())
+		_saved_position = audio_position
 		if not _audio_seek.has_focus() and audio_duration > 0.0:
 			_audio_seek.max_value = audio_duration
 			_audio_seek.value = minf(audio_position, audio_duration)
@@ -202,6 +224,10 @@ func _build_ui() -> void:
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.add_child(_title_label)
+	_kind_label = Label.new()
+	_kind_label.theme_type_variation = "CaptionStrongLabel"
+	_kind_label.visible = false
+	header.add_child(_kind_label)
 	_open_button = Button.new()
 	_open_button.icon = load("res://assets/icons/library.svg") as Texture2D
 	_open_button.theme_type_variation = "CompactIconButton"
@@ -232,6 +258,7 @@ func _refresh() -> void:
 	_clear_content()
 	_asset_id = ""
 	_kind = AssetKinds.OTHER
+	_kind_label.visible = false
 	_open_button.disabled = true
 	_show_inline_button.visible = false
 	if _library == null or not NoteResourceEmbed.is_sha256(_hash_sha256):
@@ -245,12 +272,15 @@ func _refresh() -> void:
 		return
 	_asset_id = str(asset.get("id", "")).strip_edges()
 	_kind = int(asset.get("kind", AssetKinds.OTHER))
+	_kind_label.text = NotLightL10n.text("ui.format.kind_symbol") % [AssetKinds.symbol(_kind), AssetKinds.short_label(_kind)]
+	_kind_label.visible = true
 	if not NoteResourceEmbed.is_embeddable_kind(_kind):
 		_title_label.text = _caption if not _caption.is_empty() else str(asset.get("display_name", _asset_id))
 		_meta_label.text = NotLightL10n.text("notes.embed.unsupported_kind", {"kind": AssetKinds.label(_kind)})
 		return
 	var display_name: String = _caption if not _caption.is_empty() else str(asset.get("display_name", _asset_id))
 	_title_label.text = display_name
+	_title_label.tooltip_text = display_name
 	_meta_label.text = NotLightL10n.text("ui.format.hash_metadata") % [
 		AssetKinds.label(_kind),
 		_format_bytes(int(asset.get("byte_size", 0))),
@@ -323,31 +353,62 @@ func _build_video_preview() -> void:
 	_video_player.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_video_player.expand = true
 	_video_player.visible = false
+	_video_player.finished.connect(_on_media_finished)
 	stack.add_child(_video_player)
+	if _video_scrub_assist != null:
+		_video_scrub_assist.bind_player(_video_player)
 	_video_player.add_to_group(AppAudioService.FOREGROUND_MEDIA_GROUP)
+	var transport_panel: PanelContainer = PanelContainer.new()
+	transport_panel.theme_type_variation = "MediaTransportPanel"
+	transport_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(transport_panel)
 	var transport: HBoxContainer = HBoxContainer.new()
 	transport.add_theme_constant_override("separation", 8)
-	_content.add_child(transport)
+	transport.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	transport_panel.add_child(transport)
 	_video_play_button = Button.new()
-	_video_play_button.text = "▶"
+	_video_play_button.icon = ICON_MEDIA_PLAY
+	_video_play_button.expand_icon = true
 	NotLightL10n.bind_tooltip(_video_play_button, "notes.embed.play")
-	_video_play_button.theme_type_variation = "CompactIconButton"
-	_video_play_button.custom_minimum_size = Vector2(36.0, 34.0)
+	_video_play_button.theme_type_variation = "MediaPrimaryIconButton"
+	_video_play_button.custom_minimum_size = Vector2(40.0, 38.0)
+	_video_play_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_video_play_button.pressed.connect(_on_video_play_pressed)
 	transport.add_child(_video_play_button)
+	_repeat_button = _make_repeat_button()
+	transport.add_child(_repeat_button)
+	_video_extract_menu = MenuButton.new()
+	_video_extract_menu.icon = ICON_VIDEO_EXTRACT
+	_video_extract_menu.expand_icon = true
+	_video_extract_menu.theme_type_variation = "MediaIconButton"
+	_video_extract_menu.custom_minimum_size = Vector2(40.0, 38.0)
+	_video_extract_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_video_extract_menu.text = ""
+	NotLightL10n.bind_tooltip(_video_extract_menu, "extract.open")
+	var extract_popup: PopupMenu = _video_extract_menu.get_popup()
+	extract_popup.add_item(NotLightL10n.text("extract.frame.action"), int(VideoExtractEditor.Mode.FRAME))
+	extract_popup.add_item(NotLightL10n.text("extract.clip.action"), int(VideoExtractEditor.Mode.CLIP))
+	extract_popup.id_pressed.connect(_on_video_extract_menu_pressed)
+	transport.add_child(_video_extract_menu)
 	_video_seek = HSlider.new()
 	_video_seek.scrollable = false
 	_video_seek.min_value = 0.0
 	_video_seek.max_value = 1.0
 	_video_seek.step = 0.05
 	_video_seek.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_video_seek.custom_minimum_size = Vector2(80.0, 24.0)
+	_video_seek.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_video_seek.custom_minimum_size = Vector2(80.0, 28.0)
 	_video_seek.drag_started.connect(_on_video_seek_drag_started)
 	_video_seek.drag_ended.connect(_on_video_seek_drag_ended)
+	_video_seek.value_changed.connect(_on_video_seek_value_changed)
 	transport.add_child(_video_seek)
 	_video_time = Label.new()
-	_video_time.theme_type_variation = "CaptionLabel"
+	_video_time.theme_type_variation = "CaptionStrongLabel"
 	_video_time.text = NotLightL10n.text("ui.format.time_zero_short")
+	_video_time.custom_minimum_size = Vector2(74.0, 0.0)
+	_video_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_video_time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_video_time.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	transport.add_child(_video_time)
 	if _video_media != null:
 		# Never launch FFmpeg thumbnail extraction from a Notes UI rebuild. If the
@@ -364,6 +425,15 @@ func _build_video_preview() -> void:
 	call_deferred("_update_video_geometry")
 
 
+func _on_video_extract_menu_pressed(mode: int) -> void:
+	if _asset_id.is_empty() or _kind != AssetKinds.VIDEO:
+		return
+	var position: float = _saved_position
+	if _video_player != null and _video_player.stream != null:
+		position = maxf(0.0, _video_player.stream_position)
+	video_extract_requested.emit(_asset_id, mode, position)
+
+
 func _build_audio_preview() -> void:
 	_audio_waveform = TextureRect.new()
 	_audio_waveform.custom_minimum_size = Vector2(0.0, AUDIO_WAVEFORM_HEIGHT)
@@ -378,29 +448,45 @@ func _build_audio_preview() -> void:
 		var waveform: Texture2D = _audio_media.get_waveform(_asset_id)
 		if waveform != null:
 			_audio_waveform.texture = waveform
+	var transport_panel: PanelContainer = PanelContainer.new()
+	transport_panel.theme_type_variation = "MediaTransportPanel"
+	transport_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_content.add_child(transport_panel)
 	var transport: HBoxContainer = HBoxContainer.new()
 	transport.add_theme_constant_override("separation", 8)
-	_content.add_child(transport)
+	transport.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	transport_panel.add_child(transport)
 	_audio_play_button = Button.new()
-	_audio_play_button.text = "▶"
+	_audio_play_button.icon = ICON_MEDIA_PLAY
+	_audio_play_button.expand_icon = true
 	NotLightL10n.bind_tooltip(_audio_play_button, "notes.embed.play")
-	_audio_play_button.theme_type_variation = "CompactIconButton"
-	_audio_play_button.custom_minimum_size = Vector2(36.0, 34.0)
+	_audio_play_button.theme_type_variation = "MediaPrimaryIconButton"
+	_audio_play_button.custom_minimum_size = Vector2(40.0, 38.0)
+	_audio_play_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_audio_play_button.pressed.connect(_on_audio_play_pressed)
 	transport.add_child(_audio_play_button)
+	_repeat_button = _make_repeat_button()
+	transport.add_child(_repeat_button)
 	_audio_seek = HSlider.new()
 	_audio_seek.scrollable = false
 	_audio_seek.min_value = 0.0
 	_audio_seek.max_value = 1.0
 	_audio_seek.step = 0.05
 	_audio_seek.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_audio_seek.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_audio_seek.custom_minimum_size = Vector2(80.0, 28.0)
 	_audio_seek.drag_ended.connect(_on_audio_seek_drag_ended)
 	transport.add_child(_audio_seek)
 	_audio_time = Label.new()
-	_audio_time.theme_type_variation = "CaptionLabel"
+	_audio_time.theme_type_variation = "CaptionStrongLabel"
 	_audio_time.text = NotLightL10n.text("ui.format.time_zero_short")
+	_audio_time.custom_minimum_size = Vector2(74.0, 0.0)
+	_audio_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_audio_time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_audio_time.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	transport.add_child(_audio_time)
 	_audio_player = AudioStreamPlayer.new()
+	_audio_player.finished.connect(_on_media_finished)
 	add_child(_audio_player)
 	_audio_player.add_to_group(AppAudioService.FOREGROUND_MEDIA_GROUP)
 
@@ -484,6 +570,8 @@ func _build_pdf_preview() -> void:
 
 func _clear_content() -> void:
 	deactivate_live()
+	if _video_scrub_assist != null:
+		_video_scrub_assist.cancel()
 	if _audio_player != null and is_instance_valid(_audio_player):
 		_audio_player.queue_free()
 	if _content != null:
@@ -500,6 +588,7 @@ func _clear_content() -> void:
 	_video_seek = null
 	_video_seek_dragging = false
 	_video_time = null
+	_video_extract_menu = null
 	_video_aspect_ratio = VIDEO_DEFAULT_ASPECT
 	_video_live_aspect_resolved = false
 	_audio_player = null
@@ -507,6 +596,7 @@ func _clear_content() -> void:
 	_audio_play_button = null
 	_audio_seek = null
 	_audio_time = null
+	_repeat_button = null
 	_pdf_scroll = null
 	_pdf_canvas = null
 	_pdf_view = null
@@ -553,19 +643,26 @@ func _ensure_video_stream() -> bool:
 		return false
 	if _video_player.stream != null:
 		return true
-	var path: String = _video_media.resolve_playback_path(_asset_id)
+	var plan: Dictionary = _video_media.playback_plan(_asset_id)
+	if not bool(plan.get("ready", false)):
+		_video_activation_pending = true
+		var reason: String = str(plan.get("reason", ""))
+		if reason == "metadata":
+			NotLightL10n.bind_text(_meta_label, "video.playback.checking")
+		elif reason == "compatibility":
+			NotLightL10n.bind_text(_meta_label, "video.playback.preparing_compatibility")
+		else:
+			NotLightL10n.bind_text(_meta_label, "notes.embed.media_unavailable")
+		return false
+	var path: String = str(plan.get("path", ""))
 	if path.is_empty() or not FileAccess.file_exists(path):
 		NotLightL10n.bind_text(_meta_label, "notes.embed.media_unavailable")
 		return false
-	if not ClassDB.class_exists("FFmpegVideoStream"):
-		NotLightL10n.bind_text(_meta_label, "library.preview.video_backend_unavailable")
-		return false
-	var instance: Object = ClassDB.instantiate("FFmpegVideoStream")
-	var stream: VideoStream = instance as VideoStream
+	var stream: VideoStream = _video_media.create_playback_stream(path)
 	if stream == null:
 		NotLightL10n.bind_text(_meta_label, "library.preview.video_backend_unavailable")
 		return false
-	stream.call("set_file", path)
+	_video_activation_pending = false
 	_video_player.stream = stream
 	return true
 
@@ -587,16 +684,29 @@ func _ensure_audio_stream() -> bool:
 
 
 func _on_video_play_pressed() -> void:
-	if _video_player != null and _video_player.stream != null and _video_player.is_playing():
-		_video_player.paused = not _video_player.paused
-		_video_play_button.text = "▶" if _video_player.paused else "Ⅱ"
-		set_process(not _video_player.paused or (_audio_player != null and _audio_player.has_stream_playback()))
+	if _video_player == null or _video_player.stream == null:
+		live_activation_requested.emit(self)
 		return
-	live_activation_requested.emit(self)
+	if _video_player.paused:
+		_video_player.paused = false
+		_cycle.clear_finished()
+	elif _video_player.is_playing():
+		_video_player.paused = true
+	else:
+		var duration: float = maxf(0.0, _video_player.get_stream_length())
+		_saved_position = _cycle.resume_position(_saved_position, duration)
+		_video_player.play()
+		_video_player.paused = true
+		_video_player.stream_position = _saved_position
+		_video_player.paused = false
+	_set_play_button_state(_video_play_button, not _video_player.paused)
+	set_process(not _video_player.paused or (_audio_player != null and _audio_player.has_stream_playback()))
 
 
 func _on_video_seek_drag_started() -> void:
 	_video_seek_dragging = true
+	if _video_scrub_assist != null:
+		_video_scrub_assist.begin()
 
 
 func _on_video_seek_drag_ended(value_changed: bool) -> void:
@@ -604,24 +714,106 @@ func _on_video_seek_drag_ended(value_changed: bool) -> void:
 	if not value_changed or _video_player == null or _video_player.stream == null:
 		return
 	_saved_position = maxf(0.0, _video_seek.value)
-	_video_player.stream_position = _saved_position
+	_cycle.clear_finished()
+	if _video_scrub_assist != null:
+		_video_scrub_assist.commit(_saved_position)
+	else:
+		_video_player.stream_position = _saved_position
+
+
+func _on_video_seek_value_changed(value: float) -> void:
+	if not _video_seek_dragging:
+		return
+	_saved_position = maxf(0.0, value)
+	if _video_scrub_assist != null:
+		_video_scrub_assist.preview(_saved_position)
+	var duration: float = maxf(0.0, _video_player.get_stream_length()) if _video_player != null and _video_player.stream != null else maxf(0.0, _video_seek.max_value)
+	_video_time.text = _time_text(_saved_position, duration)
 
 
 func _on_audio_play_pressed() -> void:
-	if _audio_player != null and _audio_player.stream != null and _audio_player.has_stream_playback():
-		_audio_player.stream_paused = not _audio_player.stream_paused
-		_audio_play_button.text = "▶" if _audio_player.stream_paused else "Ⅱ"
-		set_process(not _audio_player.stream_paused or (_video_player != null and _video_player.is_playing()))
+	if _audio_player == null or _audio_player.stream == null:
+		live_activation_requested.emit(self)
 		return
-	live_activation_requested.emit(self)
+	if _audio_player.has_stream_playback():
+		_audio_player.stream_paused = not _audio_player.stream_paused
+		if not _audio_player.stream_paused:
+			_cycle.clear_finished()
+	else:
+		var duration: float = maxf(0.0, _audio_player.stream.get_length())
+		_saved_position = _cycle.resume_position(_saved_position, duration)
+		_audio_player.play(_saved_position)
+	_set_play_button_state(_audio_play_button, not _audio_player.stream_paused)
+	set_process(not _audio_player.stream_paused or (_video_player != null and _video_player.is_playing()))
 
 
 func _on_audio_seek_drag_ended(value_changed: bool) -> void:
 	if not value_changed or _audio_player == null or _audio_player.stream == null:
 		return
 	_saved_position = maxf(0.0, _audio_seek.value)
+	_cycle.clear_finished()
 	if _audio_player.has_stream_playback():
 		_audio_player.seek(_saved_position)
+
+
+func _make_repeat_button() -> Button:
+	var button: Button = Button.new()
+	button.text = "↻"
+	button.toggle_mode = true
+	button.theme_type_variation = "MediaIconButton"
+	button.custom_minimum_size = Vector2(40.0, 38.0)
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.set_pressed_no_signal(_cycle.is_repeat_enabled())
+	NotLightL10n.bind_tooltip(button, "media.repeat.enable")
+	button.toggled.connect(_on_repeat_toggled)
+	return button
+
+
+func _set_play_button_state(button: Button, playing: bool) -> void:
+	if button == null:
+		return
+	button.text = ""
+	button.icon = ICON_MEDIA_PAUSE if playing else ICON_MEDIA_PLAY
+
+
+func _on_repeat_toggled(enabled: bool) -> void:
+	_cycle.set_repeat_enabled(enabled)
+	if _repeat_button != null:
+		_repeat_button.set_pressed_no_signal(enabled)
+		NotLightL10n.bind_tooltip(_repeat_button, "media.repeat.disable" if enabled else "media.repeat.enable")
+	if _video_player != null:
+		_video_player.loop = enabled
+
+
+func _on_media_finished() -> void:
+	_saved_position = 0.0
+	var should_repeat: bool = _cycle.mark_finished()
+	if _kind == AssetKinds.VIDEO and _video_seek != null:
+		_video_seek.set_value_no_signal(0.0)
+		_video_time.text = _time_text(0.0, maxf(0.0, _video_player.get_stream_length()))
+	elif _kind == AssetKinds.AUDIO and _audio_seek != null:
+		_audio_seek.set_value_no_signal(0.0)
+		_audio_time.text = _time_text(0.0, maxf(0.0, _audio_player.stream.get_length()))
+	if should_repeat:
+		_cycle.clear_finished()
+		if _kind == AssetKinds.VIDEO and _video_player != null and _video_player.stream != null:
+			_video_player.play()
+			_video_player.paused = true
+			_video_player.stream_position = 0.0
+			_video_player.paused = false
+			_set_play_button_state(_video_play_button, true)
+			set_process(true)
+			return
+		if _kind == AssetKinds.AUDIO and _audio_player != null and _audio_player.stream != null:
+			_audio_player.play(0.0)
+			_set_play_button_state(_audio_play_button, true)
+			set_process(true)
+			return
+	if _video_play_button != null:
+		_set_play_button_state(_video_play_button, false)
+	if _audio_play_button != null:
+		_set_play_button_state(_audio_play_button, false)
+	set_process(false)
 
 
 func _on_show_inline_pressed() -> void:
@@ -734,6 +926,18 @@ func _on_texture_ready(changed_asset_id: String) -> void:
 	_refresh_image_texture()
 
 
+func _on_video_metadata_ready(changed_asset_id: String, _metadata: Dictionary) -> void:
+	if changed_asset_id != _asset_id or not _video_activation_pending:
+		return
+	live_activation_requested.emit(self)
+
+
+func _on_video_playback_variant_changed(changed_asset_id: String, _path: String, _variant: String) -> void:
+	if changed_asset_id != _asset_id or not _video_activation_pending:
+		return
+	live_activation_requested.emit(self)
+
+
 func _on_video_thumbnail_ready(changed_asset_id: String) -> void:
 	if changed_asset_id != _asset_id or _kind != AssetKinds.VIDEO or _video_poster == null or _video_media == null:
 		return
@@ -787,8 +991,13 @@ func _connect_services() -> void:
 		_image_cache.texture_ready.connect(_on_texture_ready)
 	if _library != null and not _library.library_changed.is_connected(_on_library_changed):
 		_library.library_changed.connect(_on_library_changed)
-	if _video_media != null and not _video_media.thumbnail_ready.is_connected(_on_video_thumbnail_ready):
-		_video_media.thumbnail_ready.connect(_on_video_thumbnail_ready)
+	if _video_media != null:
+		if not _video_media.thumbnail_ready.is_connected(_on_video_thumbnail_ready):
+			_video_media.thumbnail_ready.connect(_on_video_thumbnail_ready)
+		if not _video_media.metadata_ready.is_connected(_on_video_metadata_ready):
+			_video_media.metadata_ready.connect(_on_video_metadata_ready)
+		if not _video_media.playback_variant_changed.is_connected(_on_video_playback_variant_changed):
+			_video_media.playback_variant_changed.connect(_on_video_playback_variant_changed)
 	if _audio_media != null:
 		if not _audio_media.waveform_ready.is_connected(_on_audio_waveform_ready):
 			_audio_media.waveform_ready.connect(_on_audio_waveform_ready)
@@ -806,8 +1015,13 @@ func _disconnect_services() -> void:
 		_image_cache.texture_ready.disconnect(_on_texture_ready)
 	if _library != null and _library.library_changed.is_connected(_on_library_changed):
 		_library.library_changed.disconnect(_on_library_changed)
-	if _video_media != null and _video_media.thumbnail_ready.is_connected(_on_video_thumbnail_ready):
-		_video_media.thumbnail_ready.disconnect(_on_video_thumbnail_ready)
+	if _video_media != null:
+		if _video_media.thumbnail_ready.is_connected(_on_video_thumbnail_ready):
+			_video_media.thumbnail_ready.disconnect(_on_video_thumbnail_ready)
+		if _video_media.metadata_ready.is_connected(_on_video_metadata_ready):
+			_video_media.metadata_ready.disconnect(_on_video_metadata_ready)
+		if _video_media.playback_variant_changed.is_connected(_on_video_playback_variant_changed):
+			_video_media.playback_variant_changed.disconnect(_on_video_playback_variant_changed)
 	if _audio_media != null:
 		if _audio_media.waveform_ready.is_connected(_on_audio_waveform_ready):
 			_audio_media.waveform_ready.disconnect(_on_audio_waveform_ready)

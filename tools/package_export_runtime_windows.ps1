@@ -118,6 +118,33 @@ Copy-RequiredFile (Join-Path $qpdfSource "qpdf30.dll") (Join-Path $qpdfDest "qpd
 Copy-CleanDirectory (Join-Path $projectRoot "tools\typst\windows") (Join-Path $BuildDir "tools\typst\windows")
 Copy-CleanDirectory (Join-Path $projectRoot "tools\typst\packages\local\mitex\0.2.7") (Join-Path $BuildDir "tools\typst\packages\local\mitex\0.2.7")
 
+# Paddle Formula OCR project code/setup is small and is always copied. Never copy
+# a locally installed Python/Paddle/model runtime into the distributable: doing so would silently
+# turn a source-side optional dependency into redistributed Python/Paddle object code.
+$paddleSidecarSource = Join-Path $projectRoot "tools\paddle_formula\sidecar"
+$paddleSidecarDest = Join-Path $BuildDir "tools\paddle_formula\sidecar"
+Copy-CleanDirectory $paddleSidecarSource $paddleSidecarDest
+$paddleSetupSource = Join-Path $projectRoot "tools\paddle_formula\windows"
+$paddleSetupDest = Join-Path $BuildDir "tools\paddle_formula\windows"
+if (Test-Path -LiteralPath $paddleSetupDest) { Remove-Item -LiteralPath $paddleSetupDest -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $paddleSetupDest | Out-Null
+foreach ($name in @("README.md", "INSTALL_FORMULA_OCR.bat", "INSTALL_CPU_RUNTIME.ps1", "DOWNLOAD_MODEL.ps1", "CHECK_RUNTIME.ps1", "NATIVE_PROCESS.ps1", "FORMULA_RUNTIME_LOCK.txt")) {
+    Copy-RequiredFile (Join-Path $paddleSetupSource $name) (Join-Path $paddleSetupDest $name)
+}
+
+# Structured Math Compute uses its own private CPython/SymPy runtime. Export only
+# the verified installer contract and sidecar; never redistribute a developer runtime.
+$computeSidecarSource = Join-Path $projectRoot "tools\python_compute\sidecar"
+$computeSidecarDest = Join-Path $BuildDir "tools\python_compute\sidecar"
+Copy-CleanDirectory $computeSidecarSource $computeSidecarDest
+$computeSetupSource = Join-Path $projectRoot "tools\python_compute\windows"
+$computeSetupDest = Join-Path $BuildDir "tools\python_compute\windows"
+if (Test-Path -LiteralPath $computeSetupDest) { Remove-Item -LiteralPath $computeSetupDest -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $computeSetupDest | Out-Null
+foreach ($name in @("INSTALL_COMPUTE_RUNTIME.bat", "INSTALL_RUNTIME.ps1", "CHECK_RUNTIME.ps1", "COMPUTE_RUNTIME_LOCK.json", "COMPUTE_RUNTIME_LOCK.txt")) {
+    Copy-RequiredFile (Join-Path $computeSetupSource $name) (Join-Path $computeSetupDest $name)
+}
+
 # Legal/provenance files are copied beside the application.
 foreach ($name in @("LICENSE", "COPYRIGHT", "README.md", "THIRD_PARTY_NOTICES.md", "CORRESPONDING_SOURCE.md", "RELEASE_COMPLIANCE.md", "THIRD_PARTY_COMPONENTS.json")) {
     $source = Join-Path $projectRoot $name
@@ -135,7 +162,9 @@ $provenance = @(
     @{ Source = "tools\ffmpeg\windows\GYAN_BUILD_README.txt"; Destination = "FFMPEG_BUILD_README.txt" },
     @{ Source = "tools\poppler\SOURCE_INFO.md"; Destination = "POPPLER_SOURCE_INFO.md" },
     @{ Source = "tools\qpdf\SOURCE_INFO.md"; Destination = "QPDF_SOURCE_INFO.md" },
-    @{ Source = "tools\typst\SOURCE_INFO.md"; Destination = "FORMULA_RUNTIME_SOURCE_INFO.md" }
+    @{ Source = "tools\typst\SOURCE_INFO.md"; Destination = "FORMULA_RUNTIME_SOURCE_INFO.md" },
+    @{ Source = "tools\paddle_formula\SOURCE_INFO.md"; Destination = "PADDLE_FORMULA_SOURCE_INFO.md" },
+    @{ Source = "tools\python_compute\SOURCE_INFO.md"; Destination = "PYTHON_COMPUTE_SOURCE_INFO.md" }
 )
 foreach ($item in $provenance) {
     $source = Join-Path $projectRoot $item.Source
@@ -155,6 +184,10 @@ $manifest = [ordered]@{
         qpdf = "tools/qpdf/windows/bin"
         typst = "tools/typst/windows"
         mitex = "tools/typst/packages/local/mitex/0.2.7"
+        paddle_formula_sidecar = "tools/paddle_formula/sidecar"
+        paddle_formula_setup = "tools/paddle_formula/windows"
+        python_compute_sidecar = "tools/python_compute/sidecar"
+        python_compute_setup = "tools/python_compute/windows"
     }
     missing_runtime = @()
     copy_failures = @()

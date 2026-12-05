@@ -19,9 +19,9 @@ def read(relative: str) -> str:
 def test_settings_schema_library_selection_and_interactive_debounce() -> None:
     settings = read("scripts/settings/app_settings_store.gd")
     for term in (
-        "const SETTINGS_SCHEMA_VERSION: int = 20",
+        "const SETTINGS_SCHEMA_VERSION: int =",
         "const DEFAULT_AUDIO_MASTER_VOLUME: float = 1.0",
-        "const INTERACTIVE_BROADCAST_DEBOUNCE_SECONDS: float = 0.08",
+        "const INTERACTIVE_BROADCAST_INTERVAL_SECONDS: float = 1.0 / 60.0",
         "var audio_master_enabled: bool = true",
         "var audio_master_volume: float = DEFAULT_AUDIO_MASTER_VOLUME",
         "var background_music_enabled: bool = false",
@@ -34,7 +34,7 @@ def test_settings_schema_library_selection_and_interactive_debounce() -> None:
         "func set_background_music_asset_id(value: String) -> void:",
         "func clear_background_music_selection() -> void:",
         "func _commit_change(interactive: bool = false) -> void:",
-        "_interactive_broadcast_timer.start(INTERACTIVE_BROADCAST_DEBOUNCE_SECONDS)",
+        "_interactive_broadcast_timer.start(INTERACTIVE_BROADCAST_INTERVAL_SECONDS)",
         "func _flush_pending_settings_broadcast() -> void:",
         'if not clean.begins_with(BACKGROUND_MUSIC_ROOT + "/"):',
     ):

@@ -7,10 +7,13 @@ var _telemetry: PerformanceTelemetryService
 var _visible_connector_ids: PackedInt64Array = PackedInt64Array()
 var _hidden_connector_ids: Dictionary = {}
 var _batches: Array[Dictionary] = []
+var _closeup_polylines: Array[Dictionary] = []
 var _zoom: float = 1.0
 var _maximum_segments: int = 120000
 var _lod_level: int = int(BoardRenderPolicy.LodLevel.FULL)
 var _last_segment_count: int = 0
+var _use_closeup_renderer: bool = false
+var _curve_pixel_step: float = 7.0
 
 
 func configure_telemetry(telemetry_service: PerformanceTelemetryService) -> void:
@@ -34,9 +37,19 @@ func rebuild(
 		_lod_level = lod_level
 	elif runtime != null:
 		_lod_level = int(runtime.render_policy.lod_for_zoom(_zoom))
+	_use_closeup_renderer = false
+	_curve_pixel_step = 7.0
+	if runtime != null:
+		_curve_pixel_step = clampf(runtime.render_policy.connector_curve_pixel_step, 2.0, 24.0)
+		_use_closeup_renderer = (
+			int(runtime.render_policy.connector_quality) >= int(BoardRenderPolicy.ConnectorQuality.HIGH)
+			and _lod_level == int(BoardRenderPolicy.LodLevel.FULL)
+			and _zoom >= runtime.render_policy.connector_closeup_zoom
+		)
 	_visible_connector_ids = PackedInt64Array()
 	if runtime == null:
 		_batches.clear()
+		_closeup_polylines.clear()
 		_last_segment_count = 0
 		if _telemetry != null:
 			_telemetry.set_developer_gauge(&"connector_segments", 0.0)
@@ -83,6 +96,7 @@ func clear() -> void:
 	_visible_connector_ids = PackedInt64Array()
 	_hidden_connector_ids.clear()
 	_batches.clear()
+	_closeup_polylines.clear()
 	_last_segment_count = 0
 	if _telemetry != null:
 		_telemetry.set_developer_gauge(&"connector_segments", 0.0)
@@ -92,6 +106,7 @@ func clear() -> void:
 
 func _rebuild_geometry() -> void:
 	_batches.clear()
+	_closeup_polylines.clear()
 	if _runtime == null:
 		_last_segment_count = 0
 		if _telemetry != null:
@@ -115,8 +130,10 @@ func _rebuild_geometry() -> void:
 			continue
 		var source_anchor: int = _runtime.model.connectors.get_source_anchor(connector_id)
 		var target_anchor: int = _runtime.model.connectors.get_target_anchor(connector_id)
-		var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor)
-		var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor)
+		var source_rotation: float = _runtime.model.transforms.get_rotation(source_id)
+		var target_rotation: float = _runtime.model.transforms.get_rotation(target_id)
+		var start: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(source_id), source_anchor, source_rotation)
+		var finish: Vector2 = ConnectorGeometry.anchor_position(_runtime.model.get_entity_bounds(target_id), target_anchor, target_rotation)
 		var router_points: PackedVector2Array = _runtime.model.connectors.get_router_points(connector_id)
 		var remaining_segments: int = _maximum_segments - emitted_segments
 		var curve: PackedVector2Array = _curve_for_lod(
@@ -125,7 +142,9 @@ func _rebuild_geometry() -> void:
 			finish,
 			target_anchor,
 			router_points,
-			remaining_segments
+			remaining_segments,
+			source_rotation,
+			target_rotation
 		)
 		if curve.size() < 2:
 			continue
@@ -133,6 +152,31 @@ func _rebuild_geometry() -> void:
 		var draw_arrows: bool = _lod_level != int(BoardRenderPolicy.LodLevel.PLACEHOLDER)
 		var arrow_at_start: bool = draw_arrows and ConnectorGeometry.direction_has_source_arrow(direction)
 		var arrow_at_end: bool = draw_arrows and ConnectorGeometry.direction_has_target_arrow(direction)
+		var color: Color = _runtime.model.connectors.get_color(connector_id)
+		var width: float = _runtime.model.connectors.get_width(connector_id)
+		if _use_closeup_renderer:
+			var arrow_segments: PackedVector2Array = PackedVector2Array()
+			if arrow_at_start and curve.size() >= 2:
+				ConnectorGeometry.append_arrowhead_segments(arrow_segments, curve[0], curve[1], 13.0, 7.0)
+			if arrow_at_end and curve.size() >= 2:
+				ConnectorGeometry.append_arrowhead_segments(arrow_segments, curve[curve.size() - 1], curve[curve.size() - 2], 13.0, 7.0)
+			var segment_cost: int = maxi(1, curve.size() - 1) + int(arrow_segments.size() / 2)
+			if segment_cost > remaining_segments:
+				if remaining_segments <= 0:
+					budget_skipped += 1
+					continue
+				curve = PackedVector2Array([start, finish])
+				arrow_segments = PackedVector2Array()
+				segment_cost = 1
+			_closeup_polylines.append({
+				"curve": curve,
+				"arrows": arrow_segments,
+				"color": color,
+				"width": width,
+			})
+			emitted_segments += segment_cost
+			rendered_connectors += 1
+			continue
 		var arrow_world_scale: float = 1.0 / _zoom
 		var segments: PackedVector2Array = ConnectorGeometry.append_curve_segments(
 			PackedVector2Array(),
@@ -144,9 +188,6 @@ func _rebuild_geometry() -> void:
 		)
 		var segment_cost: int = int(segments.size() / 2)
 		if segment_cost > remaining_segments:
-			# The shared curve sampler has a deliberate minimum quality floor. Near
-			# the global geometry budget, fall back to one deterministic segment
-			# rather than overshooting that budget or dropping the connector.
 			if remaining_segments <= 0:
 				budget_skipped += 1
 				continue
@@ -159,8 +200,6 @@ func _rebuild_geometry() -> void:
 				false
 			)
 			segment_cost = 1
-		var color: Color = _runtime.model.connectors.get_color(connector_id)
-		var width: float = _runtime.model.connectors.get_width(connector_id)
 		var key: String = "%s|%.3f" % [color.to_html(true), width]
 		var batch: Dictionary = {}
 		var existing: Variant = batch_by_style.get(key)
@@ -204,7 +243,9 @@ func _curve_for_lod(
 	finish: Vector2,
 	finish_anchor: int,
 	router_points: PackedVector2Array,
-	remaining_segments: int
+	remaining_segments: int,
+	start_rotation: float,
+	finish_rotation: float
 ) -> PackedVector2Array:
 	match _lod_level:
 		BoardRenderPolicy.LodLevel.PLACEHOLDER:
@@ -225,10 +266,13 @@ func _curve_for_lod(
 				finish_anchor,
 				router_points,
 				_zoom,
-				medium_samples
+				medium_samples,
+				maxf(7.0, _curve_pixel_step),
+				start_rotation,
+				finish_rotation
 			)
 		_:
-			var full_samples: int = clampi(remaining_segments - 4, 16, 320)
+			var full_samples: int = clampi(remaining_segments - 4, 16, 720)
 			return ConnectorGeometry.sample_routed_curve(
 				start,
 				start_anchor,
@@ -236,12 +280,25 @@ func _curve_for_lod(
 				finish_anchor,
 				router_points,
 				_zoom,
-				full_samples
+				full_samples,
+				_curve_pixel_step,
+				start_rotation,
+				finish_rotation
 			)
 
 
 func _draw() -> void:
 	var draw_start_usec: int = Time.get_ticks_usec() if _telemetry != null and _telemetry.developer_diagnostics_enabled() else -1
+	for item: Dictionary in _closeup_polylines:
+		var curve: PackedVector2Array = item.get("curve", PackedVector2Array()) as PackedVector2Array
+		if curve.size() < 2:
+			continue
+		var color: Color = item.get("color", ConnectorStore.DEFAULT_COLOR) as Color
+		var width: float = float(item.get("width", ConnectorStore.DEFAULT_WIDTH))
+		draw_polyline(curve, color, width, true)
+		var arrows: PackedVector2Array = item.get("arrows", PackedVector2Array()) as PackedVector2Array
+		if arrows.size() >= 2:
+			draw_multiline(arrows, color, width, true)
 	for batch: Dictionary in _batches:
 		var segments: PackedVector2Array = batch.get("segments", PackedVector2Array()) as PackedVector2Array
 		if segments.size() < 2:

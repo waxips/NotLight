@@ -53,11 +53,18 @@ func _draw() -> void:
 	for entity_id: int in _visible_ids:
 		if _hidden_ids.has(entity_id) or not _runtime.model.pdfs.contains(entity_id):
 			continue
-		_draw_pdf(entity_id)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		var draw_bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			draw_bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
+		_draw_pdf(entity_id, draw_bounds)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _draw_pdf(entity_id: int) -> void:
-	var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+func _draw_pdf(entity_id: int, bounds: Rect2) -> void:
 	var asset_id: String = _runtime.model.pdfs.get_asset_id(entity_id)
 	var page_index: int = _runtime.model.pdfs.get_page_index(entity_id)
 	var desired_extent: float = maxf(bounds.size.x, bounds.size.y) * _zoom

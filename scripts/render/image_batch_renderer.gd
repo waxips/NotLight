@@ -71,7 +71,12 @@ func _draw() -> void:
 	for entity_id: int in _visible_ids:
 		if _hidden_ids.has(entity_id) or not _runtime.model.images.contains(entity_id):
 			continue
-		var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		var bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
 		var asset_id: String = _runtime.model.images.get_asset_id(entity_id)
 		var desired_extent: float = maxf(bounds.size.x, bounds.size.y) * _zoom
 		var texture: Texture2D = null
@@ -81,6 +86,8 @@ func _draw() -> void:
 			draw_texture_rect(texture, bounds, false)
 		else:
 			_draw_placeholder(bounds, asset_id)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_placeholder(bounds: Rect2, asset_id: String) -> void:

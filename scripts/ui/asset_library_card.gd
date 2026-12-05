@@ -41,6 +41,8 @@ var _meta_label: Label
 var _usage_label: Label
 var _preview_texture: TextureRect
 var _preview_fallback: CenterContainer
+var _liked_badge: TextureRect
+var _liked: bool = false
 var _insert_button: Button
 var _workspace_insert_button: Button
 var _menu: PopupMenu
@@ -124,6 +126,7 @@ func configure(
 	_feature_usage_count = int(record.get("feature_usage_count", 0))
 	_kind = int(record.get("kind", AssetKinds.OTHER))
 	_hash_sha256 = str(record.get("hash_sha256", "")).strip_edges().to_lower()
+	_liked = bool(record.get("liked", false))
 	_cache = image_cache
 	_video_media = video_media
 	_audio_media = audio_media
@@ -160,6 +163,7 @@ func configure(
 	else:
 		NotLightL10n.bind_text(_usage_label, "library.usage.none")
 		_usage_label.add_theme_color_override("font_color", NotLightTheme.semantic_color("text_muted"))
+	set_liked(_liked)
 	if _menu != null and _delete_menu_index >= 0:
 		_menu.set_item_disabled(_delete_menu_index, not allow_delete)
 	var can_insert: bool = allow_insert and AssetKinds.is_board_insertable(_kind)
@@ -215,6 +219,12 @@ func configure(
 		_refresh_audio_meta()
 
 
+func set_liked(liked: bool) -> void:
+	_liked = liked
+	if _liked_badge != null:
+		_liked_badge.visible = liked
+
+
 func _build_ui() -> void:
 	var root: VBoxContainer = VBoxContainer.new()
 	root.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -243,6 +253,27 @@ func _build_ui() -> void:
 	_kind_label.theme_type_variation = "AssetKindLabel"
 	_kind_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_preview_fallback.add_child(_kind_label)
+
+	var preview_overlay: Control = Control.new()
+	preview_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	preview_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview.add_child(preview_overlay)
+	_liked_badge = TextureRect.new()
+	_liked_badge.texture = load("res://assets/icons/heart_filled.svg") as Texture2D
+	_liked_badge.anchor_left = 1.0
+	_liked_badge.anchor_top = 0.0
+	_liked_badge.anchor_right = 1.0
+	_liked_badge.anchor_bottom = 0.0
+	_liked_badge.offset_left = -34.0
+	_liked_badge.offset_top = 8.0
+	_liked_badge.offset_right = -8.0
+	_liked_badge.offset_bottom = 34.0
+	_liked_badge.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_liked_badge.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_liked_badge.modulate = NotLightTheme.semantic_color("accent")
+	_liked_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_liked_badge.visible = _liked
+	preview_overlay.add_child(_liked_badge)
 
 	var title_row: HBoxContainer = HBoxContainer.new()
 	title_row.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -482,7 +513,7 @@ func _on_menu_pressed(menu_id: int) -> void:
 			if embed_syntax.is_empty():
 				message_requested.emit(NotLightL10n.text("notes.embed.copy_failed"))
 			else:
-				DisplayServer.clipboard_set(embed_syntax)
+				ClipboardService.copy_text(embed_syntax)
 				message_requested.emit(NotLightL10n.text("notes.embed.copied"))
 		MENU_VIDEO_OPTIMIZE:
 			if _video_media == null or not _video_media.enqueue_optimization(asset_id, "auto"):

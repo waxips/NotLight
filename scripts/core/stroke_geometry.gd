@@ -45,11 +45,14 @@ static func to_local_points(points: PackedVector2Array, bounds: Rect2) -> Packed
 static func transformed_points(local_points: PackedVector2Array, original_size: Vector2, bounds: Rect2) -> PackedVector2Array:
 	var safe_original: Vector2 = Vector2(maxf(original_size.x, EPSILON), maxf(original_size.y, EPSILON))
 	var scale: Vector2 = Vector2(bounds.size.x / safe_original.x, bounds.size.y / safe_original.y)
-	var result: PackedVector2Array = PackedVector2Array()
-	result.resize(local_points.size())
-	for index: int in range(local_points.size()):
-		result[index] = bounds.position + local_points[index] * scale
-	return result
+	return Transform2D(0.0, scale, 0.0, bounds.position) * local_points
+
+
+static func project_points_to_screen(points: PackedVector2Array, camera_position: Vector2, zoom: float, viewport_size: Vector2) -> PackedVector2Array:
+	# Keep the preview in screen units. Two native packed transformations
+	# preserve the subtraction-before-multiplication order of world_to_screen.
+	var relative: PackedVector2Array = Transform2D(0.0, -camera_position) * points
+	return Transform2D(0.0, Vector2.ONE * zoom, 0.0, viewport_size * 0.5) * relative
 
 
 static func simplify_polyline(points: PackedVector2Array, tolerance: float, maximum_points: int = 0) -> PackedVector2Array:

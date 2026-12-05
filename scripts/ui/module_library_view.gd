@@ -37,10 +37,12 @@ var _load_more_button: Button
 var _visible_limit: int = PAGE_SIZE
 var _artwork_cache: Dictionary = {}
 var _search_debounce: Timer
+var _refresh_pending: bool = false
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	focus_mode = Control.FOCUS_ALL
 	_build_ui()
 	_build_dialogs()
 	_search_debounce = Timer.new()
@@ -70,9 +72,31 @@ func configure(module_registry: ModuleRegistry, package_service: ModulePackageSe
 	_refresh()
 
 
+func resume_deferred_refresh() -> void:
+	if not _refresh_pending:
+		return
+	_refresh_pending = false
+	_refresh()
+
+
+func focus_context() -> void:
+	grab_focus()
+
+
 func focus_search() -> void:
 	if _search_edit != null:
 		_search_edit.grab_focus()
+
+
+func get_selected_module_id() -> String:
+	return _selected_module_id
+
+
+func clear_interaction_selection() -> bool:
+	if _selected_module_id.is_empty():
+		return false
+	_close_inspector()
+	return true
 
 
 func open_import_dialog() -> void:
@@ -271,6 +295,10 @@ func _build_dialogs() -> void:
 func _refresh() -> void:
 	if _grid == null:
 		return
+	if not is_visible_in_tree():
+		_refresh_pending = true
+		return
+	_refresh_pending = false
 	for child: Node in _grid.get_children():
 		_grid.remove_child(child)
 		child.queue_free()
@@ -420,6 +448,9 @@ func _update_grid_columns() -> void:
 
 
 func _on_modules_changed() -> void:
+	if not is_visible_in_tree():
+		_refresh_pending = true
+		return
 	_refresh()
 
 

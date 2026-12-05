@@ -32,6 +32,7 @@ var _scroll: ScrollContainer
 var _content: VBoxContainer
 var _tool_buttons: Dictionary = {}
 var _tool_group: ButtonGroup
+var _math_ink_hint: Label
 var _width_slider: HSlider
 var _width_label: Label
 var _spread_row: HBoxContainer
@@ -111,6 +112,43 @@ func apply_external_color(color: Color) -> void:
 	_commit_brush()
 
 
+func get_style_id() -> int:
+	return _style_id
+
+
+func is_eraser_enabled() -> bool:
+	return _eraser_enabled
+
+
+func get_effective_width() -> float:
+	return _eraser_radius if _eraser_enabled else _width
+
+
+func get_width_minimum() -> float:
+	return ERASER_MIN if _eraser_enabled else StrokeStore.MIN_WIDTH
+
+
+func get_width_maximum() -> float:
+	return ERASER_MAX if _eraser_enabled else StrokeStore.editor_max_width_for_style(_style_id)
+
+
+func action_select_style(style_id: int) -> bool:
+	if style_id < StrokeStore.STYLE_PEN or style_id > StrokeStore.STYLE_SPRAY:
+		return false
+	_select_style(style_id)
+	return true
+
+
+func action_select_eraser() -> bool:
+	_select_eraser()
+	return true
+
+
+func action_set_width(value: float) -> bool:
+	_on_width_changed(clampf(value, get_width_minimum(), get_width_maximum()))
+	return true
+
+
 func _build_ui() -> void:
 	var margin: MarginContainer = MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 12)
@@ -169,6 +207,12 @@ func _build_tool_selector() -> void:
 	eraser.pressed.connect(_select_eraser)
 	flow.add_child(eraser)
 	_tool_buttons["eraser"] = eraser
+	_math_ink_hint = Label.new()
+	NotLightL10n.bind_text(_math_ink_hint, "handwriting.pen_math_hint")
+	_math_ink_hint.theme_type_variation = "CaptionStrongLabel"
+	_math_ink_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_math_ink_hint.add_theme_color_override("font_color", NotLightTheme.semantic_color("accent"))
+	_content.add_child(_math_ink_hint)
 
 
 func _add_tool_button(parent: Control, style_id: int, title: String) -> void:
@@ -178,6 +222,8 @@ func _add_tool_button(parent: Control, style_id: int, title: String) -> void:
 	button.button_group = _tool_group
 	button.theme_type_variation = "SecondaryButton"
 	button.pressed.connect(_select_style.bind(style_id))
+	if style_id == StrokeStore.STYLE_PEN:
+		NotLightL10n.bind_tooltip(button, "handwriting.pen_math_tooltip")
 	parent.add_child(button)
 	_tool_buttons[style_id] = button
 
@@ -367,6 +413,8 @@ func _refresh_controls() -> void:
 	_width_slider.value = _eraser_radius if _eraser_enabled else minf(_width, _width_slider.max_value)
 	_spread_slider.value = _spray_spread
 	_spread_row.visible = not _eraser_enabled and _style_id == StrokeStore.STYLE_SPRAY
+	if _math_ink_hint != null:
+		_math_ink_hint.visible = not _eraser_enabled and _style_id == StrokeStore.STYLE_PEN
 	_color_controls.modulate = Color(1.0, 1.0, 1.0, 0.45) if _eraser_enabled else Color.WHITE
 	_color_button.disabled = _eraser_enabled
 	_guard = false

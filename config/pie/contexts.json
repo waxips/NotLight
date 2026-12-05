@@ -1,0 +1,655 @@
+{
+  "schema": "notlight.pie.contexts",
+  "version": 1,
+  "contexts": [
+	{
+	  "surface": "hub_boards",
+	  "items": [
+		{
+		  "action": "hub.create_board",
+		  "slot": 0
+		},
+		{
+		  "action": "hub.focus_search",
+		  "slot": 1
+		},
+		{
+		  "action": "group.hub.recent_boards",
+		  "slot": 2
+		},
+		{
+		  "action": "hub.open_settings",
+		  "slot": 4
+		},
+		{
+		  "action": "group.hub.sections",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "hub_library",
+	  "items": [
+		{
+		  "action": "library.import_resource",
+		  "slot": 0
+		},
+		{
+		  "action": "hub.focus_search",
+		  "slot": 1
+		},
+		{
+		  "action": "group.library.resource",
+		  "slot": 2
+		},
+		{
+		  "action": "notes.show_graph",
+		  "slot": 3
+		},
+		{
+		  "action": "hub.open_settings",
+		  "slot": 4
+		},
+		{
+		  "action": "group.library.views",
+		  "slot": 5
+		},
+		{
+		  "action": "group.hub.sections",
+		  "slot": 6
+		},
+		{
+		  "action": "group.library.filters",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "hub_modules",
+	  "items": [
+		{
+		  "action": "modules.install_package",
+		  "slot": 0
+		},
+		{
+		  "action": "hub.focus_search",
+		  "slot": 1
+		},
+		{
+		  "action": "group.module.resource",
+		  "slot": 2
+		},
+		{
+		  "action": "hub.open_settings",
+		  "slot": 4
+		},
+		{
+		  "action": "group.hub.sections",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "settings",
+	  "items": [
+		{
+		  "action": "settings.show_controls",
+		  "slot": 0
+		},
+		{
+		  "action": "settings.show_interface",
+		  "slot": 1
+		},
+		{
+		  "action": "settings.show_audio",
+		  "slot": 2
+		},
+		{
+		  "action": "settings.show_feel",
+		  "slot": 3
+		},
+		{
+		  "action": "settings.show_performance",
+		  "slot": 7
+		},
+		{
+		  "action": "settings.show_storage",
+		  "slot": 5
+		},
+		{
+		  "action": "settings.show_developer",
+		  "slot": 6
+		},
+		{
+		  "action": "settings.close",
+		  "slot": 4
+		}
+	  ]
+	},
+	{
+	  "surface": "board",
+	  "items": [
+		{
+		  "action": "group.board.create",
+		  "slot": 0
+		},
+		{
+		  "action": "board.tool_text",
+		  "slot": 1
+		},
+		{
+		  "action": "board.tool_select",
+		  "slot": 2
+		},
+		{
+		  "action": "group.board.edit",
+		  "slot": 3
+		},
+		{
+		  "action": "board.back_to_hub",
+		  "slot": 4
+		},
+		{
+		  "action": "group.board.selection",
+		  "slot": 5
+		},
+		{
+		  "action": "group.board.panels",
+		  "slot": 6
+		},
+		{
+		  "action": "group.board.tools",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "resource_preview",
+	  "items": [
+		{
+		  "action": "group.resource_preview.navigation",
+		  "slot": 1
+		},
+		{
+		  "action": "resource_preview.toggle_playback",
+		  "slot": 2
+		},
+		{
+		  "action": "resource.add_to_board",
+		  "slot": 3
+		},
+		{
+		  "action": "resource_preview.close",
+		  "slot": 4
+		},
+		{
+		  "action": "library.rename_selected",
+		  "slot": 5
+		},
+		{
+		  "action": "group.resource.references",
+		  "slot": 6
+		},
+		{
+		  "action": "resource_preview.toggle_repeat",
+		  "slot": 7
+		},
+		{
+		  "action": "group.video.extract",
+		  "slot": 0
+		}
+	  ]
+	},
+	{
+	  "surface": "spatial_library",
+	  "items": [
+		{
+		  "action": "spatial.toggle_cursor_navigation",
+		  "slot": 0
+		},
+		{
+		  "action": "group.spatial.board",
+		  "slot": 1
+		},
+		{
+		  "action": "spatial.activate_focus",
+		  "slot": 2
+		},
+		{
+		  "action": "spatial.adjust_scroll_speed",
+		  "slot": 3
+		},
+		{
+		  "action": "spatial.close",
+		  "slot": 4
+		},
+		{
+		  "action": "library.rename_selected",
+		  "slot": 5
+		},
+		{
+		  "action": "group.spatial.filters",
+		  "slot": 6
+		},
+		{
+		  "action": "group.resource.references",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "notes",
+	  "items": [
+		{
+		  "action": "notes.create",
+		  "slot": 0
+		},
+		{
+		  "action": "notes.show_source",
+		  "slot": 1
+		},
+		{
+		  "action": "notes.show_preview",
+		  "slot": 2
+		},
+		{
+		  "action": "notes.close",
+		  "slot": 4
+		},
+		{
+		  "action": "notes.show_browser",
+		  "slot": 6
+		},
+		{
+		  "action": "notes.show_graph",
+		  "slot": 7
+		},
+		{
+		  "action": "resource.add_to_board",
+		  "slot": 3
+		},
+		{
+		  "action": "notes.show_hybrid",
+		  "slot": 5
+		}
+	  ]
+	},
+	{
+	  "surface": "notes_tabs",
+	  "items": [
+		{
+		  "action": "notes.switch_tab_spatial",
+		  "slot": 0
+		},
+		{
+		  "action": "group.notes.tabs.close",
+		  "slot": 4
+		}
+	  ]
+	},
+	{
+	  "surface": "notes_note_target",
+	  "items": [
+		{
+		  "action": "notes.open_current",
+		  "slot": 0
+		},
+		{
+		  "action": "notes.open_new_tab",
+		  "slot": 2
+		}
+	  ]
+	},
+	{
+	  "surface": "notes_graph",
+	  "items": [
+		{
+		  "action": "notes.create",
+		  "slot": 0
+		},
+		{
+		  "action": "group.notes_graph.note",
+		  "slot": 1
+		},
+		{
+		  "action": "notes.toggle_link_mode",
+		  "slot": 2
+		},
+		{
+		  "action": "group.notes_graph.history",
+		  "slot": 3
+		},
+		{
+		  "action": "notes.close",
+		  "slot": 4
+		},
+		{
+		  "action": "group.notes_graph.view",
+		  "slot": 5
+		},
+		{
+		  "action": "notes.show_browser",
+		  "slot": 6
+		},
+		{
+		  "action": "group.notes_graph.spatial",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "resource_graph",
+	  "items": [
+		{
+		  "action": "resource_graph.toggle_link_mode",
+		  "slot": 0
+		},
+		{
+		  "action": "library.preview_selected",
+		  "slot": 1
+		},
+		{
+		  "action": "resource.add_to_board",
+		  "slot": 2
+		},
+		{
+		  "action": "group.resource.references",
+		  "slot": 3
+		},
+		{
+		  "action": "resource_graph.close",
+		  "slot": 4
+		},
+		{
+		  "action": "group.resource_graph.manage",
+		  "slot": 5
+		},
+		{
+		  "action": "group.resource_graph.view",
+		  "slot": 6
+		},
+		{
+		  "action": "group.resource_graph.spatial",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "board_library",
+	  "items": [
+		{
+		  "action": "group.board_library.resource",
+		  "slot": 0
+		},
+		{
+		  "action": "board.library.toggle_cursor_navigation",
+		  "slot": 1
+		},
+		{
+		  "action": "group.library.filters",
+		  "slot": 2
+		},
+		{
+		  "action": "board.library.focus_search",
+		  "slot": 3
+		},
+		{
+		  "action": "board.library.close",
+		  "slot": 4
+		},
+		{
+		  "action": "library.open_spatial",
+		  "slot": 5
+		},
+		{
+		  "action": "library.open_resource_graph",
+		  "slot": 6
+		},
+		{
+		  "action": "library.import_resource",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "board_modules",
+	  "items": [
+		{
+		  "action": "board.module.create_selected",
+		  "slot": 0
+		},
+		{
+		  "action": "board.modules.focus_search",
+		  "slot": 1
+		},
+		{
+		  "action": "modules.clear_selection",
+		  "slot": 2
+		},
+		{
+		  "action": "board.modules.toggle_cursor_navigation",
+		  "slot": 3
+		},
+		{
+		  "action": "board.modules.close",
+		  "slot": 4
+		},
+		{
+		  "action": "board.open_library",
+		  "slot": 6
+		},
+		{
+		  "action": "board.open_notes",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "formula_compute_result",
+	  "items": [
+		{
+		  "action": "formula.compute_result.place",
+		  "slot": 0
+		},
+		{
+		  "action": "formula.compute_result.cancel",
+		  "slot": 1
+		},
+		{
+		  "action": "formula.compute_result.copy",
+		  "slot": 2
+		},
+		{
+		  "action": "formula.compute_result.close",
+		  "slot": 4
+		},
+		{
+		  "action": "formula.compute_result.replace",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "formula_editor",
+	  "items": [
+		{
+		  "action": "formula.apply",
+		  "slot": 0
+		},
+		{
+		  "action": "formula.focus_source",
+		  "slot": 1
+		},
+		{
+		  "action": "formula.copy_latex",
+		  "slot": 2
+		},
+		{
+		  "action": "group.formula.compute",
+		  "slot": 3
+		},
+		{
+		  "action": "formula.cancel",
+		  "slot": 4
+		},
+		{
+		  "action": "group.formula.input",
+		  "slot": 5
+		},
+		{
+		  "action": "group.formula.display",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "handwriting",
+	  "items": [
+		{
+		  "action": "handwriting.commit",
+		  "slot": 0
+		},
+		{
+		  "action": "handwriting.focus_source",
+		  "slot": 1
+		},
+		{
+		  "action": "handwriting.recognize",
+		  "slot": 2
+		},
+		{
+		  "action": "handwriting.toggle_reference",
+		  "slot": 3
+		},
+		{
+		  "action": "handwriting.cancel",
+		  "slot": 4
+		},
+		{
+		  "action": "handwriting.undo_stroke",
+		  "slot": 5
+		},
+		{
+		  "action": "handwriting.toggle_disposition",
+		  "slot": 6
+		},
+		{
+		  "action": "handwriting.clear",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "formula_reference",
+	  "items": [
+		{
+		  "action": "formula.reference.insert",
+		  "slot": 0
+		},
+		{
+		  "action": "formula.reference.focus_search",
+		  "slot": 2
+		},
+		{
+		  "action": "formula.reference.close",
+		  "slot": 4
+		},
+		{
+		  "action": "formula.reference.toggle_mode",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "formula_paste_decision",
+	  "items": [
+		{
+		  "action": "formula.paste.as_formula",
+		  "slot": 0
+		},
+		{
+		  "action": "formula.paste.edit",
+		  "slot": 2
+		},
+		{
+		  "action": "formula.paste.cancel",
+		  "slot": 4
+		},
+		{
+		  "action": "formula.paste.as_text",
+		  "slot": 6
+		}
+	  ]
+	},
+	{
+	  "surface": "feed",
+	  "items": [
+		{
+		  "action": "feed.previous",
+		  "slot": 0
+		},
+		{
+		  "action": "feed.toggle_playback",
+		  "slot": 1
+		},
+		{
+		  "action": "feed.toggle_like",
+		  "slot": 2
+		},
+		{
+		  "action": "group.video.extract",
+		  "slot": 3
+		},
+		{
+		  "action": "feed.next",
+		  "slot": 4
+		},
+		{
+		  "action": "feed.adjust_seek",
+		  "slot": 5
+		},
+		{
+		  "action": "feed.close",
+		  "slot": 6
+		},
+		{
+		  "action": "group.resource.references",
+		  "slot": 7
+		}
+	  ]
+	},
+	{
+	  "surface": "extract_editor",
+	  "items": [
+		{
+		  "action": "extract.execute",
+		  "slot": 0
+		},
+		{
+		  "action": "extract.adjust_position",
+		  "slot": 1
+		},
+		{
+		  "action": "extract.adjust_start",
+		  "slot": 2
+		},
+		{
+		  "action": "extract.adjust_end",
+		  "slot": 3
+		},
+		{
+		  "action": "extract.close",
+		  "slot": 4
+		},
+		{
+		  "action": "extract.toggle_playback",
+		  "slot": 6
+		},
+		{
+		  "action": "group.extract.result",
+		  "slot": 5
+		}
+	  ]
+	}
+  ]
+}

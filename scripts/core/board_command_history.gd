@@ -113,6 +113,23 @@ func get_redo_label() -> String:
 	return _redo_stack[_redo_stack.size() - 1].label
 
 
+func get_recent_undo_labels(max_count: int = 5) -> PackedStringArray:
+	return _recent_labels(_undo_stack, max_count)
+
+
+func get_recent_redo_labels(max_count: int = 5) -> PackedStringArray:
+	return _recent_labels(_redo_stack, max_count)
+
+
+func _recent_labels(stack: Array[BoardCommand], max_count: int) -> PackedStringArray:
+	var result: PackedStringArray = PackedStringArray()
+	var count: int = mini(stack.size(), maxi(max_count, 0))
+	for offset: int in range(count):
+		var command: BoardCommand = stack[stack.size() - 1 - offset]
+		result.append(command.label if command != null else "")
+	return result
+
+
 func clear() -> void:
 	_undo_stack.clear()
 	_redo_stack.clear()

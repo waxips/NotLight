@@ -43,6 +43,14 @@ func setup(board_root: String = ROOT_DIR) -> bool:
 		return false
 	if not _ensure_directory(_boards_dir):
 		return false
+	# The index is the durable hot path maintained by every in-app board mutation.
+	# Re-scanning and parsing every board manifest on every process start made cold
+	# startup scale with the complete board collection and could stall the first UI
+	# frame on large workspaces. Preserve the repair path for missing/corrupt indexes,
+	# but trust a schema-valid primary/backup index during normal startup.
+	var existing_index: Dictionary = _read_supported_index()
+	if not existing_index.is_empty():
+		return true
 	return _rebuild_index_from_manifests()
 
 

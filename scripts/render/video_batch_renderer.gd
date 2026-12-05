@@ -64,9 +64,16 @@ func _draw() -> void:
 	for entity_id: int in _visible_ids:
 		if _hidden_ids.has(entity_id) or not _runtime.model.videos.contains(entity_id):
 			continue
-		var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		var bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
 		var asset_id: String = _runtime.model.videos.get_asset_id(entity_id)
 		_draw_video_card(bounds, asset_id, entity_id)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_video_card(bounds: Rect2, asset_id: String, entity_id: int) -> void:

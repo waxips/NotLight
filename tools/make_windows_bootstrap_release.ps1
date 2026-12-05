@@ -47,7 +47,15 @@ $RemovePaths = @(
     "addons\ffmpeg\linux64",
     "tools\ffmpeg\windows",
     "tools\poppler\windows",
-    "tools\typst\windows"
+    "tools\typst\windows",
+    "tools\paddle_formula\windows\python",
+    "tools\paddle_formula\windows\model",
+    "tools\paddle_formula\windows\cache",
+    "tools\paddle_formula\windows\installed-packages.txt",
+    "tools\paddle_formula\windows\.NOTLIGHT_RUNTIME_INFO.json",
+    "tools\paddle_formula\windows\.NOTLIGHT_RUNTIME_READY.json",
+    "tools\python_compute\windows\python",
+    "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json"
 )
 
 foreach ($Relative in $RemovePaths) {
@@ -108,7 +116,7 @@ foreach ($Name in @(
 
 $ReleaseManifest = [ordered]@{
     schema = "notlight.public-windows-bootstrap"
-    schema_version = 1
+    schema_version = 6
     version = $Version
     application = "NotLight.exe"
     starter = "START_NOTLIGHT.bat"
@@ -116,7 +124,12 @@ $ReleaseManifest = [ordered]@{
         "EIRTeam.FFmpeg v1.1.4 Windows runtime",
         "Gyan FFmpeg 8.1.2 Essentials CLI (verified GitHub release mirror)",
         "Poppler Windows v26.02.0-0 audited runtime closure",
-        "Typst 0.15.1 Windows executable"
+        "Typst 0.15.1 Windows executable",
+        "CPython 3.10.11 x64 application-local NuGet runtime",
+        "PaddlePaddle 3.0.0 CPU + PaddleX OCR 3.0.3",
+        "PP-FormulaNet_plus-S pinned model",
+        "CPython 3.13.15 x64 embeddable Compute Runtime",
+        "SymPy 1.14.0 + mpmath 1.3.0"
     )
     included_runtime = @(
         "qpdf 12.4.0 qpdf.exe/qpdf30.dll",

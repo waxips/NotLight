@@ -133,7 +133,7 @@ func restore_entity(
 ) -> bool:
 	if not model.restore_entity(entity_id, type_id, bounds, rotation, z_order, entity_flags):
 		return false
-	spatial_index.insert(entity_id, bounds)
+	spatial_index.insert(entity_id, BoardTransformGeometry.enclosing_aabb(bounds, rotation))
 	_queue_runtime_changed()
 	return true
 
@@ -197,9 +197,11 @@ func connector_bounds_for(
 ) -> Rect2:
 	if not model.contains(source_entity_id) or not model.contains(target_entity_id):
 		return Rect2()
-	var start: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(source_entity_id), source_anchor)
-	var finish: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(target_entity_id), target_anchor)
-	return ConnectorGeometry.curve_bounds(start, source_anchor, finish, target_anchor, router_points)
+	var source_rotation: float = model.transforms.get_rotation(source_entity_id)
+	var target_rotation: float = model.transforms.get_rotation(target_entity_id)
+	var start: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(source_entity_id), source_anchor, source_rotation)
+	var finish: Vector2 = ConnectorGeometry.anchor_position(model.get_entity_bounds(target_entity_id), target_anchor, target_rotation)
+	return ConnectorGeometry.curve_bounds(start, source_anchor, finish, target_anchor, router_points, source_rotation, target_rotation)
 
 
 func refresh_all_connector_bounds() -> void:
@@ -256,8 +258,17 @@ func set_entity_flags(entity_id: int, entity_flags: int) -> bool:
 	return model.set_entity_flags(entity_id, entity_flags)
 
 
+func _spatial_bounds_for(entity_id: int) -> Rect2:
+	if not model.contains(entity_id):
+		return Rect2()
+	return BoardTransformGeometry.enclosing_aabb(
+		model.get_entity_bounds(entity_id),
+		model.transforms.get_rotation(entity_id)
+	)
+
+
 func _on_entity_created(entity_id: int, _type_id: StringName) -> void:
-	spatial_index.insert(entity_id, model.get_entity_bounds(entity_id))
+	spatial_index.insert(entity_id, _spatial_bounds_for(entity_id))
 	_queue_runtime_changed()
 
 
@@ -269,11 +280,12 @@ func _on_entity_removed(entity_id: int, _type_id: StringName) -> void:
 	_queue_runtime_changed()
 
 
-func _on_transform_changed(entity_id: int, _old_bounds: Rect2, new_bounds: Rect2) -> void:
+func _on_transform_changed(entity_id: int, _old_bounds: Rect2, _new_bounds: Rect2) -> void:
+	var spatial_bounds: Rect2 = _spatial_bounds_for(entity_id)
 	if _change_batch_depth > 0:
-		_pending_spatial_updates[entity_id] = new_bounds
+		_pending_spatial_updates[entity_id] = spatial_bounds
 	else:
-		spatial_index.update(entity_id, new_bounds)
+		spatial_index.update(entity_id, spatial_bounds)
 	if model.contains(entity_id) and model.get_entity_type(entity_id) != BoardEntityTypes.CONNECTOR:
 		var attached: PackedInt64Array = model.connectors.get_attached_connector_ids(entity_id)
 		for connector_id: int in attached:

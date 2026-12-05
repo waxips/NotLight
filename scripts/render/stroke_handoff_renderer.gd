@@ -67,14 +67,19 @@ func _draw_stroke(entity_id: int, spray_preview_limit: int) -> void:
 		world_points = StrokeGeometry.transformed_points(local_points, strokes.get_original_size(entity_id), bounds)
 	else:
 		world_points = strokes.get_world_points(entity_id, bounds)
+	var rotation: float = runtime.model.transforms.get_rotation(entity_id)
+	if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+		world_points = BoardTransformGeometry.rotate_points(world_points, bounds.get_center(), rotation)
 	if world_points.is_empty():
 		return
-	StrokeBatchRenderer.draw_stroke(
+	StrokeBatchRenderer.draw_retained_stroke(
 		self,
 		world_points,
 		style_id,
 		strokes.get_color(entity_id),
 		strokes.get_effective_width(entity_id, bounds),
+		StrokeBatchRenderer.antialias_scale_for_zoom(get_global_transform().get_scale().x),
+		false,
 		entity_id,
 		strokes.get_spray_spread(entity_id),
 		spray_preview_limit

@@ -156,25 +156,10 @@ func _apply_binding(control: Control, record: Dictionary) -> void:
 
 func reload_core() -> bool:
 	_last_error = ""
-	_core_bundles.clear()
-	var loaded_any: bool = false
-	var russian: Dictionary = NotLightCoreRuFallback.strings()
-	var russian_json: Dictionary = _read_bundle(CORE_LOCALIZATION_DIR.path_join("ru.json"))
-	for raw_key: Variant in russian_json.keys():
-		russian[str(raw_key)] = str(russian_json[raw_key])
-	if not russian.is_empty():
-		_core_bundles[DEFAULT_LOCALE] = russian
-		loaded_any = true
-	for locale: String in SUPPORTED_LOCALES:
-		if locale == DEFAULT_LOCALE:
-			continue
-		var path: String = CORE_LOCALIZATION_DIR.path_join("%s.json" % locale)
-		var bundle: Dictionary = _read_bundle(path)
-		if not bundle.is_empty():
-			_core_bundles[locale] = bundle
-			loaded_any = true
+	_core_bundles = NotLightL10n.core_bundle_snapshot()
+	var loaded_any: bool = not _core_bundles.is_empty()
 	if not _core_bundles.has(DEFAULT_LOCALE):
-		_last_error = str(russian.get("runtime.localization.missing_ru_bundle", "runtime.localization.missing_ru_bundle"))
+		_last_error = NotLightL10n.text("runtime.localization.missing_ru_bundle")
 		push_error(_last_error)
 		return false
 	bundles_changed.emit()

@@ -294,13 +294,32 @@ func set_text(entity_id: int, value: String) -> bool:
 		return true
 	var previous_text: String = texts[index]
 	var previous_runs: Array[Dictionary] = _runs_for_index(index)
-	var next_runs: Array[Dictionary] = _remap_runs_after_text_edit(
-		previous_text,
-		normalized_value,
-		previous_runs,
-		int(base_style_flags[index]),
-		text_colors[index]
-	)
+	var next_runs: Array[Dictionary] = []
+	if _is_uniform_full_text_run(previous_text, previous_runs):
+		# The overwhelmingly common large-paste case is one uniform style run.
+		# Preserve that style by resizing the run directly instead of scanning the
+		# complete old/new strings to discover an edit range on every keystroke.
+		# Pending typing-style overrides are applied immediately after set_text().
+		var uniform_run: Dictionary = previous_runs[0]
+		# Keep the typed Array[Dictionary] contract explicit. A ternary expression
+		# containing untyped array literals is inferred as plain Array in Godot 4.4
+		# and cannot be assigned to Array[Dictionary] at runtime.
+		next_runs.clear()
+		if not normalized_value.is_empty():
+			next_runs.append({
+				"start": 0,
+				"length": normalized_value.length(),
+				"flags": int(uniform_run.get("flags", int(base_style_flags[index]))),
+				"color": str(uniform_run.get("color", text_colors[index].to_html(true))),
+			})
+	else:
+		next_runs = _remap_runs_after_text_edit(
+			previous_text,
+			normalized_value,
+			previous_runs,
+			int(base_style_flags[index]),
+			text_colors[index]
+		)
 	var previous_paragraphs: Array[Dictionary] = _paragraphs_for_index(index)
 	texts[index] = normalized_value
 	_replace_runs(index, next_runs)
@@ -796,7 +815,7 @@ static func paragraph_index_for_offset(text: String, character_offset: int) -> i
 	var safe_offset: int = clampi(character_offset, 0, text.length())
 	var paragraph_index: int = 0
 	for index: int in range(safe_offset):
-		if text.substr(index, 1) == "\n":
+		if text.unicode_at(index) == 10:
 			paragraph_index += 1
 	return paragraph_index
 
@@ -962,6 +981,13 @@ func _resize_paragraphs_for_text(text: String, previous: Array[Dictionary]) -> A
 	return result
 
 
+func _is_uniform_full_text_run(text: String, runs: Array[Dictionary]) -> bool:
+	if text.is_empty() or runs.size() != 1:
+		return false
+	var run: Dictionary = runs[0]
+	return int(run.get("start", -1)) == 0 and int(run.get("length", -1)) == text.length()
+
+
 func _remap_runs_after_text_edit(
 	old_text: String,
 	new_text: String,
@@ -1084,7 +1110,7 @@ func _style_from_run_array(
 func _common_prefix_length(a: String, b: String) -> int:
 	var limit: int = mini(a.length(), b.length())
 	var result: int = 0
-	while result < limit and a.substr(result, 1) == b.substr(result, 1):
+	while result < limit and a.unicode_at(result) == b.unicode_at(result):
 		result += 1
 	return result
 
@@ -1094,7 +1120,7 @@ func _common_suffix_length(a: String, b: String, prefix: int) -> int:
 	var result: int = 0
 	while (
 		result < max_suffix
-		and a.substr(a.length() - result - 1, 1) == b.substr(b.length() - result - 1, 1)
+		and a.unicode_at(a.length() - result - 1) == b.unicode_at(b.length() - result - 1)
 	):
 		result += 1
 	return result

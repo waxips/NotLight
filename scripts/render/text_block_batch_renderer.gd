@@ -37,6 +37,12 @@ var _hidden_entity_ids: Dictionary = {}
 var _rect_count: int = 0
 var _text_count: int = 0
 var _lod: int = int(BoardRenderPolicy.LodLevel.FULL)
+var _runtime: BoardRuntime
+
+
+func configure_runtime(runtime: BoardRuntime) -> void:
+	_runtime = runtime
+	queue_redraw()
 
 
 func _ready() -> void:
@@ -105,6 +111,13 @@ func apply_plan(plan: Dictionary) -> void:
 	plan_applied.emit(_rect_count, _text_count)
 
 
+func notify_transform_changed() -> void:
+	if _lod > int(BoardRenderPolicy.LodLevel.MEDIUM):
+		_update_backgrounds(_rect_values, _background_colors, _rect_count)
+		_apply_multimesh_hidden_colors()
+	queue_redraw()
+
+
 func set_hidden_entity_ids(hidden_ids: Dictionary) -> void:
 	_hidden_entity_ids = hidden_ids.duplicate()
 	_apply_multimesh_hidden_colors()
@@ -169,9 +182,12 @@ func _update_backgrounds(
 			Vector2(rect_values[rect_index + 2], rect_values[rect_index + 3])
 		)
 		var transform: Transform2D = Transform2D.IDENTITY
-		transform.x = Vector2(rect.size.x, 0.0)
-		transform.y = Vector2(0.0, rect.size.y)
-		transform.origin = rect.position + rect.size * 0.5
+		var rotation: float = 0.0
+		if _runtime != null and index < _entity_ids.size():
+			rotation = _runtime.model.transforms.get_rotation(int(_entity_ids[index]))
+		transform.x = Vector2(rect.size.x, 0.0).rotated(rotation)
+		transform.y = Vector2(0.0, rect.size.y).rotated(rotation)
+		transform.origin = rect.get_center()
 		_multimesh.set_instance_transform_2d(index, transform)
 		var color: Color = background_colors[index] if index < background_colors.size() else Color.TRANSPARENT
 		_multimesh.set_instance_color(index, color)
@@ -217,11 +233,18 @@ func _draw_full_blocks_in_z_order() -> void:
 		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
 			continue
 		var background: Color = _background_colors[block_index] if block_index < _background_colors.size() else Color.TRANSPARENT
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id) if _runtime != null else 0.0
+		var draw_rect_value: Rect2 = rect
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(rect.get_center(), rotation, Vector2.ONE)
+			draw_rect_value = Rect2(-rect.size * 0.5, rect.size)
 		if background.a > 0.001:
-			draw_style_box(_style_for_background(background), rect)
+			draw_style_box(_style_for_background(background), draw_rect_value)
 		var text_index: int = int(_text_index_by_entity_id.get(entity_id, -1))
 		if text_index >= 0:
-			_draw_text_at_index(text_index, rect, background)
+			_draw_text_at_index(text_index, draw_rect_value, background)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_text_previews() -> void:
@@ -234,7 +257,14 @@ func _draw_text_previews() -> void:
 			continue
 		var block_index: int = _find_block_index(entity_id)
 		var background: Color = _background_colors[block_index] if block_index >= 0 and block_index < _background_colors.size() else Color.TRANSPARENT
-		_draw_text_at_index(text_index, rect, background)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id) if _runtime != null else 0.0
+		var draw_rect_value: Rect2 = rect
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(rect.get_center(), rotation, Vector2.ONE)
+			draw_rect_value = Rect2(-rect.size * 0.5, rect.size)
+		_draw_text_at_index(text_index, draw_rect_value, background)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_text_at_index(text_index: int, rect: Rect2, background: Color) -> void:

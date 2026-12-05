@@ -20,9 +20,35 @@ Thumbs.db
 /tools/poppler/windows/
 /tools/typst/windows/typst.exe
 
+# Formula OCR downloads an application-local CPython/Paddle runtime and model.
+/tools/paddle_formula/windows/python/
+/tools/paddle_formula/windows/model/
+/tools/paddle_formula/windows/cache/
+/tools/paddle_formula/windows/installed-packages.txt
+/tools/paddle_formula/windows/.NOTLIGHT_RUNTIME_INFO.json
+/tools/paddle_formula/windows/.NOTLIGHT_RUNTIME_READY.json
+
 release_out/
 .godot-ci/
 .godot-template-unpack/
 godot-SHA512-SUMS.txt
 Godot_v*-stable_win64.exe.zip
 Godot_v*-stable_export_templates.tpz
+
+# First-run downloads/extraction stay beside NotLight (same drive) and are transient.
+.notlight-setup-temp-*/
+
+# Optional Handwritten Open LaTeX build/runtime stays local to this checkout.
+/tools/runtimes/seshat/
+/tools/toolchains/msys64/
+/tools/.notlight-setup-temp/
+/tools/.msys2-bootstrap-*/
+/tools/runtimes/.seshat-install-*/
+/tools/runtimes/.seshat-stage-*/
+/tools/runtimes/.seshat-backup-*/
+
+# Local Seshat installer diagnostics.
+/tools/seshat/install-latest.log
+/tools/python_compute/windows/python/
+/tools/python_compute/windows/.NOTLIGHT_COMPUTE_RUNTIME_READY.json
+/tools/python_compute/windows/.setup-temp-*/

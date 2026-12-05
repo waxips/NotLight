@@ -66,7 +66,15 @@ func _draw() -> void:
 	for entity_id: int in _visible_ids:
 		if _hidden_ids.has(entity_id) or not _runtime.model.audios.contains(entity_id):
 			continue
-		_draw_audio_card(_runtime.model.get_entity_bounds(entity_id), entity_id)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
+		var draw_bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			draw_bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
+		_draw_audio_card(draw_bounds, entity_id)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_audio_card(bounds: Rect2, entity_id: int) -> void:

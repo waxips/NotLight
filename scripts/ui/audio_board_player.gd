@@ -29,13 +29,20 @@ var _resume_after_seek: bool = false
 var _paused_position: float = 0.0
 var _pending_seek_position: float = -1.0
 var _pending_seek_deadline_msec: int = 0
+var _pending_seek_next_retry_msec: int = 0
+var _pending_seek_attempts: int = 0
 var _remembered_volume: float = 0.82
 var _flags: int = 0
+var _cycle: MediaPlaybackCycleState = MediaPlaybackCycleState.new()
 var _autoplay_when_ready: bool = false
 var _layout_mode: int = -1
 var _layout_signature: int = -1
 var _inline_screen_size: Vector2 = Vector2(420.0, 128.0)
 
+const SEEK_ACK_TOLERANCE_SECONDS: float = 0.35
+const SEEK_RETRY_INTERVAL_MSEC: int = 120
+const SEEK_GRACE_MSEC: int = 1000
+const SEEK_MAX_APPLY_ATTEMPTS: int = 3
 const LAYOUT_TINY: int = 0
 const LAYOUT_COMPACT: int = 1
 const LAYOUT_FULL: int = 2
@@ -63,6 +70,7 @@ func configure(
 	asset_id = new_asset_id
 	media = audio_media
 	_flags = initial_flags
+	_cycle.reset((_flags & AudioStore.FLAG_LOOP) != 0)
 	set_display_name(display_name)
 	_apply_flags()
 	if media == null:
@@ -149,6 +157,65 @@ func toggle_play() -> void:
 		_player.stream_paused = false
 	_refresh_play_icon()
 	_update_waveform_progress()
+
+
+func repeat_enabled() -> bool:
+	return (_flags & AudioStore.FLAG_LOOP) != 0
+
+
+func toggle_repeat() -> bool:
+	_on_loop_toggled(not repeat_enabled())
+	return true
+
+
+func set_repeat_enabled(enabled: bool) -> void:
+	_on_loop_toggled(enabled)
+
+
+func playback_duration() -> float:
+	return maxf(duration, 0.0)
+
+
+func playback_position() -> float:
+	return _display_playback_position()
+
+
+func is_actively_playing() -> bool:
+	return _player != null and _player.stream != null and _player.has_stream_playback() and not _player.stream_paused
+
+
+func seek_to(seconds: float) -> bool:
+	if _player == null or _player.stream == null:
+		return false
+	_apply_seek_target(clampf(seconds, 0.0, maxf(duration, 0.0)), is_actively_playing())
+	_update_waveform_progress()
+	return true
+
+
+func volume_normalized() -> float:
+	if _player == null:
+		return clampf(_remembered_volume, 0.0, 1.0)
+	if (_flags & AudioStore.FLAG_MUTED) != 0:
+		return 0.0
+	return clampf(db_to_linear(_player.volume_db), 0.0, 1.0)
+
+
+func set_volume_normalized(value: float) -> bool:
+	if _player == null:
+		return false
+	var safe: float = clampf(value, 0.0, 1.0)
+	if safe > 0.001:
+		_remembered_volume = safe
+		_flags &= ~AudioStore.FLAG_MUTED
+	else:
+		_flags |= AudioStore.FLAG_MUTED
+	_player.volume_db = -80.0 if safe <= 0.001 else linear_to_db(safe)
+	if _volume_slider != null:
+		_volume_slider.set_value_no_signal(safe)
+	if _mute_button != null:
+		_mute_button.text = "×♪" if safe <= 0.001 else "♪"
+	_emit_flags()
+	return true
 
 
 func shutdown() -> void:
@@ -329,8 +396,7 @@ func _try_load_stream(autoplay: bool) -> void:
 	_player.stream = stream
 	_player.stream_paused = false
 	_paused_position = 0.0
-	_pending_seek_position = -1.0
-	_pending_seek_deadline_msec = 0
+	_clear_pending_seek()
 	if duration <= 0.0:
 		duration = maxf(0.0, stream.get_length())
 		_seek.max_value = maxf(duration, 1.0)
@@ -437,10 +503,13 @@ func _on_volume_changed(value: float) -> void:
 
 
 func _on_loop_toggled(enabled: bool) -> void:
+	_cycle.set_repeat_enabled(enabled)
 	if enabled:
 		_flags |= AudioStore.FLAG_LOOP
 	else:
 		_flags &= ~AudioStore.FLAG_LOOP
+	if _loop_button != null:
+		_loop_button.set_pressed_no_signal(enabled)
 	_emit_flags()
 
 
@@ -485,14 +554,21 @@ func _on_seek_changed(value: float) -> void:
 
 
 func _apply_seek_target(target: float, resume_after: bool) -> void:
-	_paused_position = target
-	_pending_seek_position = target
-	_pending_seek_deadline_msec = Time.get_ticks_msec() + 600
+	var safe_target: float = clampf(target, 0.0, maxf(duration, 0.0))
+	_paused_position = safe_target
+	_cycle.clear_finished()
+	_pending_seek_position = safe_target
+	var now_msec: int = Time.get_ticks_msec()
+	_pending_seek_deadline_msec = now_msec + SEEK_GRACE_MSEC
+	_pending_seek_next_retry_msec = now_msec + SEEK_RETRY_INTERVAL_MSEC
+	_pending_seek_attempts = 0
 	if _player.has_stream_playback():
-		_player.seek(target)
+		_player.seek(safe_target)
+		_pending_seek_attempts = 1
 		_player.stream_paused = not resume_after
 	elif resume_after:
-		_player.play(target)
+		_player.play(safe_target)
+		_pending_seek_attempts = 1
 		_player.stream_paused = false
 	# When the player is stopped, keep the target as a logical resume position.
 	# Calling seek() here would be a no-op according to AudioStreamPlayer's API.
@@ -508,17 +584,27 @@ func _display_playback_position() -> float:
 	if _pending_seek_position >= 0.0:
 		var actual: float = _current_playback_position()
 		var now_msec: int = Time.get_ticks_msec()
-		if absf(actual - _pending_seek_position) <= 0.35:
+		if absf(actual - _pending_seek_position) <= SEEK_ACK_TOLERANCE_SECONDS:
 			_paused_position = actual
-			_pending_seek_position = -1.0
-			_pending_seek_deadline_msec = 0
+			_clear_pending_seek()
+		elif (
+			_player != null
+			and _player.has_stream_playback()
+			and now_msec >= _pending_seek_next_retry_msec
+			and _pending_seek_attempts < SEEK_MAX_APPLY_ATTEMPTS
+		):
+			# A bounded retry makes track-click, drag and motor seek share the same
+			# stabilization policy without continuously fighting the decoder clock.
+			_player.seek(_pending_seek_position)
+			_pending_seek_attempts += 1
+			_pending_seek_next_retry_msec = now_msec + SEEK_RETRY_INTERVAL_MSEC
+			return _pending_seek_position
 		elif now_msec >= _pending_seek_deadline_msec and _player != null and _player.has_stream_playback() and not _player.stream_paused:
 			# Once playback is running, the backend position is authoritative after the
 			# grace window. While paused, however, keep the user's target stable rather
 			# than letting a stale decoder position visually snap the slider backwards.
 			_paused_position = actual
-			_pending_seek_position = -1.0
-			_pending_seek_deadline_msec = 0
+			_clear_pending_seek()
 		else:
 			return _pending_seek_position
 	if _player != null and _player.has_stream_playback():
@@ -526,22 +612,26 @@ func _display_playback_position() -> float:
 	return clampf(_paused_position, 0.0, maxf(duration, 0.0))
 
 
+func _clear_pending_seek() -> void:
+	_pending_seek_position = -1.0
+	_pending_seek_deadline_msec = 0
+	_pending_seek_next_retry_msec = 0
+	_pending_seek_attempts = 0
+
+
 func _normalized_resume_position() -> float:
 	var safe_duration: float = maxf(duration, 0.0)
-	if safe_duration <= 0.001:
-		return maxf(0.0, _paused_position)
-	if _paused_position >= safe_duration - 0.05:
-		_paused_position = 0.0
-	return clampf(_paused_position, 0.0, safe_duration)
+	_paused_position = _cycle.resume_position(_paused_position, safe_duration)
+	return _paused_position
 
 
 func _on_finished() -> void:
 	_paused_position = 0.0
-	_pending_seek_position = -1.0
-	_pending_seek_deadline_msec = 0
+	_clear_pending_seek()
 	_seek.set_value_no_signal(0.0)
-	if (_flags & AudioStore.FLAG_LOOP) != 0:
+	if _cycle.mark_finished():
 		_player.play(0.0)
+		_cycle.clear_finished()
 	_refresh_play_icon()
 	_update_waveform_progress()
 
@@ -570,8 +660,7 @@ func _on_playback_variant_changed(changed_asset_id: String, _path: String, _vari
 	_player.stream = replacement
 	_player.stream_paused = false
 	_paused_position = clampf(resume_position, 0.0, maxf(duration, 0.0))
-	_pending_seek_position = -1.0
-	_pending_seek_deadline_msec = 0
+	_clear_pending_seek()
 	if had_playback:
 		_player.play(_normalized_resume_position())
 		_player.stream_paused = was_paused

@@ -5,8 +5,9 @@ QUICK START
 1. Extract the ENTIRE ZIP into a normal folder (for example, Documents\NotLight).
 2. Double-click START_NOTLIGHT.bat.
 3. On the first launch, an Internet connection is required. The starter downloads
-   the pinned media/PDF/formula components directly from their upstream providers
-   and verifies the downloaded archives before installing them.
+   the pinned media/PDF/Formula-OCR components directly from their upstream providers
+   and verifies the downloads before installing them. Formula OCR receives its own
+   application-local CPython runtime; the user does not install Python or modify PATH.
 4. When setup finishes, NotLight starts automatically.
 5. Later, use START_NOTLIGHT.bat again. Already-installed dependencies are reused.
 
@@ -45,7 +46,9 @@ NOTLIGHT ДЛЯ WINDOWS — БЫСТРЫЙ ЗАПУСК
 1. Полностью распакуйте ZIP в обычную папку, например Документы\NotLight.
 2. Дважды нажмите START_NOTLIGHT.bat.
 3. При первом запуске нужен интернет. Скрипт сам скачает закреплённые компоненты
-   для видео, PDF и формул напрямую у их поставщиков и проверит архивы перед установкой.
+   для видео, PDF и Formula OCR напрямую у их поставщиков и проверит загрузки перед
+   установкой. Для OCR скрипт сам создаст локальный Python runtime внутри папки NotLight;
+   вручную устанавливать Python или менять PATH не нужно.
 4. После настройки NotLight запустится автоматически.
 5. В дальнейшем запускайте тот же START_NOTLIGHT.bat — повторно скачивать уже
    установленные компоненты не потребуется.

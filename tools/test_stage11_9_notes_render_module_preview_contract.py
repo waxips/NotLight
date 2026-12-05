@@ -69,7 +69,7 @@ def main() -> int:
     require(
         formula_service,
         (
-            'WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v4-vector-guard-band"',
+            'WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v7-white-mask-school-system-svg-brace"',
             '#set page(width: auto, height: auto, margin: 16pt, fill: none)',
             '#box(inset: 20pt)[#%s]',
         ),

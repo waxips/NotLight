@@ -9,10 +9,24 @@ enum LodLevel {
 	PLACEHOLDER,
 }
 
+enum ConnectorQuality {
+	ECO,
+	BALANCED,
+	HIGH,
+	ULTRA,
+}
+
 const DEFAULT_WORLD_MARGIN: float = 240.0
 const LOD_HYSTERESIS_RATIO: float = 0.08
 
 var world_margin: float = DEFAULT_WORLD_MARGIN
+# Overscan scales the existing per-category world-space margins.
+var overscan_scale: float = 1.65
+var view_refresh_delay: float = 0.10
+var moving_rebuilds_per_frame: int = 1
+var moving_render_budget_usec: int = 1800
+var idle_render_budget_usec: int = 5200
+var coverage_retention_ratio: float = 2.2
 var max_visible_text_blocks: int = 12000
 var max_visible_text_previews: int = 2400
 var max_visible_connectors: int = 4000
@@ -32,24 +46,71 @@ var stroke_input_spacing_scale: float = 1.0
 var spray_density: float = 0.85
 var max_spray_particles_per_stroke: int = 1400
 var spray_preview_particles: int = 110
-var max_rebuilds_per_frame: int = 12
+var max_rebuilds_per_frame: int = 5
 var max_image_uploads_per_frame: int = 3
 var max_pdf_uploads_per_frame: int = 2
 var max_texture_memory_mb: int = 512
+# Text has an independent semantic LOD curve. This lets users keep text readable
+# farther out without forcing every other board primitive into the same LOD.
+var text_lod_full_zoom: float = 0.70
+var text_lod_medium_zoom: float = 0.28
+var text_lod_low_zoom: float = 0.10
+# Connector quality is independent from connector count. HIGH/ULTRA enable a
+# connected-polyline near-field path where joins and arrowheads remain crisp.
+var connector_quality: ConnectorQuality = ConnectorQuality.HIGH
+var connector_closeup_zoom: float = 1.35
+var connector_curve_pixel_step: float = 5.0
 
 
 func lod_for_zoom(zoom: float) -> LodLevel:
-	if zoom >= 0.7:
+	return _lod_for_thresholds(zoom, 0.70, 0.28, 0.10)
+
+
+func lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
+	return _lod_for_thresholds_hysteretic(zoom, previous_lod, 0.70, 0.28, 0.10)
+
+
+func text_lod_for_zoom(zoom: float) -> LodLevel:
+	return _lod_for_thresholds(zoom, text_lod_full_zoom, text_lod_medium_zoom, text_lod_low_zoom)
+
+
+func text_lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
+	return _lod_for_thresholds_hysteretic(
+		zoom,
+		previous_lod,
+		text_lod_full_zoom,
+		text_lod_medium_zoom,
+		text_lod_low_zoom
+	)
+
+
+func set_text_lod_thresholds(full_zoom: float, medium_zoom: float, low_zoom: float) -> void:
+	var full_value: float = clampf(full_zoom, 0.12, 8.0)
+	var medium_value: float = clampf(medium_zoom, 0.06, full_value)
+	var low_value: float = clampf(low_zoom, 0.02, medium_value)
+	text_lod_full_zoom = full_value
+	text_lod_medium_zoom = medium_value
+	text_lod_low_zoom = low_value
+
+
+func _lod_for_thresholds(zoom: float, full_zoom: float, medium_zoom: float, low_zoom: float) -> LodLevel:
+	if zoom >= full_zoom:
 		return LodLevel.FULL
-	if zoom >= 0.28:
+	if zoom >= medium_zoom:
 		return LodLevel.MEDIUM
-	if zoom >= 0.10:
+	if zoom >= low_zoom:
 		return LodLevel.LOW
 	return LodLevel.PLACEHOLDER
 
 
-func lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
-	var candidate: LodLevel = lod_for_zoom(zoom)
+func _lod_for_thresholds_hysteretic(
+	zoom: float,
+	previous_lod: int,
+	full_zoom: float,
+	medium_zoom: float,
+	low_zoom: float
+) -> LodLevel:
+	var candidate: LodLevel = _lod_for_thresholds(zoom, full_zoom, medium_zoom, low_zoom)
 	if previous_lod < int(LodLevel.FULL) or previous_lod > int(LodLevel.PLACEHOLDER):
 		return candidate
 	if int(candidate) == previous_lod:
@@ -58,17 +119,17 @@ func lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
 	var leave_scale: float = 1.0 - LOD_HYSTERESIS_RATIO
 	match previous_lod:
 		LodLevel.FULL:
-			return candidate if zoom < 0.7 * leave_scale else LodLevel.FULL
+			return candidate if zoom < full_zoom * leave_scale else LodLevel.FULL
 		LodLevel.MEDIUM:
-			if zoom >= 0.7 * enter_scale or zoom < 0.28 * leave_scale:
+			if zoom >= full_zoom * enter_scale or zoom < medium_zoom * leave_scale:
 				return candidate
 			return LodLevel.MEDIUM
 		LodLevel.LOW:
-			if zoom >= 0.28 * enter_scale or zoom < 0.10 * leave_scale:
+			if zoom >= medium_zoom * enter_scale or zoom < low_zoom * leave_scale:
 				return candidate
 			return LodLevel.LOW
 		_:
-			return candidate if zoom >= 0.10 * enter_scale else LodLevel.PLACEHOLDER
+			return candidate if zoom >= low_zoom * enter_scale else LodLevel.PLACEHOLDER
 
 
 func visible_world_rect(camera_position: Vector2, viewport_size: Vector2, zoom: float) -> Rect2:
@@ -101,4 +162,10 @@ func serialize() -> Dictionary:
 		"max_image_uploads_per_frame": max_image_uploads_per_frame,
 		"max_pdf_uploads_per_frame": max_pdf_uploads_per_frame,
 		"max_texture_memory_mb": max_texture_memory_mb,
+		"text_lod_full_zoom": text_lod_full_zoom,
+		"text_lod_medium_zoom": text_lod_medium_zoom,
+		"text_lod_low_zoom": text_lod_low_zoom,
+		"connector_quality": int(connector_quality),
+		"connector_closeup_zoom": connector_closeup_zoom,
+		"connector_curve_pixel_step": connector_curve_pixel_step,
 	}

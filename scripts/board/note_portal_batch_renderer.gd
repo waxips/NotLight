@@ -24,7 +24,9 @@ const MAX_FORMULA_REQUESTS_PER_DRAW: int = 8
 const FULL_MAX_FORMULA_REQUESTS_PER_DRAW: int = 32
 
 var _entity_ids: PackedInt64Array = PackedInt64Array()
+var _runtime: BoardRuntime
 var _bounds: Array[Rect2] = []
+var _rotations: PackedFloat32Array = PackedFloat32Array()
 var _titles: PackedStringArray = PackedStringArray()
 var _previews: Array[Array] = []
 var _missing: PackedByteArray = PackedByteArray()
@@ -52,8 +54,10 @@ func rebuild(
 	full_render: bool,
 	focus_world: Vector2 = Vector2.ZERO
 ) -> void:
+	_runtime = runtime
 	_entity_ids = PackedInt64Array()
 	_bounds = []
+	_rotations = PackedFloat32Array()
 	_titles = PackedStringArray()
 	_previews = []
 	_missing = PackedByteArray()
@@ -93,6 +97,7 @@ func rebuild(
 		var is_missing: bool = note.is_empty()
 		_entity_ids.append(entity_id)
 		_bounds.append(runtime.model.get_entity_bounds(entity_id))
+		_rotations.append(runtime.model.transforms.get_rotation(entity_id))
 		_titles.append(
 			NotLightL10n.text("notes.portal.missing")
 			if is_missing
@@ -122,11 +127,18 @@ func _draw() -> void:
 		var entity_id: int = int(_entity_ids[index])
 		if _hidden_entity_ids.has(entity_id) or _live_entity_ids.has(entity_id):
 			continue
-		_draw_portal(index)
+		var world_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id) if _runtime != null and _runtime.model.contains(entity_id) else _bounds[index]
+		var rotation: float = _runtime.model.transforms.get_rotation(entity_id) if _runtime != null and _runtime.model.contains(entity_id) else (float(_rotations[index]) if index < _rotations.size() else 0.0)
+		var draw_bounds: Rect2 = world_bounds
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(world_bounds.get_center(), rotation, Vector2.ONE)
+			draw_bounds = Rect2(-world_bounds.size * 0.5, world_bounds.size)
+		_draw_portal(index, draw_bounds)
+		if absf(rotation) > BoardTransformGeometry.ROTATION_EPSILON:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _draw_portal(index: int) -> void:
-	var bounds: Rect2 = _bounds[index]
+func _draw_portal(index: int, bounds: Rect2) -> void:
 	if not bounds.has_area():
 		return
 	var screen_size: Vector2 = bounds.size * _zoom

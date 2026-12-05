@@ -22,6 +22,7 @@ var source_latex: PackedStringArray = PackedStringArray()
 var display_modes: PackedByteArray = PackedByteArray()
 var font_scales: PackedFloat32Array = PackedFloat32Array()
 var foregrounds: PackedColorArray = PackedColorArray()
+var math_documents: Array[Dictionary] = []
 var revisions: PackedInt64Array = PackedInt64Array()
 
 var _index_by_id: Dictionary = {}
@@ -37,7 +38,8 @@ func add_formula(
 	source: String,
 	display_mode: int = DEFAULT_DISPLAY_MODE,
 	font_scale: float = DEFAULT_FONT_SCALE,
-	foreground: Color = DEFAULT_FOREGROUND
+	foreground: Color = DEFAULT_FOREGROUND,
+	math_document: Dictionary = {}
 ) -> bool:
 	if entity_id <= 0 or _index_by_id.has(entity_id):
 		return false
@@ -47,6 +49,7 @@ func add_formula(
 	display_modes.append(normalize_display_mode(display_mode))
 	font_scales.append(clampf(font_scale, MIN_FONT_SCALE, MAX_FONT_SCALE))
 	foregrounds.append(foreground)
+	math_documents.append(MathContractV1.normalize_document(math_document))
 	revisions.append(1)
 	_index_by_id[entity_id] = index
 	_store_revision += 1
@@ -86,6 +89,16 @@ func get_foreground(entity_id: int) -> Color:
 	return foregrounds[index] if index >= 0 else DEFAULT_FOREGROUND
 
 
+func get_math(entity_id: int) -> Dictionary:
+	var index: int = get_index(entity_id)
+	return math_documents[index].duplicate(true) if index >= 0 and not math_documents[index].is_empty() else {}
+
+
+func has_semantic_math(entity_id: int) -> bool:
+	var index: int = get_index(entity_id)
+	return index >= 0 and MathContractV1.is_valid_document(math_documents[index])
+
+
 func get_revision(entity_id: int) -> int:
 	var index: int = get_index(entity_id)
 	return int(revisions[index]) if index >= 0 else 0
@@ -99,13 +112,16 @@ func get_record(entity_id: int) -> Dictionary:
 	var index: int = get_index(entity_id)
 	if index < 0:
 		return {}
-	return {
+	var result: Dictionary = {
 		"entity_id": str(entity_ids[index]),
 		"source_latex": source_latex[index],
 		"display_mode": int(display_modes[index]),
 		"font_scale": float(font_scales[index]),
 		"foreground": foregrounds[index].to_html(true),
 	}
+	if MathContractV1.is_valid_document(math_documents[index]):
+		result["math"] = math_documents[index].duplicate(true)
+	return result
 
 
 func capture_record(entity_id: int) -> Dictionary:
@@ -120,17 +136,20 @@ func apply_record(entity_id: int, record: Dictionary) -> bool:
 	var next_mode: int = normalize_display_mode(int(record.get("display_mode", int(display_modes[index]))))
 	var next_scale: float = clampf(float(record.get("font_scale", float(font_scales[index]))), MIN_FONT_SCALE, MAX_FONT_SCALE)
 	var next_color: Color = _color_from_variant(record.get("foreground", foregrounds[index]), foregrounds[index])
+	var next_math: Dictionary = MathContractV1.normalize_document(record.get("math", {}))
 	if (
 		source_latex[index] == next_source
 		and int(display_modes[index]) == next_mode
 		and is_equal_approx(float(font_scales[index]), next_scale)
 		and foregrounds[index] == next_color
+		and math_documents[index] == next_math
 	):
 		return true
 	source_latex[index] = next_source
 	display_modes[index] = next_mode
 	font_scales[index] = next_scale
 	foregrounds[index] = next_color
+	math_documents[index] = next_math
 	_touch(index, entity_id)
 	return true
 
@@ -144,7 +163,8 @@ func restore_record(record: Dictionary) -> bool:
 		str(record.get("source_latex", "")),
 		int(record.get("display_mode", DEFAULT_DISPLAY_MODE)),
 		float(record.get("font_scale", DEFAULT_FONT_SCALE)),
-		_color_from_variant(record.get("foreground", DEFAULT_FOREGROUND), DEFAULT_FOREGROUND)
+		_color_from_variant(record.get("foreground", DEFAULT_FOREGROUND), DEFAULT_FOREGROUND),
+		MathContractV1.normalize_document(record.get("math", {}))
 	)
 
 
@@ -167,6 +187,7 @@ func remove(entity_id: int) -> bool:
 		display_modes[index] = display_modes[last_index]
 		font_scales[index] = font_scales[last_index]
 		foregrounds[index] = foregrounds[last_index]
+		math_documents[index] = math_documents[last_index]
 		revisions[index] = revisions[last_index]
 		_index_by_id[int(entity_ids[index])] = index
 	entity_ids.resize(last_index)
@@ -174,6 +195,7 @@ func remove(entity_id: int) -> bool:
 	display_modes.resize(last_index)
 	font_scales.resize(last_index)
 	foregrounds.resize(last_index)
+	math_documents.resize(last_index)
 	revisions.resize(last_index)
 	_index_by_id.erase(entity_id)
 	_store_revision += 1
@@ -189,6 +211,7 @@ func clear() -> void:
 	display_modes = PackedByteArray()
 	font_scales = PackedFloat32Array()
 	foregrounds = PackedColorArray()
+	math_documents.clear()
 	revisions = PackedInt64Array()
 	_index_by_id.clear()
 	_store_revision += 1
@@ -208,6 +231,40 @@ func deserialize(records: Array) -> void:
 		if raw_record is Dictionary:
 			restore_record(raw_record as Dictionary)
 	_store_revision = 0
+
+
+# The same padding contract is used by retained and transient formula rendering.
+static func frame_inset(bounds: Rect2) -> float:
+	return minf(4.0, maxf(0.0, bounds.size.y * 0.04))
+
+
+static func compact_frame(bounds: Rect2, texture_size: Vector2) -> Rect2:
+	if not bounds.has_area() or texture_size.x <= 0.0 or texture_size.y <= 0.0:
+		return bounds
+	var padding: float = frame_inset(bounds) * 2.0
+	var inner_height: float = maxf(1.0, bounds.size.y - padding)
+	var tight_width: float = maxf(36.0, ceilf(inner_height * texture_size.x / texture_size.y + padding))
+	# Never enlarge an old formula or change its center/height. A tolerance avoids
+	# geometry churn when different raster tiers round to adjacent pixel counts.
+	if tight_width >= bounds.size.x - maxf(2.0, bounds.size.x * 0.015):
+		return bounds
+	var tight_size: Vector2 = Vector2(tight_width, bounds.size.y)
+	return Rect2(bounds.get_center() - tight_size * 0.5, tight_size)
+
+
+static func normalize_record(record: Dictionary) -> Dictionary:
+	var foreground_value: Variant = record.get("foreground", DEFAULT_FOREGROUND)
+	var foreground: Color = foreground_value if foreground_value is Color else Color.from_string(str(foreground_value), DEFAULT_FOREGROUND)
+	var result: Dictionary = {
+		"source_latex": normalize_source(str(record.get("source_latex", ""))),
+		"display_mode": normalize_display_mode(int(record.get("display_mode", DEFAULT_DISPLAY_MODE))),
+		"font_scale": clampf(float(record.get("font_scale", DEFAULT_FONT_SCALE)), MIN_FONT_SCALE, MAX_FONT_SCALE),
+		"foreground": foreground,
+	}
+	var math_document: Dictionary = MathContractV1.normalize_document(record.get("math", {}))
+	if not math_document.is_empty():
+		result["math"] = math_document
+	return result
 
 
 static func normalize_source(source: String) -> String:

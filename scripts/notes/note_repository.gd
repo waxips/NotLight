@@ -432,6 +432,15 @@ func flush_pending_saves() -> bool:
 	return success
 
 
+func has_explicit_link(source_note_id: String, target_note_id: String) -> bool:
+	var source_id: String = source_note_id.strip_edges()
+	var target_id: String = target_note_id.strip_edges()
+	if source_id.is_empty() or target_id.is_empty() or not contains(source_id) or not contains(target_id):
+		return false
+	var links: PackedStringArray = _explicit_links_by_id.get(source_id, PackedStringArray()) as PackedStringArray
+	return links.has(target_id)
+
+
 func add_explicit_link(source_note_id: String, target_note_id: String) -> bool:
 	return _set_explicit_link(source_note_id, target_note_id, true)
 

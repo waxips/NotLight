@@ -22,9 +22,10 @@ It intentionally does **not** contain these downloaded runtime object files:
 - EIRTeam.FFmpeg / FFmpeg DLLs;
 - Gyan.dev `ffmpeg.exe` / `ffprobe.exe`;
 - Poppler Windows runtime;
-- Typst Windows executable.
+- Typst Windows executable;
+- application-local CPython/PaddlePaddle/PaddleX OCR runtime and PP-FormulaNet_plus-S model.
 
-`START_NOTLIGHT.bat` invokes `SETUP_WINDOWS_DEPENDENCIES.ps1`, which downloads the exact pinned archives directly from the upstream providers on the recipient machine and verifies their SHA-256 values before installation.
+`START_NOTLIGHT.bat` invokes `SETUP_WINDOWS_DEPENDENCIES.ps1`, which downloads the exact pinned runtime inputs directly from their upstream providers on the recipient machine, verifies pinned hashes where recorded, and performs a real Paddle Formula model startup check before marking the runtime ready.
 
 This avoids using the public NotLight ZIP itself as a redistribution point for those downloaded GPL/LGPL runtime binaries. If a future release directly bundles any of them, the corresponding source-delivery obligations for that directly redistributed object code must be reviewed again before publication.
 
@@ -88,6 +89,23 @@ NotLight retains only `qpdf.exe` and `qpdf30.dll`. Apache-2.0 license/NOTICE mat
 
 The public NotLight ZIP omits `typst.exe` and downloads it during first-run setup. The local MiTeX package is included with its license/provenance.
 
+
+## Paddle Formula OCR runtime
+
+- CPython: 3.10.11 x64 official NuGet `python` package (application-local)
+- NuGet package SHA-256: `7c6f99b160a36a7e09492dfcff2b0a3a60bb5229ca44cdcc3ecb32871a6144d0`
+- PaddlePaddle: 3.0.0 CPU, Apache-2.0
+- Model: PP-FormulaNet_plus-S, Apache-2.0
+- Model revision: `3d46f557e3a1752f4bf81202395af3b5ecfadfd2`
+- Model weights SHA-256: `e464f94412feaa98f8791eacc84684f887b3569e30e80c52b8112e9cf7d4069b`
+- Detailed provenance/data boundary: `tools/paddle_formula/SOURCE_INFO.md`
+
+The public ZIP contains only NotLight's sidecar and setup/check scripts. The private
+Python/Paddle/model runtime is installed beside NotLight during first-run setup and is
+not redistributed inside the bootstrap archive. Runtime inference uses an explicit
+local model directory; OCR-only clipboard screenshots travel in memory and are not
+created as Resource Library entries.
+
 ## Godot Engine 4.4.1
 
 Godot is MIT-licensed. The release package keeps:
@@ -104,4 +122,4 @@ The second file is the matching Godot third-party copyright/license inventory re
 
 ## If the packaging model changes
 
-The bootstrap model above is deliberate. Do not silently change the release workflow to place EIRTeam/FFmpeg CLI/Poppler/Typst downloaded runtime binaries directly inside the public ZIP. If that happens, re-run a direct-bundling license/source review and provide the exact source/build material required by the applicable licenses before publishing the altered package.
+The bootstrap model above is deliberate. Do not silently change the release workflow to place EIRTeam/FFmpeg CLI/Poppler/Typst/CPython/Paddle/model downloaded runtime material directly inside the public ZIP. If that happens, re-run a direct-bundling license/source review and provide the exact source/build material required by the applicable licenses before publishing the altered package.

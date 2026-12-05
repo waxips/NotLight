@@ -53,9 +53,13 @@ addons/ffmpeg/linux64/
 tools/ffmpeg/windows/
 tools/poppler/windows/
 tools/typst/windows/
+tools/paddle_formula/windows/python/
+tools/paddle_formula/windows/model/
+tools/paddle_formula/windows/cache/
+tools/python_compute/windows/python/
 ```
 
-The public ZIP contains `START_NOTLIGHT.bat` and `SETUP_WINDOWS_DEPENDENCIES.ps1`. On first start, the setup script downloads and verifies the pinned EIRTeam, FFmpeg CLI, Poppler and Typst archives directly on the recipient machine.
+The public ZIP contains `START_NOTLIGHT.bat` and `SETUP_WINDOWS_DEPENDENCIES.ps1`. On first start, the setup script downloads/verifies the pinned EIRTeam, FFmpeg CLI, Poppler and Typst inputs and provisions the private CPython/Paddle/PP-FormulaNet Formula OCR runtime and the completely separate CPython 3.13.15/SymPy 1.14.0 structured-math Compute Runtime directly on the recipient machine.
 
 Validate the public package with:
 
@@ -127,6 +131,6 @@ User-facing instructions should lead with one action: **extract the ZIP and doub
 
 Before changing any pinned dependency version, update its provenance, hash, notices and setup script together.
 
-Do not directly bundle EIRTeam/FFmpeg CLI/Poppler/Typst runtime object files in the public ZIP unless you intentionally reopen the corresponding direct-redistribution license/source review.
+Do not directly bundle EIRTeam/FFmpeg CLI/Poppler/Typst/CPython/Paddle/model/SymPy/mpmath runtime material in the public ZIP unless you intentionally reopen the corresponding direct-redistribution license/source review.
 
 Do not publish `.godot/`, `.pytest_cache/`, `__pycache__/`, `dist/`, `build_wow/`, or historical/undocumented media.

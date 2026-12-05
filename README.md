@@ -10,9 +10,10 @@
 - **Visual boards** — place text, cards, images, media, drawings, and other objects on a large free-form workspace.
 - **Notes** — create formatted notes with a source/editing workflow and rendered preview.
 - **Resource Library** — import local files once and reuse them across boards.
+- **Video Feed (0.2 experimental)** — a fullscreen randomized, closed-loop view over local Video Resources with per-resource likes, ambient color treatment, explicit vertical navigation, looping playback, Pie integration, and share/reference actions.
 - **PDF, image, video, and audio support** — local preview and processing through bundled or replaceable desktop runtimes.
 - **Voice notes** — microphone recording starts only after an explicit user action.
-- **Math formulas** — rendered locally through Typst and the MiTeX package.
+- **Math formulas** — rendered locally through Typst and the MiTeX package; local Paddle Formula OCR handles clipboard screenshots, while Handwritten Open LaTeX uses a removable Seshat provider. Formula input can also compile into the bounded **Math Contract v1** semantic AST and run local school-math Actions through a separate private Python/SymPy compute runtime. Plain school notation and an allow-listed school-LaTeX subset converge on the same typed contract; raw user text is never handed to SymPy's parser. UI buttons and Pie invoke the same semantic Actions, and compute results remain transient until explicitly placed/replaced.
 - **Portable packages** — export and import boards, libraries, and modules using NotLight container formats.
 - **Modules** — an extensible module system with manifests and file-integrity checks.
 - **Localization** — Russian, English, Ukrainian, and Belarusian UI resources are included.
@@ -39,7 +40,7 @@ When a Windows build is published, students, teachers, and other end users do no
 1. Download the Windows ZIP from the project's GitHub Releases page or the official project channel.
 2. Extract the **entire ZIP** into a normal folder.
 3. Double-click **`START_NOTLIGHT.bat`**.
-4. The first start downloads the pinned media/PDF/formula runtime components directly from their upstream providers and verifies the downloaded archives before installation. An Internet connection is required for this one-time setup.
+4. The first start downloads the pinned media/PDF/formula-rendering/Formula-OCR runtime components directly from their upstream providers and verifies the downloaded archives before installation. An Internet connection is required for this one-time setup.
 5. After setup, NotLight starts automatically. Later launches reuse the installed runtime files.
 
 The public NotLight ZIP intentionally does not redistribute several large third-party GPL/LGPL runtime binaries. This makes the public package simpler to audit and keeps those binaries coming directly from their upstream providers. The ZIP includes `README_WINDOWS.txt` with the same instructions in English and Russian.
@@ -96,8 +97,13 @@ THIRD_PARTY_LICENSES/     third-party license and notice copies
 
 Current maintained architecture and release documents include:
 
+- [`docs/MATH_CONTRACT_V1.md`](docs/MATH_CONTRACT_V1.md) — typed semantic boundary shared by Formula input and compute providers;
+- [`docs/SCHOOL_MATH_COMPUTE_SUPPORT.md`](docs/SCHOOL_MATH_COMPUTE_SUPPORT.md) — executable plain/LaTeX school-math support matrix and explicit fail-closed boundaries;
+
 - [`docs/AUDIO_MASTER_AND_BACKGROUND_MUSIC.md`](docs/AUDIO_MASTER_AND_BACKGROUND_MUSIC.md) — application audio, bundled/Library background music, and ducking;
 - [`docs/PDF_SUPPORT.md`](docs/PDF_SUPPORT.md) — PDF import, Poppler rendering, qpdf durable variants, and release boundaries;
+- [`docs/FORMULA_OCR.md`](docs/FORMULA_OCR.md) — transient screenshot → LaTeX recognition, Paddle provider boundary, local Windows runtime, and privacy contract;
+- [`docs/HANDWRITTEN_OPEN_LATEX.md`](docs/HANDWRITTEN_OPEN_LATEX.md) — experimental `InkExpression → provider → Formula Editor` boundary, local Seshat adapter, privacy/removal contract;
 - [`docs/MODULE_API_V1.md`](docs/MODULE_API_V1.md) — executable Module API v1 contract and trust model;
 - [`docs/MANUAL_TEST_CHECKLIST.md`](docs/MANUAL_TEST_CHECKLIST.md) — release-candidate manual checks;
 - [`docs/GITHUB_PUBLISHING.md`](docs/GITHUB_PUBLISHING.md) — first-push and source-repository publishing workflow;
@@ -113,32 +119,31 @@ Current maintained architecture and release documents include:
 - FFmpeg/ffprobe sidecars for media processing;
 - Poppler tools for PDF metadata/rasterization;
 - qpdf for optional PDF optimization;
-- Typst + MiTeX for local formula rendering.
+- Typst + MiTeX for local formula rendering;
+- optional application-local CPython 3.10.11 + PaddlePaddle 3.0.0 + PaddleX OCR 3.0.3 + PP-FormulaNet_plus-S for local Formula OCR on Windows; PaddleOCR/IE/LLM extras are intentionally not installed.
 
 ### Open the project
 
 1. Install **Godot 4.4.1**.
 2. Clone the repository.
-3. On Windows, restore the pinned downloaded runtimes:
+3. On Windows, run `INSTALL_WINDOWS_DEPENDENCIES.bat` to restore EIRTeam.FFmpeg, FFmpeg CLI, Poppler, qpdf, Typst, MiTeX, Formula OCR and the Math Compute runtime. For the full set including the optional Seshat handwriting provider, use `INSTALL_ALL_WINDOWS.bat`. A network connection and sufficient free space are required. Advanced users can pass `-SkipOcr` or `-SkipCompute` to the batch files. These are source-checkout installers, not application startup operations.
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\tools\setup_windows_dependencies.ps1
-   ```
-
-4. Open `project.godot` in Godot.
-5. Run the main scene from the editor.
+4. To install or repair only the structured-math Python/SymPy runtime during project development, run `INSTALL_PYTHON_COMPUTE_WINDOWS.bat` from the project root. It installs the separate pinned CPython 3.13.15 + SymPy 1.14.0 + mpmath 1.3.0 runtime under `tools/python_compute/windows/`, without using Formula OCR's Python, system Python, PATH, registry or administrator installation. `CHECK_PYTHON_COMPUTE_WINDOWS.bat` re-runs the runtime/self-test without downloading anything.
+5. Optional: to try Handwritten Open LaTeX on Windows, run `INSTALL_SESHAT_WINDOWS.bat`. It explicitly downloads Seshat's open-source source code plus the newest stable official MSYS2 x86_64 build environment under this checkout's `tools/` directory, builds and smoke-tests a local `seshat.exe`, then removes the one-time MSYS2 toolchain by default to save disk space. The default source commit and archive SHA-256 are pinned; the installer also pins and SHA-256-verifies official Boost 1.54.0 headers rather than rolling MSYS2 Boost, prepares a fail-closed SCGINK-only build profile that removes only the unused InkML/Xerces adapter, and applies narrowly counted C++03 compatibility corrections for modern GCC. It prints the final runtime directory and measured size. The setup uses the official MSYS2 UCRT64 launcher, pre-seeds the tiny Windows-derived `/etc` network files before first login so a project-local toolchain on D: does not depend on fragile `C:\Windows` path conversion, and explicitly handles the documented msys2-runtime core-update shell restart by launching and health-checking a fresh shell before continuing. This is separate from normal application startup and does not use `winget` or the moving MSYS2 nightly release.
+6. Open `project.godot` in Godot.
+7. Run the main scene from the editor.
 
 The public source repository intentionally does **not** commit the downloaded
 EIRTeam.FFmpeg runtime DLL/SO files, Gyan FFmpeg CLI executables, Poppler Windows
-runtime, or the large Typst Windows executable. The setup script downloads exact
-pinned upstream archives, verifies their SHA-256 values, and restores the local
-working runtime. This keeps the Git repository source-focused and avoids making
+runtime, the large Typst Windows executable, or the downloaded CPython/Paddle/PP-FormulaNet Formula OCR runtime. The setup script restores pinned upstream runtime inputs, verifies recorded
+archive/model hashes, validates the exact OCR package versions, and performs a real
+PP-FormulaNet startup check before marking Formula OCR ready. This keeps the Git repository source-focused and avoids making
 the normal source checkout a redistribution point for copied GPL/LGPL object
 code.
 
-The small qpdf runtime and MiTeX local package remain in the repository with
-their Apache-2.0 licenses/notices and provenance. See the component `SOURCE_INFO.md`
-files before changing any dependency version.
+The source-only checkout retains qpdf and MiTeX licenses/notices and provenance; the Windows installer restores their missing runtime files. See the component `SOURCE_INFO.md` files before changing any dependency version.
+
+See [`docs/V40_52_RELEASE_CANDIDATE.md`](docs/V40_52_RELEASE_CANDIDATE.md) for the v40_52 update, rendering tuning and manual verification checklist.
 
 ## Windows release build
 
@@ -180,7 +185,7 @@ For the public bootstrap ZIP, the important additional gate is:
 python tools/validate_windows_bootstrap_release.py <package-directory>
 ```
 
-It fails if EIRTeam/FFmpeg CLI/Poppler/Typst downloaded runtime binaries accidentally leak into the public ZIP. Those components are installed on the recipient's machine by the pinned first-run setup instead.
+It fails if EIRTeam/FFmpeg CLI/Poppler/Typst or downloaded CPython/Paddle/PP-FormulaNet runtime material accidentally leaks into the public ZIP. Those components are installed on the recipient's machine by the pinned first-run setup instead.
 
 ## Third-party runtime provenance
 
@@ -191,11 +196,12 @@ Pinned versions, hashes, and refresh/build information are documented in:
 - `tools/poppler/SOURCE_INFO.md` — Poppler Windows runtime;
 - `tools/qpdf/SOURCE_INFO.md` — qpdf Windows runtime;
 - `tools/typst/SOURCE_INFO.md` — Typst and MiTeX;
+- `tools/paddle_formula/SOURCE_INFO.md` — application-local CPython, PaddlePaddle/PaddleX and PP-FormulaNet_plus-S Formula OCR runtime;
 - `THIRD_PARTY_COMPONENTS.json` — machine-readable component/license inventory.
 
 Do not replace a pinned dependency with a newer binary without updating its hashes, source/provenance information, notices, and release checks.
 
-> **Current redistribution/compliance status:** EIRTeam.FFmpeg provenance is verified against the official **v1.1.4** release asset (`SHA-256 1a8dbc4d7524172ca72517dac4ffb24965025c2f19067882be35376b75bc107c`), and all Windows/Linux runtime binaries used during development match it byte-for-byte. The public source repository does not commit the downloaded EIRTeam/FFmpeg CLI/Poppler/Typst runtime binaries, and the public Windows ZIP does not contain them either: `START_NOTLIGHT.bat` downloads the pinned upstream packages on the recipient machine. If a future release changes back to directly bundling those object files, the corresponding GPL/LGPL source-delivery review must be reopened.
+> **Current redistribution/compliance status:** EIRTeam.FFmpeg provenance is verified against the official **v1.1.4** release asset (`SHA-256 1a8dbc4d7524172ca72517dac4ffb24965025c2f19067882be35376b75bc107c`), and all Windows/Linux runtime binaries used during development match it byte-for-byte. The public source repository does not commit the downloaded EIRTeam/FFmpeg CLI/Poppler/Typst/CPython/Paddle/model runtime material, and the public Windows ZIP does not contain it either: `START_NOTLIGHT.bat` downloads the pinned upstream packages on the recipient machine. If a future release changes back to directly bundling those object files, the corresponding GPL/LGPL source-delivery review must be reopened.
 
 ## Licensing
 

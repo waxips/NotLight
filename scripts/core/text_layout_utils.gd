@@ -52,7 +52,7 @@ static func available_text_width_for_record(total_width: float, record: Dictiona
 static func estimate_text_width(source: String, font_size: float, style_flags: int = 0) -> float:
 	var width: float = 0.0
 	for index: int in range(source.length()):
-		width += _estimated_character_width(source.substr(index, 1), font_size, style_flags)
+		width += _estimated_codepoint_width(source.unicode_at(index), font_size, style_flags)
 	return width
 
 
@@ -439,43 +439,44 @@ static func _wrap_paragraph_ranges(
 	if paragraph.is_empty():
 		result.append(Vector2i(0, 0))
 		return result
+
+	# Width used to be recomputed character-by-character for every binary-search
+	# probe. On a large pasted paragraph that made wrapping roughly O(N log N)
+	# (and even worse with many style runs). Build one prefix table instead: every
+	# candidate range is then an O(1) subtraction. This routine is shared by the
+	# worker and transient editor path, so the optimization helps both.
+	var width_prefix: PackedFloat32Array = _build_paragraph_width_prefix(
+		paragraph,
+		global_offset,
+		font_size,
+		style_runs,
+		base_style_flags
+	)
 	var cursor: int = 0
 	while cursor < paragraph.length() and result.size() < maximum_lines:
-		while cursor < paragraph.length() and paragraph.substr(cursor, 1) == " ":
+		while cursor < paragraph.length() and paragraph.unicode_at(cursor) == 32:
 			cursor += 1
 		if cursor >= paragraph.length():
 			break
 		var remaining_length: int = paragraph.length() - cursor
-		if _estimate_paragraph_range_width(
-			paragraph,
-			cursor,
-			remaining_length,
-			global_offset,
-			font_size,
-			style_runs,
-			base_style_flags
-		) <= available_width:
+		if _range_width_from_prefix(width_prefix, cursor, remaining_length) <= available_width:
 			result.append(Vector2i(cursor, remaining_length))
 			cursor = paragraph.length()
 			break
 		var fit_count: int = _maximum_prefix_that_fits_rich(
-			paragraph,
+			width_prefix,
 			cursor,
 			remaining_length,
-			global_offset,
-			available_width,
-			font_size,
-			style_runs,
-			base_style_flags
+			available_width
 		)
 		fit_count = clampi(fit_count, 1, remaining_length)
 		var split_count: int = fit_count
 		for local_index: int in range(fit_count - 1, 0, -1):
-			if paragraph.substr(cursor + local_index, 1) == " ":
+			if paragraph.unicode_at(cursor + local_index) == 32:
 				split_count = local_index
 				break
 		var line_length: int = maxi(1, split_count)
-		while line_length > 0 and paragraph.substr(cursor + line_length - 1, 1) == " ":
+		while line_length > 0 and paragraph.unicode_at(cursor + line_length - 1) == 32:
 			line_length -= 1
 		if line_length <= 0:
 			line_length = fit_count
@@ -487,35 +488,84 @@ static func _wrap_paragraph_ranges(
 
 
 static func _maximum_prefix_that_fits_rich(
-	paragraph: String,
+	width_prefix: PackedFloat32Array,
 	paragraph_cursor: int,
 	remaining_length: int,
-	global_offset: int,
-	available_width: float,
-	font_size: float,
-	style_runs: Array,
-	base_style_flags: int
+	available_width: float
 ) -> int:
 	var low: int = 1
 	var high: int = maxi(1, remaining_length)
 	var best: int = 1
 	while low <= high:
 		var middle: int = int((low + high) / 2)
-		var width: float = _estimate_paragraph_range_width(
-			paragraph,
-			paragraph_cursor,
-			middle,
-			global_offset,
-			font_size,
-			style_runs,
-			base_style_flags
-		)
+		var width: float = _range_width_from_prefix(width_prefix, paragraph_cursor, middle)
 		if width <= available_width:
 			best = middle
 			low = middle + 1
 		else:
 			high = middle - 1
 	return best
+
+
+static func _build_paragraph_width_prefix(
+	paragraph: String,
+	global_offset: int,
+	font_size: float,
+	style_runs: Array,
+	base_style_flags: int
+) -> PackedFloat32Array:
+	var prefix: PackedFloat32Array = PackedFloat32Array()
+	prefix.resize(paragraph.length() + 1)
+	prefix[0] = 0.0
+	if paragraph.is_empty():
+		return prefix
+
+	# TextBlockStore keeps style runs sorted and coalesced. Advance one cursor
+	# through them rather than scanning the entire run array for every glyph.
+	var run_index: int = 0
+	while run_index < style_runs.size():
+		var initial_value: Variant = style_runs[run_index]
+		if initial_value is not Dictionary:
+			run_index += 1
+			continue
+		var initial_run: Dictionary = initial_value as Dictionary
+		var initial_end: int = int(initial_run.get("start", 0)) + maxi(0, int(initial_run.get("length", 0)))
+		if initial_end > global_offset:
+			break
+		run_index += 1
+
+	var cumulative: float = 0.0
+	for local_index: int in range(paragraph.length()):
+		var global_character_offset: int = global_offset + local_index
+		while run_index < style_runs.size():
+			var raw_run: Variant = style_runs[run_index]
+			if raw_run is not Dictionary:
+				run_index += 1
+				continue
+			var run: Dictionary = raw_run as Dictionary
+			var run_end: int = int(run.get("start", 0)) + maxi(0, int(run.get("length", 0)))
+			if run_end <= global_character_offset:
+				run_index += 1
+				continue
+			break
+		var flags: int = base_style_flags
+		if run_index < style_runs.size() and style_runs[run_index] is Dictionary:
+			var active_run: Dictionary = style_runs[run_index] as Dictionary
+			var run_start: int = int(active_run.get("start", 0))
+			var run_end: int = run_start + maxi(0, int(active_run.get("length", 0)))
+			if global_character_offset >= run_start and global_character_offset < run_end:
+				flags = int(active_run.get("flags", base_style_flags))
+		cumulative += _estimated_codepoint_width(paragraph.unicode_at(local_index), font_size, flags)
+		prefix[local_index + 1] = cumulative
+	return prefix
+
+
+static func _range_width_from_prefix(prefix: PackedFloat32Array, start: int, length: int) -> float:
+	if prefix.size() <= 1:
+		return 0.0
+	var safe_start: int = clampi(start, 0, prefix.size() - 1)
+	var safe_end: int = clampi(safe_start + maxi(0, length), safe_start, prefix.size() - 1)
+	return float(prefix[safe_end] - prefix[safe_start])
 
 
 static func _estimate_paragraph_range_width(
@@ -527,13 +577,16 @@ static func _estimate_paragraph_range_width(
 	style_runs: Array,
 	base_style_flags: int
 ) -> float:
-	var width: float = 0.0
-	var safe_end: int = mini(paragraph.length(), paragraph_start + maxi(0, length))
-	for local_index: int in range(paragraph_start, safe_end):
-		var global_character_offset: int = global_offset + local_index
-		var flags: int = _flags_at(style_runs, global_character_offset, base_style_flags)
-		width += _estimated_character_width(paragraph.substr(local_index, 1), font_size, flags)
-	return width
+	# Retained for callers/tests that may use this helper directly. Hot wrapping
+	# paths use the prefix table above and do not repeatedly scan characters.
+	var prefix: PackedFloat32Array = _build_paragraph_width_prefix(
+		paragraph,
+		global_offset,
+		font_size,
+		style_runs,
+		base_style_flags
+	)
+	return _range_width_from_prefix(prefix, paragraph_start, length)
 
 
 static func _flags_at(style_runs: Array, character_offset: int, fallback: int) -> int:
@@ -587,15 +640,25 @@ static func _normalized_paragraphs(text: String, source: Array) -> Array:
 
 
 static func _estimated_character_width(character: String, font_size: float, style_flags: int) -> float:
+	if character.is_empty():
+		return 0.0
+	return _estimated_codepoint_width(character.unicode_at(0), font_size, style_flags)
+
+
+static func _estimated_codepoint_width(codepoint: int, font_size: float, style_flags: int) -> float:
+	# Width estimation is intentionally allocation-free: this routine sits in the
+	# large-text wrapping hot path, so creating a one-character String for every
+	# glyph causes visible allocator pressure on pasted multi-kilobyte blocks.
 	var width: float
-	if character == " " or character == "\t":
-		width = font_size * SPACE_WIDTH_FACTOR
-	elif character in "ilI.,'`!:;|":
-		width = font_size * NARROW_GLYPH_FACTOR
-	elif character in "MW@#%&ЖШЩЮЫ":
-		width = font_size * WIDE_GLYPH_FACTOR
-	else:
-		width = font_size * AVERAGE_GLYPH_WIDTH_FACTOR
+	match codepoint:
+		32, 9: # space, tab
+			width = font_size * SPACE_WIDTH_FACTOR
+		33, 39, 44, 46, 58, 59, 73, 96, 105, 108, 124: # ! ' , . : ; I ` i l |
+			width = font_size * NARROW_GLYPH_FACTOR
+		35, 37, 38, 64, 77, 87, 1046, 1064, 1065, 1067, 1070: # # % & @ M W plus wide Cyrillic glyphs
+			width = font_size * WIDE_GLYPH_FACTOR
+		_:
+			width = font_size * AVERAGE_GLYPH_WIDTH_FACTOR
 	if (style_flags & TextBlockStore.FONT_STYLE_BOLD) != 0:
 		width *= BOLD_WIDTH_FACTOR
 	if (style_flags & TextBlockStore.FONT_STYLE_ITALIC) != 0:

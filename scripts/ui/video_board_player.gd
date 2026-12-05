@@ -4,19 +4,28 @@ extends PanelContainer
 
 signal close_requested(entity_id: int)
 signal expand_requested(entity_id: int)
+signal flags_changed(entity_id: int, flags: int)
 signal message_requested(message: String)
+signal video_extract_requested(asset_id: String, mode: int, position_seconds: float)
 
 const MENU_OPTIMIZE_AUTO: int = 10
 const MENU_USE_ORIGINAL: int = 20
 const MENU_USE_OPTIMIZED: int = 21
 const MENU_DELETE_ORIGINAL: int = 30
 const MENU_DELETE_OPTIMIZED: int = 31
+const MENU_EXTRACT_FRAME: int = 40
+const MENU_EXTRACT_CLIP: int = 41
+const SEEK_ACK_TOLERANCE_SECONDS: float = 0.45
+const SEEK_RETRY_INTERVAL_MSEC: int = 140
+const SEEK_GRACE_MSEC: int = 1200
+const SEEK_MAX_APPLY_ATTEMPTS: int = 3
 
 var entity_id: int = 0
 var asset_id: String = ""
 var media: VideoMediaService
 var duration: float = 0.0
 var expanded: bool = false
+var extract_available: bool = false
 
 var _content_margin: MarginContainer
 var _stage: Control
@@ -41,10 +50,20 @@ var _menu: PopupMenu
 var _video_aspect_ratio: float = 16.0 / 9.0
 var _user_seeking: bool = false
 var _resume_after_seek: bool = false
+var _scrub_assist: VideoScrubAssist
 var _remembered_volume: float = 0.80
 var _loaded_path: String = ""
 var _inline_screen_size: Vector2 = Vector2(320.0, 180.0)
 var _inline_layout_signature: int = -1
+var _playback_generation: int = 0
+var _playback_started: bool = false
+var _pending_seek_position: float = -1.0
+var _pending_seek_deadline_msec: int = 0
+var _pending_seek_next_retry_msec: int = 0
+var _pending_seek_attempts: int = 0
+var _logical_position: float = 0.0
+var _flags: int = 0
+var _cycle: MediaPlaybackCycleState = MediaPlaybackCycleState.new()
 
 
 func _ready() -> void:
@@ -53,6 +72,10 @@ func _ready() -> void:
 	clip_contents = true
 	z_index = 0
 	_build_ui()
+	_scrub_assist = VideoScrubAssist.new()
+	_scrub_assist.name = "VideoScrubAssist"
+	add_child(_scrub_assist)
+	_scrub_assist.bind_player(_video)
 	set_process(true)
 
 
@@ -60,12 +83,18 @@ func configure(
 	new_entity_id: int,
 	new_asset_id: String,
 	display_name: String,
-	video_media: VideoMediaService
+	video_media: VideoMediaService,
+	initial_flags: int = 0,
+	can_extract: bool = false
 ) -> void:
 	entity_id = new_entity_id
 	asset_id = new_asset_id
 	media = video_media
+	_flags = initial_flags
+	extract_available = can_extract
+	_cycle.reset((_flags & VideoStore.FLAG_LOOP) != 0)
 	set_display_name(display_name)
+	_apply_repeat_state()
 	if media == null:
 		NotLightL10n.bind_text(_status_label, "runtime.ui.video_board_player.16af04768b")
 		_status_label.visible = true
@@ -76,10 +105,12 @@ func configure(
 		media.optimization_progress.connect(_on_optimization_progress)
 	if not media.optimization_failed.is_connected(_on_optimization_failed):
 		media.optimization_failed.connect(_on_optimization_failed)
-	var metadata: Dictionary = media.ensure_asset(asset_id)
+	if not media.metadata_ready.is_connected(_on_metadata_ready):
+		media.metadata_ready.connect(_on_metadata_ready)
+	var metadata: Dictionary = media.get_cached_metadata(asset_id)
 	_apply_metadata(metadata)
 	_refresh_variant_menu()
-	_load_stream(media.resolve_playback_path(asset_id), true)
+	_apply_playback_plan(metadata, true)
 
 
 func set_display_name(display_name: String) -> void:
@@ -95,9 +126,22 @@ func video_aspect_ratio() -> float:
 
 
 func shutdown() -> void:
+	_playback_generation += 1
+	if _scrub_assist != null:
+		_scrub_assist.cancel()
+	if media != null:
+		if media.metadata_ready.is_connected(_on_metadata_ready):
+			media.metadata_ready.disconnect(_on_metadata_ready)
+		if media.playback_variant_changed.is_connected(_on_playback_variant_changed):
+			media.playback_variant_changed.disconnect(_on_playback_variant_changed)
+		if media.optimization_progress.is_connected(_on_optimization_progress):
+			media.optimization_progress.disconnect(_on_optimization_progress)
+		if media.optimization_failed.is_connected(_on_optimization_failed):
+			media.optimization_failed.disconnect(_on_optimization_failed)
 	if _video != null:
 		_video.stop()
 		_video.stream = null
+	_playback_started = false
 	queue_free()
 
 
@@ -169,14 +213,119 @@ func set_expanded(value: bool) -> void:
 func toggle_play() -> void:
 	if _video == null or _video.stream == null:
 		return
-	if not _video.is_playing():
+	# Paused playback owns a valid decoder session even when a backend briefly
+	# reports is_playing()==false. A genuinely stopped/finished decoder, however,
+	# must be restarted instead of being treated like something that can pause.
+	if _playback_started and _video.paused:
+		var requested: float = _pending_seek_position if _pending_seek_position >= 0.0 else _logical_position
+		var resume_position: float = _cycle.resume_position(requested, duration)
+		_logical_position = resume_position
+		if absf(_video.stream_position - resume_position) > 0.001:
+			_video.stream_position = resume_position
 		_video.paused = false
-		_video.play()
-	elif _video.paused:
-		_video.paused = false
-	else:
+	elif _playback_started and _video.is_playing():
+		_logical_position = _display_playback_position()
 		_video.paused = true
+	else:
+		_start_playback_from(_logical_position)
 	_refresh_play_icon()
+
+
+func repeat_enabled() -> bool:
+	return _cycle.is_repeat_enabled()
+
+
+func toggle_repeat() -> bool:
+	set_repeat_enabled(not repeat_enabled())
+	return repeat_enabled()
+
+
+func set_repeat_enabled(enabled: bool) -> void:
+	_cycle.set_repeat_enabled(enabled)
+	if enabled:
+		_flags |= VideoStore.FLAG_LOOP
+	else:
+		_flags &= ~VideoStore.FLAG_LOOP
+	_apply_repeat_state()
+	flags_changed.emit(entity_id, _flags)
+
+
+func _start_playback_from(requested_position: float) -> void:
+	if _video == null or _video.stream == null:
+		return
+	var resume_position: float = _cycle.resume_position(requested_position, duration)
+	_logical_position = resume_position
+	_clear_pending_seek()
+	_video.play()
+	_playback_started = true
+	# Seeking is only defined on an active playback session. Pause the freshly
+	# created decoder, place it deterministically (including 0 after EOS), then
+	# resume unconditionally. The old conditional unpause was the EOS replay bug.
+	_video.paused = true
+	_video.stream_position = resume_position
+	_video.paused = false
+
+
+func playback_duration() -> float:
+	return maxf(duration, 0.0)
+
+
+func playback_position() -> float:
+	return _display_playback_position()
+
+
+func is_actively_playing() -> bool:
+	return _video != null and _video.stream != null and _playback_started and _video.is_playing() and not _video.paused
+
+
+func seek_to(seconds: float) -> bool:
+	if _video == null or _video.stream == null:
+		return false
+	var target: float = clampf(seconds, 0.0, maxf(duration, 0.0))
+	var resume_after: bool = is_actively_playing()
+	_ensure_scrub_playback_session()
+	if _scrub_assist != null and _scrub_assist.begin():
+		_scrub_assist.preview(target)
+		_scrub_assist.commit(target)
+		_mark_pending_seek(target)
+	else:
+		_apply_seek_target(target, resume_after)
+	return true
+
+
+func _seek_relative(delta_seconds: float) -> void:
+	if _video == null or _video.stream == null:
+		return
+	# Keep the transport buttons on the same authoritative seek path as the
+	# timeline and motor action. Some decoders expose stream length a frame before
+	# metadata arrives, so refresh the local duration before applying the clamp.
+	if duration <= 0.0:
+		var stream_length: float = maxf(0.0, _video.get_stream_length())
+		if stream_length > 0.0:
+			duration = stream_length
+			if _seek != null:
+				_seek.max_value = maxf(duration, 1.0)
+	var target: float = playback_position() + delta_seconds
+	seek_to(target)
+
+
+func volume_normalized() -> float:
+	if _video == null:
+		return clampf(_remembered_volume, 0.0, 1.0)
+	return clampf(_video.volume, 0.0, 1.0)
+
+
+func set_volume_normalized(value: float) -> bool:
+	if _video == null:
+		return false
+	var safe: float = clampf(value, 0.0, 1.0)
+	_remembered_volume = maxf(safe, 0.01) if safe > 0.001 else _remembered_volume
+	_video.volume = safe
+	if _volume_slider != null:
+		_volume_slider.set_value_no_signal(safe)
+	if _mute_button != null:
+		_mute_button.text = "×♪" if safe <= 0.001 else "♪"
+	return true
 
 
 func _build_ui() -> void:
@@ -363,6 +512,9 @@ func _build_ui() -> void:
 	row.add_child(_loop_button)
 
 	_menu = PopupMenu.new()
+	_menu.add_item(NotLightL10n.text("extract.frame.action"), MENU_EXTRACT_FRAME)
+	_menu.add_item(NotLightL10n.text("extract.clip.action"), MENU_EXTRACT_CLIP)
+	_menu.add_separator()
 	_menu.add_item(NotLightL10n.text("runtime.ui.video_board_player.7d3055f392"), MENU_OPTIMIZE_AUTO)
 	_menu.add_separator()
 	_menu.add_radio_check_item(NotLightL10n.text("pdf.menu.use_original"), MENU_USE_ORIGINAL)
@@ -388,7 +540,7 @@ func _process(_delta: float) -> void:
 			duration = stream_length
 			_seek.max_value = duration
 	if _controls != null and _controls.visible and not _user_seeking:
-		var position_value: float = maxf(0.0, _video.stream_position)
+		var position_value: float = _display_playback_position()
 		if _seek.is_visible_in_tree():
 			_seek.set_value_no_signal(clampf(position_value, 0.0, maxf(_seek.max_value, 1.0)))
 		if _time_label.is_visible_in_tree():
@@ -436,6 +588,15 @@ func _update_responsive_controls() -> void:
 	_seek.visible = width >= 350.0
 
 
+func _on_metadata_ready(changed_asset_id: String, metadata: Dictionary) -> void:
+	if changed_asset_id != asset_id:
+		return
+	_apply_metadata(metadata)
+	_refresh_variant_menu()
+	if _video.stream == null:
+		_apply_playback_plan(metadata, true)
+
+
 func _apply_metadata(metadata: Dictionary) -> void:
 	duration = maxf(0.0, float(metadata.get("duration", 0.0)))
 	_seek.max_value = maxf(duration, 1.0)
@@ -445,6 +606,29 @@ func _apply_metadata(metadata: Dictionary) -> void:
 		_video_aspect_ratio = clampf(float(width) / float(height), 0.20, 5.0)
 		if _aspect != null:
 			_aspect.ratio = _video_aspect_ratio
+
+
+func _apply_playback_plan(metadata: Dictionary = {}, autoplay: bool = true) -> void:
+	if media == null or asset_id.is_empty():
+		return
+	var plan: Dictionary = media.playback_plan(asset_id, metadata)
+	if bool(plan.get("ready", false)):
+		_load_stream(str(plan.get("path", "")), autoplay)
+		return
+	_playback_generation += 1
+	if _scrub_assist != null:
+		_scrub_assist.cancel()
+	_video.stop()
+	_video.stream = null
+	_loaded_path = ""
+	_status_label.visible = true
+	var reason: String = str(plan.get("reason", ""))
+	if reason == "metadata":
+		NotLightL10n.bind_text(_status_label, "video.playback.checking")
+	elif reason == "compatibility":
+		NotLightL10n.bind_text(_status_label, "video.playback.preparing_compatibility")
+	else:
+		NotLightL10n.bind_text(_status_label, "runtime.ui.video_board_player.5197e544d2")
 
 
 func _load_stream(
@@ -459,32 +643,47 @@ func _load_stream(
 		return
 	if path == _loaded_path and _video.stream != null:
 		return
+	if _scrub_assist != null:
+		_scrub_assist.cancel()
 	_video.stop()
 	_video.stream = null
+	_playback_started = false
 	_loaded_path = path
-	if not ClassDB.class_exists("FFmpegVideoStream"):
-		NotLightL10n.bind_text(_status_label, "runtime.ui.video_board_player.62c77f9c1d")
-		_status_label.visible = true
-		return
-	var instance: Object = ClassDB.instantiate("FFmpegVideoStream")
-	var stream_resource: VideoStream = instance as VideoStream
+	var stream_resource: VideoStream = media.create_playback_stream(path)
 	if stream_resource == null:
 		NotLightL10n.bind_text(_status_label, "runtime.ui.video_board_player.11ced8010f")
 		_status_label.visible = true
 		return
-	stream_resource.call("set_file", path)
 	_video.stream = stream_resource
-	call_deferred("_start_loaded_stream", autoplay, restore_position, restore_paused)
+	_logical_position = maxf(0.0, restore_position)
+	_clear_pending_seek()
+	_playback_generation += 1
+	var generation: int = _playback_generation
+	call_deferred("_start_loaded_stream", generation, autoplay, restore_position, restore_paused)
 
 
-func _start_loaded_stream(autoplay: bool, restore_position: float, restore_paused: bool) -> void:
-	if _video.stream == null:
+func _start_loaded_stream(
+	generation: int,
+	autoplay: bool,
+	restore_position: float,
+	restore_paused: bool
+) -> void:
+	if generation != _playback_generation or _video.stream == null:
 		return
 	if autoplay:
 		_video.play()
+		_playback_started = true
+		_video.paused = true
+		var metadata: Dictionary = media.get_cached_metadata(asset_id) if media != null else {}
+		var delay: float = media.playback_warmup_seconds(metadata) if media != null else 0.18
+		if delay > 0.0:
+			await get_tree().create_timer(delay).timeout
+		if generation != _playback_generation or _video.stream == null:
+			return
 		if restore_position > 0.0:
 			var limit: float = duration if duration > 0.0 else restore_position
-			_video.stream_position = clampf(restore_position, 0.0, limit)
+			_logical_position = clampf(restore_position, 0.0, limit)
+			_video.stream_position = _logical_position
 		_video.paused = restore_paused
 	_refresh_play_icon()
 
@@ -494,41 +693,121 @@ func _refresh_play_icon() -> void:
 
 
 func _on_finished() -> void:
-	_seek.value = 0.0
+	_playback_started = false
+	_logical_position = 0.0
+	_clear_pending_seek()
+	_cycle.mark_finished()
+	_seek.set_value_no_signal(0.0)
 	_refresh_play_icon()
 
 
 func _on_seek_started() -> void:
+	if _video == null or _video.stream == null:
+		return
 	_user_seeking = true
-	_resume_after_seek = _video.stream != null and _video.is_playing() and not _video.paused
-	if _resume_after_seek:
-		_video.paused = true
+	_resume_after_seek = is_actively_playing()
+	_ensure_scrub_playback_session()
+	if _scrub_assist != null:
+		_scrub_assist.begin()
 
 
 func _on_seek_ended(_changed: bool) -> void:
+	if _video == null or _video.stream == null:
+		_user_seeking = false
+		_resume_after_seek = false
+		return
+	var target: float = clampf(_seek.value, 0.0, maxf(duration, 0.0))
 	_user_seeking = false
-	if _video.stream != null:
-		_video.stream_position = _seek.value
-		if _resume_after_seek:
-			_video.paused = false
+	if _scrub_assist != null:
+		_scrub_assist.commit(target)
+		_mark_pending_seek(target)
+	else:
+		_apply_seek_target(target, _resume_after_seek)
 	_resume_after_seek = false
-	_refresh_play_icon()
 
 
 func _on_seek_changed(value: float) -> void:
+	var target: float = clampf(value, 0.0, maxf(duration, 0.0))
 	if _user_seeking:
-		_time_label.text = NotLightL10n.text("ui.format.media_time_pair") % [_format_time(value), _format_time(duration)]
+		_logical_position = target
+		if _scrub_assist != null:
+			_scrub_assist.preview(target)
+		if _time_label.is_visible_in_tree():
+			_time_label.text = NotLightL10n.text("ui.format.media_time_pair") % [_format_time(target), _format_time(duration)]
+		return
+	# Track clicks and keyboard changes do not consistently emit Slider.drag_started.
+	# Every programmatic timeline refresh uses set_value_no_signal(), so a plain
+	# value_changed here is a real user seek and must not be overwritten next frame.
+	if _video != null and _video.stream != null:
+		_apply_seek_target(target, is_actively_playing())
 
 
-func _seek_relative(delta_seconds: float) -> void:
+func _ensure_scrub_playback_session() -> void:
+	if _video == null or _video.stream == null or _playback_started:
+		return
+	_video.play()
+	_playback_started = true
+	_video.paused = true
+
+
+func _apply_seek_target(target: float, resume_after: bool) -> void:
 	if _video == null or _video.stream == null:
 		return
-	var limit: float = duration if duration > 0.0 else maxf(_video.get_stream_length(), 0.0)
-	var target: float = maxf(0.0, _video.stream_position + delta_seconds)
-	if limit > 0.0:
-		target = minf(target, limit)
-	_video.stream_position = target
-	_seek.value = target
+	var safe_target: float = clampf(target, 0.0, maxf(duration, 0.0))
+	_mark_pending_seek(safe_target)
+	# VideoStreamPlayer only guarantees seeking while a playback session exists.
+	# Materialize a paused session when the stream is stopped, then preserve the
+	# caller's play/pause state across the seek.
+	if not _playback_started:
+		_video.play()
+		_playback_started = true
+		_video.paused = true
+	_video.stream_position = safe_target
+	_video.paused = not resume_after
+
+
+func _mark_pending_seek(target: float) -> void:
+	var safe_target: float = clampf(target, 0.0, maxf(duration, 0.0))
+	_logical_position = safe_target
+	_cycle.clear_finished()
+	_pending_seek_position = safe_target
+	var now_msec: int = Time.get_ticks_msec()
+	_pending_seek_deadline_msec = now_msec + SEEK_GRACE_MSEC
+	_pending_seek_next_retry_msec = now_msec + SEEK_RETRY_INTERVAL_MSEC
+	_pending_seek_attempts = 1
+
+
+func _display_playback_position() -> float:
+	if _video == null or _video.stream == null:
+		return clampf(_logical_position, 0.0, maxf(duration, 0.0))
+	var actual: float = clampf(maxf(0.0, _video.stream_position), 0.0, maxf(duration, 0.0))
+	if _pending_seek_position >= 0.0:
+		var now_msec: int = Time.get_ticks_msec()
+		if absf(actual - _pending_seek_position) <= SEEK_ACK_TOLERANCE_SECONDS:
+			_logical_position = actual
+			_clear_pending_seek()
+		elif now_msec >= _pending_seek_next_retry_msec and _pending_seek_attempts < SEEK_MAX_APPLY_ATTEMPTS:
+			# Bounded retry handles decoders that ignore the first stream_position write
+			# immediately after pause/materialization without turning seek into a loop.
+			_video.stream_position = _pending_seek_position
+			_pending_seek_attempts += 1
+			_pending_seek_next_retry_msec = now_msec + SEEK_RETRY_INTERVAL_MSEC
+			return _pending_seek_position
+		elif now_msec >= _pending_seek_deadline_msec and is_actively_playing():
+			_logical_position = actual
+			_clear_pending_seek()
+		else:
+			return _pending_seek_position
+	else:
+		_logical_position = actual
+	return clampf(_logical_position, 0.0, maxf(duration, 0.0))
+
+
+func _clear_pending_seek() -> void:
+	_pending_seek_position = -1.0
+	_pending_seek_deadline_msec = 0
+	_pending_seek_next_retry_msec = 0
+	_pending_seek_attempts = 0
 
 
 func _on_volume_changed(value: float) -> void:
@@ -541,8 +820,14 @@ func _on_volume_changed(value: float) -> void:
 
 
 func _on_loop_toggled(enabled: bool) -> void:
+	set_repeat_enabled(enabled)
+
+
+func _apply_repeat_state() -> void:
+	if _loop_button != null:
+		_loop_button.set_pressed_no_signal(_cycle.is_repeat_enabled())
 	if _video != null:
-		_video.loop = enabled
+		_video.loop = _cycle.is_repeat_enabled()
 
 
 func _toggle_mute() -> void:
@@ -576,6 +861,12 @@ func _refresh_variant_menu() -> void:
 	var optimized_index: int = _menu.get_item_index(MENU_USE_OPTIMIZED)
 	var delete_original_index: int = _menu.get_item_index(MENU_DELETE_ORIGINAL)
 	var delete_optimized_index: int = _menu.get_item_index(MENU_DELETE_OPTIMIZED)
+	var extract_frame_index: int = _menu.get_item_index(MENU_EXTRACT_FRAME)
+	var extract_clip_index: int = _menu.get_item_index(MENU_EXTRACT_CLIP)
+	if extract_frame_index >= 0:
+		_menu.set_item_disabled(extract_frame_index, not extract_available)
+	if extract_clip_index >= 0:
+		_menu.set_item_disabled(extract_clip_index, not extract_available)
 	if original_index >= 0:
 		_menu.set_item_disabled(original_index, not has_original)
 		_menu.set_item_checked(original_index, preferred == VideoMediaService.VARIANT_ORIGINAL)
@@ -592,6 +883,12 @@ func _on_menu_pressed(menu_id: int) -> void:
 	if media == null:
 		return
 	match menu_id:
+		MENU_EXTRACT_FRAME:
+			if extract_available:
+				video_extract_requested.emit(asset_id, int(VideoExtractEditor.Mode.FRAME), playback_position())
+		MENU_EXTRACT_CLIP:
+			if extract_available:
+				video_extract_requested.emit(asset_id, int(VideoExtractEditor.Mode.CLIP), playback_position())
 		MENU_OPTIMIZE_AUTO:
 			if not media.enqueue_optimization(asset_id, "auto"):
 				message_requested.emit(NotLightL10n.text("runtime.ui.video_board_player.90f5af416f"))
@@ -615,10 +912,10 @@ func _on_playback_variant_changed(
 ) -> void:
 	if changed_asset_id != asset_id:
 		return
-	var position_value: float = _video.stream_position if _video.stream != null else 0.0
-	var was_playing: bool = _video.stream != null and _video.is_playing()
+	var position_value: float = _display_playback_position() if _video.stream != null else _logical_position
+	var had_playback: bool = _video.stream != null and _playback_started
 	var was_paused: bool = _video.stream != null and _video.paused
-	_load_stream(new_path, was_playing, position_value, was_paused)
+	_load_stream(new_path, had_playback, position_value, was_paused)
 	_refresh_variant_menu()
 
 

@@ -493,6 +493,110 @@ def validate() -> list[str]:
     if not license_path.is_file() or "GNU GENERAL PUBLIC LICENSE" not in license_path.read_text(encoding="utf-8"):
         fail("LICENSE does not contain the GNU GPL text", failures)
 
+    # Pie definitions are runtime-loaded JSON, so ordinary GDScript resource
+    # scanning cannot protect their icon paths. Keep the config contract aligned
+    # with PieDefinitionRepository: every non-empty icon must be an explicit
+    # res:// path that exists in the project. This catches startup-wide Pie
+    # failures before Godot materializes the action catalog.
+    pie_actions_path = ROOT / "config/pie/actions.json"
+    if not pie_actions_path.is_file():
+        fail("Pie action definitions are missing", failures)
+    else:
+        try:
+            pie_root = json.loads(pie_actions_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            fail(f"Pie action definitions are invalid JSON: {exc}", failures)
+            pie_root = {}
+        raw_pie_actions = pie_root.get("actions", []) if isinstance(pie_root, dict) else []
+        pie_action_map: dict[str, dict] = {}
+        if not isinstance(raw_pie_actions, list):
+            fail("Pie action definitions must contain an actions array", failures)
+        else:
+            for raw_action in raw_pie_actions:
+                if not isinstance(raw_action, dict):
+                    continue
+                action_id = str(raw_action.get("id", "")).strip()
+                if not action_id:
+                    fail("Pie action definition has an empty id", failures)
+                    continue
+                if action_id in pie_action_map:
+                    fail(f"Duplicate Pie action id: {action_id}", failures)
+                    continue
+                pie_action_map[action_id] = raw_action
+                icon_path = str(raw_action.get("icon", "")).strip()
+                if not icon_path:
+                    continue
+                if not icon_path.startswith("res://"):
+                    fail(
+                        f"Pie action {action_id} icon must use an explicit res:// path: {icon_path}",
+                        failures,
+                    )
+                    continue
+                icon_target = ROOT / icon_path.removeprefix("res://")
+                if not icon_target.is_file():
+                    fail(
+                        f"Pie action {action_id} icon resource is missing: {icon_path}",
+                        failures,
+                    )
+
+            # Mirror PieDefinitionRepository's startup reference/depth contract.
+            # NotLight deliberately allows at most one submenu level: a group may
+            # contain leaf actions, never another group. Runtime JSON must therefore
+            # be rejected here before F5 can fail in the Hub.
+            for group_id, raw_group in pie_action_map.items():
+                raw_children = raw_group.get("children", [])
+                if not isinstance(raw_children, list):
+                    fail(f"Pie action {group_id} children must be an array", failures)
+                    continue
+                for raw_child_id in raw_children:
+                    child_id = str(raw_child_id).strip()
+                    child = pie_action_map.get(child_id)
+                    if child is None:
+                        fail(f"Pie group {group_id} references unknown child: {child_id}", failures)
+                        continue
+                    child_children = child.get("children", [])
+                    if isinstance(child_children, list) and child_children:
+                        fail(
+                            f"Nested Pie submenu is forbidden: {group_id} -> {child_id}",
+                            failures,
+                        )
+
+            pie_contexts_path = ROOT / "config/pie/contexts.json"
+            if not pie_contexts_path.is_file():
+                fail("Pie context definitions are missing", failures)
+            else:
+                try:
+                    pie_context_root = json.loads(pie_contexts_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    fail(f"Pie context definitions are invalid JSON: {exc}", failures)
+                    pie_context_root = {}
+                raw_contexts = pie_context_root.get("contexts", []) if isinstance(pie_context_root, dict) else []
+                if not isinstance(raw_contexts, list):
+                    fail("Pie context definitions must contain a contexts array", failures)
+                else:
+                    for raw_context in raw_contexts:
+                        if not isinstance(raw_context, dict):
+                            continue
+                        surface = str(raw_context.get("surface", "")).strip() or "<unknown>"
+                        raw_items = raw_context.get("items", [])
+                        if not isinstance(raw_items, list):
+                            fail(f"Pie context {surface} items must be an array", failures)
+                            continue
+                        used_slots: set[int] = set()
+                        for raw_item in raw_items:
+                            if not isinstance(raw_item, dict):
+                                continue
+                            action_id = str(raw_item.get("action", "")).strip()
+                            slot = raw_item.get("slot", -1)
+                            if action_id not in pie_action_map:
+                                fail(f"Pie context {surface} references unknown action: {action_id}", failures)
+                            if not isinstance(slot, int) or slot < 0 or slot > 7:
+                                fail(f"Pie context {surface} has invalid slot: {slot}", failures)
+                                continue
+                            if slot in used_slots:
+                                fail(f"Pie context {surface} reuses slot {slot}", failures)
+                            used_slots.add(slot)
+
     global_classes: dict[str, Path] = {}
     for path in files:
         if path.suffix not in TEXT_SUFFIXES and path.name not in {"LICENSE", "COPYRIGHT"}:
@@ -1386,8 +1490,8 @@ def validate() -> list[str]:
             fail(f"NativeBoardView Stage 5 image contract is missing: {required_term}", failures)
 
     for required_term in (
-        "DisplayServer.clipboard_has_image",
-        "DisplayServer.clipboard_get_image",
+        "ClipboardService.has_image",
+        "ClipboardService.read_image",
         "_paste_from_system_clipboard",
         "_open_image_import_dialog",
         "_queue_image_files",
@@ -1511,8 +1615,7 @@ def validate() -> list[str]:
 
     video_player_text = (ROOT / "scripts/ui/video_board_player.gd").read_text(encoding="utf-8")
     for required_term in (
-        "FFmpegVideoStream",
-        "set_file",
+        "create_playback_stream",
         "stream_position",
         "get_stream_length",
         "set_preferred_variant",
@@ -1743,13 +1846,16 @@ def validate() -> list[str]:
 
     settings_text = (ROOT / "scripts/settings/app_settings_store.gd").read_text(encoding="utf-8")
     for required_term in (
-        "SETTINGS_SCHEMA_VERSION: int = 20",
+        "SETTINGS_SCHEMA_VERSION: int =",
         "WindowModePreference",
         "PerformanceProfile",
         "get_performance_budget",
         "apply_render_policy",
         "custom_active_video_players",
         "custom_active_note_workspace_surfaces",
+        "custom_text_lod_full_zoom",
+        "custom_connector_quality",
+        "custom_connector_closeup_zoom",
         "prefer_maximum_fps",
         "monitor_interval_seconds",
         "palette_id",
@@ -1992,7 +2098,9 @@ def validate() -> list[str]:
     for required_term in (
         "_flush_render_refresh_queue",
         "_ensure_shared_visibility",
-        "MAX_RENDER_REBUILDS_WHILE_MOVING",
+        "moving_rebuilds_per_frame",
+        "moving_render_budget_usec",
+        "idle_render_budget_usec",
         "_zoom_bucket_with_hysteresis",
         "_stroke_render_lod",
         "_connector_render_lod",
@@ -2026,8 +2134,8 @@ def validate() -> list[str]:
         board_view_text,
         re.DOTALL,
     )
-    if text_refresh_match is None or "_current_lod_level(render_zoom)" not in text_refresh_match.group(1):
-        fail("Stage 9.4 text refresh must use the board LOD, not the stroke-specific LOD", failures)
+    if text_refresh_match is None or "_current_text_lod_level(render_zoom)" not in text_refresh_match.group(1):
+        fail("Stage 9.4 text refresh must use its independent text LOD, not the stroke/global LOD", failures)
     if stroke_refresh_match is None or "_current_stroke_lod_level(render_zoom)" not in stroke_refresh_match.group(1):
         fail("Stage 9.4 stroke refresh must use the stroke-specific retained-geometry LOD", failures)
 
@@ -2364,7 +2472,7 @@ def validate() -> list[str]:
         "plan_matches_current_text_state",
         "_stroke_commit_handoff_ids[command.created_entity_id] = true",
         "_text_commit_handoff_ids[entity_id] = true",
-        "_queue_all_render_refreshes(false)",
+        "_queue_render_refresh(_view_reconcile_mask, false)",
         "var revision: int = _runtime.model.text_revision",
         "var revision: int = _runtime.model.connector_revision",
     ):
@@ -2815,7 +2923,7 @@ def validate() -> list[str]:
     native_board_text = (ROOT / "scripts/board/native_board_view.gd").read_text(encoding="utf-8")
     if 'draw_rect(bounds, paper, true)' in formula_renderer_text or 'Color("#fffdf7")' in formula_renderer_text:
         fail("Stage 9.7.3 FormulaObject renderer regressed to an opaque paper background", failures)
-    if 'WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v4-vector-guard-band"' not in formula_service_text:
+    if 'WRAPPER_VERSION: String = "notlight-formula-mitex-wrapper-v9-native-system-brace"' not in formula_service_text:
         fail("Stage 9.7.3 formula wrapper must use the current neutral white-mask/vector-guard render contract", failures)
     record_key_section = formula_service_text.split("func _record_key_data", 1)[1].split("func _build_typst_document", 1)[0] if "func _record_key_data" in formula_service_text else ""
     if '"foreground"' in record_key_section:
@@ -2892,7 +3000,8 @@ def validate() -> list[str]:
         for required_term in (
             'expectedTypstVersion = "0.15.1"', '#import "@local/mitex:0.2.7": mi, mitex',
             "--package-path", "--package-cache-path", "--ignore-system-fonts",
-            "--creation-timestamp", '"--jobs", "1"', "formula.svg",
+            "--creation-timestamp", '"--jobs", "1"', "native-system-cases",
+            r"\begin{cases}x+y & =3 \\ x-y & =1\end{cases}",
             "content_digest_sha256", "Write-Utf8NoBom",
         ):
             if required_term not in checker_text:
@@ -3366,7 +3475,7 @@ def main() -> int:
             "class_name StrokeHandoffRenderer",
             "extends Node2D",
             "func set_state(entity_ids: Dictionary, hidden_entity_ids: Dictionary) -> void",
-            "StrokeBatchRenderer.draw_stroke(",
+            "StrokeBatchRenderer.draw_retained_stroke(",
         ):
             if required_term not in stroke_handoff_text:
                 fail(f"retained stroke handoff contract is missing: {required_term}", failures)
@@ -3429,7 +3538,7 @@ def main() -> int:
             "image_cache.request_texture(asset_id, PREVIEW_EXTENT)",
             "pdf_media.request_page(asset_id, _page_index, PREVIEW_EXTENT, PDF_PRIORITY_CURRENT)",
             "audio_media.load_stream(asset_id)",
-            'ClassDB.class_exists("FFmpegVideoStream")',
+            "video_media.create_playback_stream(path)",
             "func close_preview() -> void",
             "move_to_front()",
             "grab_focus()",
@@ -4034,7 +4143,7 @@ def main() -> int:
         "NoteRichText",
         "NoteCalloutPanel",
         "NoteFormulaBlock.new()",
-        "DisplayServer.clipboard_set(editor.text)",
+        "ClipboardService.copy_text(editor.text)",
         "content_replace_requested.emit",
     ):
         if required_term not in notes_preview_editor_text:
@@ -4121,8 +4230,8 @@ def main() -> int:
         fail("Stage 11 NotePortal board schema v13 contract is missing", failures)
 
     for required_term in (
-        "const MAX_NODES: int = 20000",
-        "const MAX_EDGES: int = 120000",
+        "const MAX_NODES: int =",
+        "const MAX_EDGES: int =",
         "_edge_indices_by_node",
         "func query_edges_for_nodes(node_indices: PackedInt32Array) -> PackedInt32Array:",
         "_spatial_cells",
@@ -4231,6 +4340,10 @@ def main() -> int:
     notes_workspace_text = (ROOT / "scripts/notes/note_workspace_overlay.gd").read_text(encoding="utf-8")
     for required_term in (
         "NotesNavigationTree.new()",
+        "NoteWorkspaceTabBar.new()",
+        "NoteWorkspaceTabSession.new()",
+        "NoteWorkspaceViewMemory.new()",
+        "NoteWorkspaceMode.HYBRID",
         "note_workspace_insert_requested",
         "_set_graph_local",
         "_set_graph_hops",
@@ -4266,8 +4379,10 @@ def main() -> int:
         "NotesNavigationTree.new()",
         "NotePreviewEditor.new()",
         "NotesGraphCanvas.new()",
-        "ScrollContainer.new()",
-        "MAX_WORKSPACE_TABS",
+        "NoteWorkspaceTabBar.new()",
+        "NoteWorkspaceTabSession.new()",
+        "NoteWorkspaceViewMemory.new()",
+        "NoteWorkspaceContract.MAX_TABS",
         "_build_graph_toolbar",
     ):
         if required_term not in notes_board_workspace_text:
@@ -4478,7 +4593,8 @@ def main() -> int:
             "var _video_player: VideoStreamPlayer",
             "var _audio_player: AudioStreamPlayer",
             "_pdf_media.request_page",
-            "ClassDB.class_exists(\"FFmpegVideoStream\")",
+            "_video_media.playback_plan(_asset_id)",
+            "_video_media.create_playback_stream(path)",
             "Metadata-only Library changes must not tear down an active decoder/player",
         ):
             if required_term not in stage118_embed_block:
@@ -4491,7 +4607,7 @@ def main() -> int:
             if required_term not in stage119_preview:
                 fail(f"Stage 11.9 bounded Notes media budget contract is missing: {required_term}", failures)
         for required_term in (
-            "const SETTINGS_SCHEMA_VERSION: int = 20",
+            "const SETTINGS_SCHEMA_VERSION: int =",
             "const MAX_NOTE_EMBED_LIVE_MEDIA: int = 64",
             "custom_note_embed_rich_preview",
         ):

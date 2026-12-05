@@ -3,6 +3,7 @@ class_name TextContextToolbar
 extends PanelContainer
 
 signal edit_requested
+signal convert_formula_requested
 signal delete_requested
 signal font_family_requested(font_family: String)
 signal font_size_requested(font_size: float)
@@ -259,6 +260,13 @@ func _build_ui() -> void:
 	opacity_popup.id_pressed.connect(_on_opacity_selected)
 	row.add_child(_opacity_menu)
 	row.add_child(_separator())
+
+	var formula_button: Button = Button.new()
+	formula_button.icon = load("res://assets/icons/formula.svg") as Texture2D
+	NotLightL10n.bind_tooltip(formula_button, "formula.text_math.convert_tooltip")
+	_prepare_toolbar_button(formula_button, "IconButton", Vector2(40.0, 40.0))
+	formula_button.pressed.connect(func() -> void: convert_formula_requested.emit())
+	row.add_child(formula_button)
 
 	_edit_button = Button.new()
 	_edit_button.icon = load("res://assets/icons/edit.svg") as Texture2D

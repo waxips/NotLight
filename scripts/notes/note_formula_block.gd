@@ -32,17 +32,24 @@ func _ready() -> void:
 	theme_type_variation = "NoteFormulaPanel"
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	# Formula rendering is presentation-only. Pointer ownership belongs to the
+	# surrounding NotePreviewEditor block so the entire display-math row, including
+	# the raster itself, is one generous Hybrid edit target.
+	mouse_filter = Control.MOUSE_FILTER_PASS
 	var stack: VBoxContainer = VBoxContainer.new()
+	stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stack.add_theme_constant_override("separation", 4)
 	add_child(stack)
 	_status = Label.new()
+	_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status.theme_type_variation = "CaptionLabel"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.visible = false
 	stack.add_child(_status)
 	_layout_host = Control.new()
+	_layout_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_layout_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_layout_host.custom_minimum_size = Vector2(0.0, MIN_FORMULA_HEIGHT + FORMULA_VERTICAL_PADDING * 2.0)
 	_layout_host.clip_contents = false

@@ -9,7 +9,7 @@ const ANCHOR_LEFT: int = 3
 const ANCHOR_COUNT: int = 4
 const DEFAULT_SAMPLES: int = 32
 const MIN_SEGMENT_SAMPLES: int = 10
-const MAX_SEGMENT_SAMPLES: int = 96
+const MAX_SEGMENT_SAMPLES: int = 256
 const DIRECTION_NONE: int = 0
 const DIRECTION_FORWARD: int = 1
 const DIRECTION_REVERSE: int = 2
@@ -17,35 +17,39 @@ const DIRECTION_BOTH: int = 3
 const DEFAULT_DIRECTION: int = DIRECTION_FORWARD
 
 
-static func anchor_position(bounds: Rect2, anchor: int) -> Vector2:
+static func anchor_position(bounds: Rect2, anchor: int, rotation: float = 0.0) -> Vector2:
+	var position: Vector2
 	match clampi(anchor, ANCHOR_TOP, ANCHOR_LEFT):
 		ANCHOR_TOP:
-			return Vector2(bounds.get_center().x, bounds.position.y)
+			position = Vector2(bounds.get_center().x, bounds.position.y)
 		ANCHOR_RIGHT:
-			return Vector2(bounds.end.x, bounds.get_center().y)
+			position = Vector2(bounds.end.x, bounds.get_center().y)
 		ANCHOR_BOTTOM:
-			return Vector2(bounds.get_center().x, bounds.end.y)
+			position = Vector2(bounds.get_center().x, bounds.end.y)
 		_:
-			return Vector2(bounds.position.x, bounds.get_center().y)
+			position = Vector2(bounds.position.x, bounds.get_center().y)
+	return BoardTransformGeometry.rotated_point(bounds, rotation, position)
 
 
-static func anchor_normal(anchor: int) -> Vector2:
+static func anchor_normal(anchor: int, rotation: float = 0.0) -> Vector2:
+	var normal: Vector2
 	match clampi(anchor, ANCHOR_TOP, ANCHOR_LEFT):
 		ANCHOR_TOP:
-			return Vector2.UP
+			normal = Vector2.UP
 		ANCHOR_RIGHT:
-			return Vector2.RIGHT
+			normal = Vector2.RIGHT
 		ANCHOR_BOTTOM:
-			return Vector2.DOWN
+			normal = Vector2.DOWN
 		_:
-			return Vector2.LEFT
+			normal = Vector2.LEFT
+	return normal.rotated(rotation)
 
 
-static func nearest_anchor(bounds: Rect2, world_position: Vector2) -> int:
+static func nearest_anchor(bounds: Rect2, world_position: Vector2, rotation: float = 0.0) -> int:
 	var best_anchor: int = ANCHOR_TOP
 	var best_distance: float = INF
 	for anchor: int in range(ANCHOR_COUNT):
-		var distance: float = anchor_position(bounds, anchor).distance_squared_to(world_position)
+		var distance: float = anchor_position(bounds, anchor, rotation).distance_squared_to(world_position)
 		if distance < best_distance:
 			best_distance = distance
 			best_anchor = anchor
@@ -56,12 +60,14 @@ static func control_points(
 	start: Vector2,
 	start_anchor: int,
 	finish: Vector2,
-	finish_anchor: int
+	finish_anchor: int,
+	start_rotation: float = 0.0,
+	finish_rotation: float = 0.0
 ) -> PackedVector2Array:
 	var distance: float = start.distance_to(finish)
 	var tangent_length: float = clampf(distance * 0.42, 52.0, 260.0)
-	var start_control: Vector2 = start + anchor_normal(start_anchor) * tangent_length
-	var finish_control: Vector2 = finish + anchor_normal(finish_anchor) * tangent_length
+	var start_control: Vector2 = start + anchor_normal(start_anchor, start_rotation) * tangent_length
+	var finish_control: Vector2 = finish + anchor_normal(finish_anchor, finish_rotation) * tangent_length
 	return PackedVector2Array([start, start_control, finish_control, finish])
 
 
@@ -70,9 +76,11 @@ static func sample_curve(
 	start_anchor: int,
 	finish: Vector2,
 	finish_anchor: int,
-	sample_count: int = DEFAULT_SAMPLES
+	sample_count: int = DEFAULT_SAMPLES,
+	start_rotation: float = 0.0,
+	finish_rotation: float = 0.0
 ) -> PackedVector2Array:
-	var controls: PackedVector2Array = control_points(start, start_anchor, finish, finish_anchor)
+	var controls: PackedVector2Array = control_points(start, start_anchor, finish, finish_anchor, start_rotation, finish_rotation)
 	return _sample_cubic(controls[0], controls[1], controls[2], controls[3], maxi(4, sample_count), true)
 
 
@@ -83,7 +91,10 @@ static func sample_routed_curve(
 	finish_anchor: int,
 	router_points: PackedVector2Array,
 	zoom: float = 1.0,
-	maximum_total_samples: int = 240
+	maximum_total_samples: int = 240,
+	pixels_per_sample: float = 7.0,
+	start_rotation: float = 0.0,
+	finish_rotation: float = 0.0
 ) -> PackedVector2Array:
 	if router_points.is_empty():
 		return sample_curve(
@@ -91,7 +102,9 @@ static func sample_routed_curve(
 			start_anchor,
 			finish,
 			finish_anchor,
-			_recommended_samples(start.distance_to(finish), zoom, maximum_total_samples)
+			_recommended_samples(start.distance_to(finish), zoom, maximum_total_samples, pixels_per_sample),
+			start_rotation,
+			finish_rotation
 		)
 	var knots: PackedVector2Array = PackedVector2Array()
 	knots.append(start)
@@ -100,8 +113,8 @@ static func sample_routed_curve(
 	knots.append(finish)
 	var tangents: PackedVector2Array = PackedVector2Array()
 	tangents.resize(knots.size())
-	tangents[0] = anchor_normal(start_anchor)
-	tangents[knots.size() - 1] = -anchor_normal(finish_anchor)
+	tangents[0] = anchor_normal(start_anchor, start_rotation)
+	tangents[knots.size() - 1] = -anchor_normal(finish_anchor, finish_rotation)
 	for index: int in range(1, knots.size() - 1):
 		var tangent: Vector2 = (knots[index + 1] - knots[index - 1]).normalized()
 		if tangent.is_zero_approx():
@@ -130,7 +143,7 @@ static func sample_routed_curve(
 		var p2: Vector2 = p3 - tangents[segment_index + 1] * incoming_handle
 		var segments_left: int = segment_count - segment_index
 		var segment_budget: int = maxi(MIN_SEGMENT_SAMPLES, int(remaining_budget / maxi(segments_left, 1)))
-		var samples: int = _recommended_samples(segment_distance, zoom, segment_budget)
+		var samples: int = _recommended_samples(segment_distance, zoom, segment_budget, pixels_per_sample)
 		var sampled: PackedVector2Array = _sample_cubic(p0, p1, p2, p3, samples, segment_index == 0)
 		for point: Vector2 in sampled:
 			result.append(point)
@@ -168,9 +181,11 @@ static func curve_bounds(
 	start_anchor: int,
 	finish: Vector2,
 	finish_anchor: int,
-	router_points: PackedVector2Array = PackedVector2Array()
+	router_points: PackedVector2Array = PackedVector2Array(),
+	start_rotation: float = 0.0,
+	finish_rotation: float = 0.0
 ) -> Rect2:
-	var points: PackedVector2Array = sample_routed_curve(start, start_anchor, finish, finish_anchor, router_points, 1.0, 96)
+	var points: PackedVector2Array = sample_routed_curve(start, start_anchor, finish, finish_anchor, router_points, 1.0, 96, 7.0, start_rotation, finish_rotation)
 	if points.is_empty():
 		return Rect2(start, Vector2.ONE)
 	var minimum: Vector2 = points[0]
@@ -190,7 +205,9 @@ static func distance_squared_to_curve(
 	finish_anchor: int,
 	world_position: Vector2,
 	router_points: PackedVector2Array = PackedVector2Array(),
-	sample_count: int = 48
+	sample_count: int = 48,
+	start_rotation: float = 0.0,
+	finish_rotation: float = 0.0
 ) -> float:
 	var points: PackedVector2Array = sample_routed_curve(
 		start,
@@ -199,7 +216,10 @@ static func distance_squared_to_curve(
 		finish_anchor,
 		router_points,
 		1.0,
-		maxi(16, sample_count)
+		maxi(16, sample_count),
+		7.0,
+		start_rotation,
+		finish_rotation
 	)
 	var best_distance: float = INF
 	for index: int in range(1, points.size()):
@@ -236,6 +256,17 @@ static func append_curve_segments(
 	return target
 
 
+static func append_arrowhead_segments(
+	target: PackedVector2Array,
+	tip: Vector2,
+	previous: Vector2,
+	arrow_length: float = 13.0,
+	arrow_width: float = 7.0
+) -> PackedVector2Array:
+	_append_arrowhead(target, tip, previous, arrow_length, arrow_width)
+	return target
+
+
 static func direction_has_source_arrow(direction: int) -> bool:
 	return direction == DIRECTION_REVERSE or direction == DIRECTION_BOTH
 
@@ -262,9 +293,15 @@ static func _append_arrowhead(
 	target.append(base - perpendicular * arrow_width)
 
 
-static func _recommended_samples(distance: float, zoom: float, maximum: int) -> int:
+static func _recommended_samples(
+	distance: float,
+	zoom: float,
+	maximum: int,
+	pixels_per_sample: float = 7.0
+) -> int:
 	var screen_distance: float = distance * maxf(zoom, 0.08)
-	var desired: int = int(ceil(screen_distance / 7.0))
+	var safe_step: float = clampf(pixels_per_sample, 2.0, 24.0)
+	var desired: int = int(ceil(screen_distance / safe_step))
 	return clampi(desired, MIN_SEGMENT_SAMPLES, mini(MAX_SEGMENT_SAMPLES, maxi(MIN_SEGMENT_SAMPLES, maximum)))
 
 

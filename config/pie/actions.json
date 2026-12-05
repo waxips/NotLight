@@ -1,0 +1,1629 @@
+{
+  "schema": "notlight.pie.actions",
+  "version": 1,
+  "actions": [
+	{
+	  "id": "hub.create_board",
+	  "label_key": "pie.action.create_board",
+	  "icon": "res://assets/icons/plus.svg"
+	},
+	{
+	  "id": "hub.show_boards",
+	  "label_key": "pie.action.boards",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "hub.show_library",
+	  "label_key": "pie.action.resource_library",
+	  "icon": "res://assets/icons/folder.svg"
+	},
+	{
+	  "id": "hub.show_modules",
+	  "label_key": "pie.action.module_library",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "hub.focus_search",
+	  "label_key": "pie.action.search",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "hub.open_settings",
+	  "label_key": "pie.action.settings",
+	  "icon": "res://assets/icons/settings.svg"
+	},
+	{
+	  "id": "hub.open_board",
+	  "label_key": "pie.action.open_board",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "library.import_resource",
+	  "label_key": "pie.action.import_resource",
+	  "icon": "res://assets/icons/plus.svg"
+	},
+	{
+	  "id": "library.preview_selected",
+	  "label_key": "pie.action.preview",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "library.copy_sha256",
+	  "label_key": "pie.action.copy_sha",
+	  "icon": "res://assets/icons/copy.svg",
+	  "availability": "selected_resource_hash"
+	},
+	{
+	  "id": "modules.install_package",
+	  "label_key": "pie.action.install_module",
+	  "icon": "res://assets/icons/plus.svg"
+	},
+	{
+	  "id": "modules.preview_selected",
+	  "label_key": "pie.action.preview",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "modules.clear_selection",
+	  "label_key": "pie.action.clear_selection",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "selected_module"
+	},
+	{
+	  "id": "settings.show_controls",
+	  "label_key": "settings.nav.controls",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "settings.show_interface",
+	  "label_key": "settings.nav.interface",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "settings.show_audio",
+	  "label_key": "settings.nav.audio",
+	  "icon": "res://assets/icons/audio.svg"
+	},
+	{
+	  "id": "settings.show_feel",
+	  "label_key": "settings.nav.feel",
+	  "icon": "res://assets/icons/slider_grabber.svg"
+	},
+	{
+	  "id": "settings.show_performance",
+	  "label_key": "settings.nav.performance",
+	  "icon": "res://assets/icons/settings.svg"
+	},
+	{
+	  "id": "settings.show_storage",
+	  "label_key": "settings.nav.storage",
+	  "icon": "res://assets/icons/folder.svg"
+	},
+	{
+	  "id": "settings.show_developer",
+	  "label_key": "settings.nav.developer",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "settings.close",
+	  "label_key": "common.close",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "board.create_text",
+	  "label_key": "pie.action.create_text",
+	  "icon": "res://assets/icons/text.svg"
+	},
+	{
+	  "id": "board.create_formula",
+	  "label_key": "pie.action.create_formula",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "board.create_handwritten_formula",
+	  "label_key": "handwriting.action",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.recognize_formula_clipboard",
+	  "label_key": "pie.action.recognize_formula_clipboard",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "board.import_image",
+	  "label_key": "pie.action.add_image",
+	  "icon": "res://assets/icons/image.svg"
+	},
+	{
+	  "id": "board.import_pdf",
+	  "label_key": "pie.action.add_pdf",
+	  "icon": "res://assets/icons/note.svg"
+	},
+	{
+	  "id": "board.import_video",
+	  "label_key": "pie.action.add_video",
+	  "icon": "res://assets/icons/video.svg"
+	},
+	{
+	  "id": "board.import_audio",
+	  "label_key": "pie.action.add_audio",
+	  "icon": "res://assets/icons/audio.svg"
+	},
+	{
+	  "id": "board.create_module",
+	  "label_key": "pie.action.add_module",
+	  "icon": "res://assets/icons/library.svg"
+	},
+	{
+	  "id": "board.record_voice",
+	  "label_key": "pie.action.record_voice",
+	  "icon": "res://assets/icons/microphone.svg"
+	},
+	{
+	  "id": "board.tool_select",
+	  "label_key": "pie.action.select",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "board.tool_hand",
+	  "label_key": "pie.action.hand",
+	  "icon": "res://assets/icons/hand.svg"
+	},
+	{
+	  "id": "board.tool_text",
+	  "label_key": "pie.action.text_tool",
+	  "icon": "res://assets/icons/text.svg"
+	},
+	{
+	  "id": "board.tool_draw",
+	  "label_key": "pie.action.draw_tool",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.tool_formula",
+	  "label_key": "pie.action.formula_tool",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "board.open_library",
+	  "label_key": "pie.action.resource_library",
+	  "icon": "res://assets/icons/folder.svg"
+	},
+	{
+	  "id": "board.open_modules",
+	  "label_key": "pie.action.module_library",
+	  "icon": "res://assets/icons/library.svg"
+	},
+	{
+	  "id": "board.open_notes",
+	  "label_key": "pie.action.notes",
+	  "icon": "res://assets/icons/note.svg"
+	},
+	{
+	  "id": "board.open_search",
+	  "label_key": "pie.action.search",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "board.open_settings",
+	  "label_key": "pie.action.settings",
+	  "icon": "res://assets/icons/settings.svg"
+	},
+	{
+	  "id": "board.back_to_hub",
+	  "label_key": "pie.action.back_to_hub",
+	  "icon": "res://assets/icons/arrow_left.svg"
+	},
+	{
+	  "id": "board.copy_selection",
+	  "label_key": "pie.action.copy_content",
+	  "icon": "res://assets/icons/copy.svg",
+	  "label_policy": "board_selection_copy"
+	},
+	{
+	  "id": "board.copy_objects",
+	  "label_key": "pie.action.copy_objects",
+	  "icon": "res://assets/icons/copy.svg"
+	},
+	{
+	  "id": "board.copy_primary_sha256",
+	  "label_key": "pie.action.copy_sha",
+	  "icon": "res://assets/icons/copy.svg",
+	  "availability": "board_primary_media"
+	},
+	{
+	  "id": "board.paste",
+	  "label_key": "pie.action.paste",
+	  "icon": "res://assets/icons/copy.svg"
+	},
+	{
+	  "id": "board.duplicate_selection",
+	  "label_key": "pie.action.duplicate",
+	  "icon": "res://assets/icons/copy.svg"
+	},
+	{
+	  "id": "board.delete_selection",
+	  "label_key": "pie.action.delete",
+	  "icon": "res://assets/icons/trash.svg",
+	  "destructive": true
+	},
+	{
+	  "id": "board.text_to_formula",
+	  "label_key": "pie.action.text_to_formula",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "board_primary_text"
+	},
+	{
+	  "id": "board.recognize_selected_strokes",
+	  "label_key": "handwriting.recognize_selected_strokes",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "board_math_ink_selection"
+	},
+	{
+	  "id": "board.move_selection_spatial",
+	  "label_key": "board.move_spatial.action",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "availability": "board_movable_selection"
+	},
+	{
+	  "id": "board.adjust_rotation",
+	  "label_key": "pie.action.rotate",
+	  "icon": "res://assets/icons/rotate.svg",
+	  "availability": "board_single_rotatable"
+	},
+	{
+	  "id": "formula.open_reference",
+	  "label_key": "pie.action.formula_reference",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "group.hub.sections",
+	  "label_key": "pie.group.sections",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"hub.show_boards",
+		"hub.show_modules",
+		"hub.show_library"
+	  ]
+	},
+	{
+	  "id": "group.hub.recent_boards",
+	  "label_key": "pie.group.recent_boards",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "auto",
+	  "availability": "recent_boards",
+	  "dynamic_children": "recent_boards"
+	},
+	{
+	  "id": "group.library.resource",
+	  "label_key": "pie.group.resource",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "submenu_style": "auto",
+	  "availability": "selected_resource",
+	  "children": [
+		"library.preview_selected",
+		"library.copy_sha256",
+		"library.copy_markdown_reference",
+		"library.clear_selection"
+	  ]
+	},
+	{
+	  "id": "group.module.resource",
+	  "label_key": "pie.group.module",
+	  "icon": "res://assets/icons/formula.svg",
+	  "submenu_style": "auto",
+	  "availability": "selected_module",
+	  "children": [
+		"modules.preview_selected",
+		"modules.clear_selection"
+	  ]
+	},
+	{
+	  "id": "group.board.create",
+	  "label_key": "pie.group.create",
+	  "icon": "res://assets/icons/plus.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"board.create_text",
+		"board.create_formula",
+		"board.create_handwritten_formula",
+		"board.import_image",
+		"board.import_pdf",
+		"board.import_video",
+		"board.import_audio",
+		"board.create_module",
+		"board.record_voice"
+	  ]
+	},
+	{
+	  "id": "group.board.tools",
+	  "label_key": "pie.group.tools",
+	  "icon": "res://assets/icons/edit.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"board.draw.pen",
+		"board.draw.pencil",
+		"board.draw.highlighter",
+		"board.draw.spray",
+		"board.draw.eraser",
+		"board.draw.adjust_width",
+		"board.tool_formula",
+		"board.tool_hand"
+	  ],
+	  "label_policy": "board_context_tools",
+	  "dynamic_children": "board_context_tools"
+	},
+	{
+	  "id": "group.board.panels",
+	  "label_key": "pie.group.panels",
+	  "icon": "res://assets/icons/folder.svg",
+	  "submenu_style": "auto",
+	  "children": [
+		"board.open_notes",
+		"board.open_modules",
+		"board.open_search",
+		"board.open_settings",
+		"board.open_spatial_library",
+		"library.open_resource_graph",
+		"board.open_library",
+		"board.toggle_cursor_navigation"
+	  ]
+	},
+	{
+	  "id": "group.board.selection",
+	  "label_key": "pie.group.selection",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "submenu_style": "half",
+	  "availability": "board_selection",
+	  "label_policy": "board_selection_context",
+	  "dynamic_children": "board_selection_context"
+	},
+	{
+	  "id": "group.board.selection.generic",
+	  "label_key": "pie.group.selection",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"board.duplicate_selection",
+		"board.copy_selection",
+		"board.copy_objects",
+		"library.copy_markdown_reference",
+		"board.delete_selection",
+		"board.clear_selection",
+		"board.adjust_rotation",
+		"board.adjust_scale",
+		"board.text_to_formula",
+		"board.move_selection_spatial",
+		"board.recognize_selected_strokes"
+	  ]
+	},
+	{
+	  "id": "group.board.selection.formula",
+	  "label_key": "pie.group.formula_selected",
+	  "icon": "res://assets/icons/formula.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"formula.focus_source",
+		"formula.copy_latex",
+		"formula.mode_inline",
+		"formula.mode_block",
+		"formula.adjust_scale",
+		"formula.color",
+		"board.adjust_rotation",
+		"board.clear_selection",
+		"board.delete_selection",
+		"board.move_selection_spatial"
+	  ]
+	},
+	{
+	  "id": "resource_preview.toggle_playback",
+	  "label_key": "pie.action.play_pause",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "resource_preview_playback"
+	},
+	{
+	  "id": "resource_preview.toggle_repeat",
+	  "label_key": "media.repeat.enable",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "resource_preview_repeat",
+	  "label_policy": "resource_preview_repeat"
+	},
+	{
+	  "id": "resource_preview.pdf_previous",
+	  "label_key": "pie.action.previous_page",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "resource_preview_pdf_previous"
+	},
+	{
+	  "id": "resource_preview.pdf_next",
+	  "label_key": "pie.action.next_page",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "resource_preview_pdf_next"
+	},
+	{
+	  "id": "resource_preview.close",
+	  "label_key": "common.close",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "library.open_spatial",
+	  "label_key": "spatial_library.open",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "spatial.close",
+	  "label_key": "spatial_library.close",
+	  "icon": "res://assets/icons/arrow_left.svg",
+	  "label_policy": "spatial_back"
+	},
+	{
+	  "id": "spatial.activate_focus",
+	  "label_key": "spatial_library.preview_action",
+	  "icon": "res://assets/icons/enter.svg",
+	  "availability": "spatial_focus",
+	  "label_policy": "spatial_focus_activate"
+	},
+	{
+	  "id": "spatial.filter_all",
+	  "label_key": "spatial_library.filter.all",
+	  "icon": "res://assets/icons/library.svg"
+	},
+	{
+	  "id": "spatial.filter_image",
+	  "label_key": "asset.kind.image",
+	  "icon": "res://assets/icons/image.svg"
+	},
+	{
+	  "id": "spatial.filter_video",
+	  "label_key": "asset.kind.video",
+	  "icon": "res://assets/icons/video.svg"
+	},
+	{
+	  "id": "spatial.filter_audio",
+	  "label_key": "asset.kind.audio",
+	  "icon": "res://assets/icons/audio.svg"
+	},
+	{
+	  "id": "spatial.filter_pdf",
+	  "label_key": "asset.kind.pdf",
+	  "icon": "res://assets/icons/note.svg"
+	},
+	{
+	  "id": "spatial.filter_note",
+	  "label_key": "asset.kind.note",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "group.spatial.filters",
+	  "label_key": "spatial_library.filter.title",
+	  "icon": "res://assets/icons/folder.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"spatial.filter_all",
+		"spatial.filter_image",
+		"spatial.filter_video",
+		"spatial.filter_audio",
+		"spatial.filter_pdf",
+		"spatial.filter_note"
+	  ]
+	},
+	{
+	  "id": "notes.create",
+	  "label_key": "notes.new",
+	  "icon": "res://assets/icons/plus.svg"
+	},
+	{
+	  "id": "notes.show_browser",
+	  "label_key": "notes.library.filter",
+	  "icon": "res://assets/icons/note.svg"
+	},
+	{
+	  "id": "notes.open_current",
+	  "label_key": "notes.navigation.open_current",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.open_new_tab",
+	  "label_key": "notes.navigation.open_new_tab",
+	  "icon": "res://assets/icons/plus.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.show_preview",
+	  "label_key": "notes.mode.preview",
+	  "icon": "res://assets/icons/search.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.show_source",
+	  "label_key": "notes.mode.source",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.show_hybrid",
+	  "label_key": "notes.mode.hybrid",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.show_graph",
+	  "label_key": "notes.graph.open",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "notes.switch_tab_spatial",
+	  "label_key": "notes.tabs.spatial_switch",
+	  "icon": "res://assets/icons/pages.svg",
+	  "availability": "notes_multiple_tabs"
+	},
+	{
+	  "id": "notes.close_tab",
+	  "label_key": "notes.tabs.close_current",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "notes_multiple_tabs",
+	  "destructive": true
+	},
+	{
+	  "id": "group.notes.tabs.close",
+	  "label_key": "notes.tabs.close_group",
+	  "icon": "res://assets/icons/close.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"notes.close_tab",
+		"notes.close"
+	  ]
+	},
+	{
+	  "id": "notes.close",
+	  "label_key": "notes.close",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "board.open_spatial_library",
+	  "label_key": "spatial_library.open",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "library.rename_selected",
+	  "label_key": "pie.action.rename_resource",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "spatial_selected_resource"
+	},
+	{
+	  "id": "library.clear_selection",
+	  "label_key": "pie.action.clear_selection",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "selected_resource"
+	},
+	{
+	  "id": "resource.add_to_board",
+	  "label_key": "pie.action.add_to_board",
+	  "icon": "res://assets/icons/plus.svg",
+	  "availability": "resource_can_add_to_board"
+	},
+	{
+	  "id": "spatial.adjust_scroll_speed",
+	  "label_key": "spatial_library.scroll_speed.action",
+	  "icon": "res://assets/icons/settings.svg"
+	},
+	{
+	  "id": "library.open_resource_graph",
+	  "label_key": "resource_graph.open",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "library.copy_markdown_reference",
+	  "label_key": "pie.action.copy_markdown_reference",
+	  "icon": "res://assets/icons/copy.svg",
+	  "availability": "selected_resource_hash"
+	},
+	{
+	  "id": "spatial.toggle_cursor_navigation",
+	  "label_key": "spatial_navigation.toggle",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "resource_graph.close",
+	  "label_key": "common.close",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "resource_graph.toggle_cursor_navigation",
+	  "label_key": "spatial_navigation.toggle",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "group.resource.references",
+	  "label_key": "pie.group.resource_reference",
+	  "icon": "res://assets/icons/copy.svg",
+	  "submenu_style": "auto",
+	  "availability": "selected_resource_hash",
+	  "children": [
+		"library.copy_sha256",
+		"library.copy_markdown_reference"
+	  ]
+	},
+	{
+	  "id": "notes.toggle_cursor_navigation",
+	  "label_key": "spatial_navigation.toggle",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "availability": "notes_graph_active"
+	},
+	{
+	  "id": "board.paste_history",
+	  "label_key": "pie.action.paste_history",
+	  "icon": "res://assets/icons/copy.svg"
+	},
+	{
+	  "id": "board.undo",
+	  "label_key": "pie.action.undo",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "context_history_undo"
+	},
+	{
+	  "id": "board.redo",
+	  "label_key": "pie.action.redo",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "context_history_redo"
+	},
+	{
+	  "id": "resource_graph.toggle_link_mode",
+	  "label_key": "pie.action.graph_link_mode",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "resource_graph.toggle_thumbnails",
+	  "label_key": "pie.action.graph_thumbnails",
+	  "icon": "res://assets/icons/image.svg"
+	},
+	{
+	  "id": "notes.toggle_link_mode",
+	  "label_key": "pie.action.graph_link_mode",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "notes_graph_active"
+	},
+	{
+	  "id": "board.library.close",
+	  "label_key": "pie.action.close_library",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "board.library.focus_search",
+	  "label_key": "pie.action.focus_search",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "board.modules.close",
+	  "label_key": "pie.action.close_modules",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "board.modules.focus_search",
+	  "label_key": "pie.action.focus_search",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "board.module.create_selected",
+	  "label_key": "pie.action.create_selected_module",
+	  "icon": "res://assets/icons/plus.svg",
+	  "availability": "selected_module"
+	},
+	{
+	  "id": "board.draw.pen",
+	  "label_key": "drawing.style.pen",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.draw.pencil",
+	  "label_key": "drawing.style.pencil",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.draw.highlighter",
+	  "label_key": "drawing.style.highlighter",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.draw.spray",
+	  "label_key": "drawing.style.spray",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "board.draw.eraser",
+	  "label_key": "drawing.eraser",
+	  "icon": "res://assets/icons/trash.svg"
+	},
+	{
+	  "id": "board.draw.adjust_width",
+	  "label_key": "pie.action.brush_width",
+	  "icon": "res://assets/icons/settings.svg"
+	},
+	{
+	  "id": "group.board.edit",
+	  "label_key": "pie.group.edit",
+	  "icon": "res://assets/icons/edit.svg",
+	  "submenu_style": "auto",
+	  "children": [
+		"board.paste",
+		"board.recognize_formula_clipboard",
+		"board.paste_history",
+		"board.undo",
+		"board.redo",
+		"board.adjust_zoom"
+	  ]
+	},
+	{
+	  "id": "resource_graph.fit_all",
+	  "label_key": "pie.action.graph_fit_all",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "resource_graph.focus_selected",
+	  "label_key": "pie.action.graph_focus_selected",
+	  "icon": "res://assets/icons/search.svg",
+	  "availability": "selected_resource"
+	},
+	{
+	  "id": "resource_graph.reset_layout",
+	  "label_key": "pie.action.graph_reset_layout",
+	  "icon": "res://assets/icons/reset.svg"
+	},
+	{
+	  "id": "notes.graph.fit_all",
+	  "label_key": "pie.action.graph_fit_all",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "availability": "notes_graph_active"
+	},
+	{
+	  "id": "notes.graph.focus_selected",
+	  "label_key": "pie.action.graph_focus_selected",
+	  "icon": "res://assets/icons/search.svg",
+	  "availability": "selected_note"
+	},
+	{
+	  "id": "notes.graph.reset_layout",
+	  "label_key": "pie.action.graph_reset_layout",
+	  "icon": "res://assets/icons/reset.svg",
+	  "availability": "notes_graph_active"
+	},
+	{
+	  "id": "notes.graph.scope_global",
+	  "label_key": "pie.action.graph_scope_global",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "availability": "graph_global_scope"
+	},
+	{
+	  "id": "notes.graph.scope_local",
+	  "label_key": "pie.action.graph_scope_local",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "availability": "graph_local_scope_target"
+	},
+	{
+	  "id": "notes.graph.hops_1",
+	  "label_key": "pie.action.graph_depth_1",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_1"
+	},
+	{
+	  "id": "notes.graph.hops_2",
+	  "label_key": "pie.action.graph_depth_2",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_2"
+	},
+	{
+	  "id": "notes.graph.hops_3",
+	  "label_key": "pie.action.graph_depth_3",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_3"
+	},
+	{
+	  "id": "group.resource_graph.view",
+	  "label_key": "pie.group.graph_view",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "auto",
+	  "children": [
+		"resource_graph.fit_all",
+		"resource_graph.focus_selected",
+		"resource_graph.toggle_thumbnails",
+		"resource_graph.scope_global",
+		"resource_graph.scope_local",
+		"resource_graph.hops_1",
+		"resource_graph.hops_2",
+		"resource_graph.hops_3"
+	  ]
+	},
+	{
+	  "id": "group.notes_graph.view",
+	  "label_key": "pie.group.graph_view",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "half",
+	  "availability": "notes_graph_active",
+	  "children": [
+		"notes.graph.fit_all",
+		"notes.graph.focus_selected",
+		"notes.graph.reset_layout",
+		"notes.graph.scope_global",
+		"notes.graph.scope_local",
+		"notes.graph.hops_1",
+		"notes.graph.hops_2",
+		"notes.graph.hops_3"
+	  ]
+	},
+	{
+	  "id": "group.notes_graph.note",
+	  "label_key": "pie.group.note_actions",
+	  "icon": "res://assets/icons/note.svg",
+	  "submenu_style": "auto",
+	  "availability": "selected_note",
+	  "children": [
+		"notes.show_preview",
+		"notes.show_hybrid",
+		"notes.show_source",
+		"resource.add_to_board"
+	  ]
+	},
+	{
+	  "id": "resource.add_to_board_and_return",
+	  "label_key": "pie.action.add_to_board_and_return",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "availability": "resource_can_add_to_board"
+	},
+	{
+	  "id": "resource_preview.previous_resource",
+	  "label_key": "library.preview.previous_resource",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "resource_preview_previous_resource"
+	},
+	{
+	  "id": "resource_preview.next_resource",
+	  "label_key": "library.preview.next_resource",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "resource_preview_next_resource"
+	},
+	{
+	  "id": "group.resource_preview.navigation",
+	  "label_key": "pie.group.resource_navigation",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"resource_preview.previous_resource",
+		"resource_preview.next_resource",
+		"resource_preview.pdf_previous",
+		"resource_preview.pdf_next"
+	  ]
+	},
+	{
+	  "id": "group.spatial.board",
+	  "label_key": "pie.group.board_placement",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "half",
+	  "availability": "resource_can_add_to_board",
+	  "children": [
+		"resource.add_to_board",
+		"resource.add_to_board_and_return"
+	  ]
+	},
+	{
+	  "id": "resource_graph.undo",
+	  "label_key": "pie.action.graph_undo",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "context_history_undo"
+	},
+	{
+	  "id": "resource_graph.redo",
+	  "label_key": "pie.action.graph_redo",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "context_history_redo"
+	},
+	{
+	  "id": "resource_graph.scope_global",
+	  "label_key": "pie.action.graph_scope_global",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "availability": "graph_global_scope"
+	},
+	{
+	  "id": "resource_graph.scope_local",
+	  "label_key": "pie.action.graph_scope_local",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "availability": "graph_local_scope_target"
+	},
+	{
+	  "id": "group.resource_graph.manage",
+	  "label_key": "pie.group.graph_manage",
+	  "icon": "res://assets/icons/edit.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"library.rename_selected",
+		"resource_graph.undo",
+		"resource_graph.redo",
+		"resource_graph.reset_layout"
+	  ]
+	},
+	{
+	  "id": "notes.graph.undo",
+	  "label_key": "pie.action.graph_undo",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "context_history_undo"
+	},
+	{
+	  "id": "notes.graph.redo",
+	  "label_key": "pie.action.graph_redo",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "context_history_redo"
+	},
+	{
+	  "id": "group.notes_graph.history",
+	  "label_key": "pie.group.graph_history",
+	  "icon": "res://assets/icons/undo.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"notes.graph.undo",
+		"notes.graph.redo"
+	  ]
+	},
+	{
+	  "id": "board.clear_selection",
+	  "label_key": "pie.action.clear_selection",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "board_selection"
+	},
+	{
+	  "id": "board.library.toggle_cursor_navigation",
+	  "label_key": "pie.action.cursor_scroll",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "library.filter_all",
+	  "label_key": "library.kind.all",
+	  "icon": "res://assets/icons/library.svg"
+	},
+	{
+	  "id": "library.filter_image",
+	  "label_key": "asset.kind.image_plural",
+	  "icon": "res://assets/icons/image.svg"
+	},
+	{
+	  "id": "library.filter_video",
+	  "label_key": "asset.kind.video_plural",
+	  "icon": "res://assets/icons/video.svg"
+	},
+	{
+	  "id": "library.filter_audio",
+	  "label_key": "asset.kind.audio_plural",
+	  "icon": "res://assets/icons/audio.svg"
+	},
+	{
+	  "id": "library.filter_pdf",
+	  "label_key": "asset.kind.pdf_plural",
+	  "icon": "res://assets/icons/note.svg"
+	},
+	{
+	  "id": "library.filter_note",
+	  "label_key": "asset.kind.note_plural",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "library.filter_used",
+	  "label_key": "library.usage.used",
+	  "icon": "res://assets/icons/workspace.svg"
+	},
+	{
+	  "id": "library.filter_unused",
+	  "label_key": "library.usage.unused",
+	  "icon": "res://assets/icons/folder.svg"
+	},
+	{
+	  "id": "group.board_library.resource",
+	  "label_key": "pie.group.resource",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "submenu_style": "half",
+	  "availability": "selected_resource",
+	  "children": [
+		"resource.add_to_board",
+		"library.preview_selected",
+		"library.copy_sha256",
+		"library.copy_markdown_reference",
+		"library.clear_selection"
+	  ]
+	},
+	{
+	  "id": "group.library.filters",
+	  "label_key": "pie.group.library_filters",
+	  "icon": "res://assets/icons/folder.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"library.filter_all",
+		"library.filter_image",
+		"library.filter_video",
+		"library.filter_audio",
+		"library.filter_pdf",
+		"library.filter_note",
+		"library.filter_used",
+		"library.filter_unused"
+	  ]
+	},
+	{
+	  "id": "group.library.views",
+	  "label_key": "pie.group.library_views",
+	  "icon": "res://assets/icons/workspace.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"library.open_feed",
+		"library.open_spatial",
+		"library.open_resource_graph"
+	  ]
+	},
+	{
+	  "id": "board.modules.toggle_cursor_navigation",
+	  "label_key": "pie.action.cursor_scroll",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "resource_graph.hops_1",
+	  "label_key": "pie.action.graph_depth_1",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_1"
+	},
+	{
+	  "id": "resource_graph.hops_2",
+	  "label_key": "pie.action.graph_depth_2",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_2"
+	},
+	{
+	  "id": "resource_graph.hops_3",
+	  "label_key": "pie.action.graph_depth_3",
+	  "icon": "res://assets/icons/note.svg",
+	  "availability": "graph_local_depth_3"
+	},
+	{
+	  "id": "group.formula.compute",
+	  "label_key": "formula.compute.group",
+	  "icon": "res://assets/icons/formula.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"formula.solve",
+		"formula.simplify",
+		"formula.factor",
+		"formula.expand",
+		"formula.evaluate"
+	  ]
+	},
+	{
+	  "id": "group.formula.input",
+	  "label_key": "pie.group.formula_input",
+	  "icon": "res://assets/icons/edit.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"formula.recognize_clipboard",
+		"formula.open_reference",
+		"formula.open_handwriting"
+	  ]
+	},
+	{
+	  "id": "formula.solve",
+	  "label_key": "formula.compute.solve",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_solvable"
+	},
+	{
+	  "id": "formula.simplify",
+	  "label_key": "formula.compute.simplify",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_semantic_math"
+	},
+	{
+	  "id": "formula.factor",
+	  "label_key": "formula.compute.factor",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_semantic_math"
+	},
+	{
+	  "id": "formula.expand",
+	  "label_key": "formula.compute.expand",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_semantic_math"
+	},
+	{
+	  "id": "formula.evaluate",
+	  "label_key": "formula.compute.evaluate",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_evaluable"
+	},
+	{
+	  "id": "formula.compute_result.place",
+	  "label_key": "formula.compute.place",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_compute_can_place"
+	},
+	{
+	  "id": "formula.compute_result.replace",
+	  "label_key": "formula.compute.replace",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "formula_compute_can_replace"
+	},
+	{
+	  "id": "formula.compute_result.copy",
+	  "label_key": "formula.compute.copy",
+	  "icon": "res://assets/icons/copy.svg",
+	  "availability": "formula_compute_has_result"
+	},
+	{
+	  "id": "formula.compute_result.cancel",
+	  "label_key": "formula.compute.cancel",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "formula_compute_busy"
+	},
+	{
+	  "id": "formula.compute_result.close",
+	  "label_key": "common.close",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "formula_compute_not_busy"
+	},
+	{
+	  "id": "formula.apply",
+	  "label_key": "pie.action.formula_apply",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.open_handwriting",
+	  "label_key": "handwriting.editor_action",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "handwriting.commit",
+	  "label_key": "handwriting.insert_formula",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "handwriting_can_commit"
+	},
+	{
+	  "id": "handwriting.recognize",
+	  "label_key": "handwriting.recognize",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "handwriting_can_recognize",
+	  "label_policy": "handwriting_recognize"
+	},
+	{
+	  "id": "handwriting.undo_stroke",
+	  "label_key": "handwriting.undo_stroke",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "handwriting_has_ink"
+	},
+	{
+	  "id": "handwriting.clear",
+	  "label_key": "common.clear",
+	  "icon": "res://assets/icons/trash.svg",
+	  "availability": "handwriting_has_ink",
+	  "destructive": true
+	},
+	{
+	  "id": "handwriting.toggle_reference",
+	  "label_key": "pie.action.formula_reference",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "handwriting.focus_source",
+	  "label_key": "pie.action.formula_focus_source",
+	  "icon": "res://assets/icons/text.svg"
+	},
+	{
+	  "id": "handwriting.toggle_disposition",
+	  "label_key": "handwriting.replace_strokes",
+	  "icon": "res://assets/icons/edit.svg",
+	  "availability": "handwriting_has_source_strokes",
+	  "label_policy": "handwriting_disposition"
+	},
+	{
+	  "id": "handwriting.cancel",
+	  "label_key": "pie.action.formula_cancel",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "formula.cancel",
+	  "label_key": "pie.action.formula_cancel",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "formula.recognize_clipboard",
+	  "label_key": "pie.action.formula_recognize",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.copy_latex",
+	  "label_key": "pie.action.formula_copy_latex",
+	  "icon": "res://assets/icons/copy.svg"
+	},
+	{
+	  "id": "formula.focus_source",
+	  "label_key": "pie.action.formula_focus_source",
+	  "icon": "res://assets/icons/text.svg"
+	},
+	{
+	  "id": "formula.mode_inline",
+	  "label_key": "pie.action.formula_mode_inline",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.mode_block",
+	  "label_key": "pie.action.formula_mode_block",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.adjust_scale",
+	  "label_key": "pie.action.formula_adjust_scale",
+	  "icon": "res://assets/icons/scale.svg"
+	},
+	{
+	  "id": "formula.color",
+	  "label_key": "pie.action.formula_color",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "group.formula.display",
+	  "label_key": "pie.group.formula_display",
+	  "icon": "res://assets/icons/formula.svg",
+	  "children": [
+		"formula.mode_inline",
+		"formula.mode_block",
+		"formula.adjust_scale",
+		"formula.color"
+	  ]
+	},
+	{
+	  "id": "formula.reference.insert",
+	  "label_key": "pie.action.formula_reference_insert",
+	  "icon": "res://assets/icons/formula.svg",
+	  "availability": "formula_reference_entry"
+	},
+	{
+	  "id": "formula.reference.focus_search",
+	  "label_key": "pie.action.formula_reference_search",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "formula.reference.close",
+	  "label_key": "pie.action.formula_reference_close",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "formula.reference.toggle_mode",
+	  "label_key": "pie.action.formula_reference_toggle_mode",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "formula.paste.as_formula",
+	  "label_key": "pie.action.formula_paste_as_formula",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.paste.as_text",
+	  "label_key": "pie.action.formula_paste_as_text",
+	  "icon": "res://assets/icons/edit.svg"
+	},
+	{
+	  "id": "formula.paste.edit",
+	  "label_key": "pie.action.formula_paste_edit",
+	  "icon": "res://assets/icons/formula.svg"
+	},
+	{
+	  "id": "formula.paste.cancel",
+	  "label_key": "pie.action.formula_paste_cancel",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "board.toggle_cursor_navigation",
+	  "label_key": "spatial_navigation.board_toggle",
+	  "icon": "res://assets/icons/cursor.svg"
+	},
+	{
+	  "id": "board.adjust_zoom",
+	  "label_key": "spatial_navigation.adjust_zoom",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "board.adjust_scale",
+	  "label_key": "spatial_navigation.adjust_object_scale",
+	  "icon": "res://assets/icons/scale.svg",
+	  "availability": "board_single_scalable"
+	},
+	{
+	  "id": "board.media.toggle_playback",
+	  "label_key": "board.media.play_pause",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "board_primary_playable",
+	  "label_policy": "board_media_playback"
+	},
+	{
+	  "id": "board.media.toggle_repeat",
+	  "label_key": "media.repeat.enable",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "board_primary_playable",
+	  "label_policy": "board_media_repeat"
+	},
+	{
+	  "id": "board.media.adjust_seek",
+	  "label_key": "board.media.seek",
+	  "icon": "res://assets/icons/seek.svg",
+	  "availability": "board_active_playable"
+	},
+	{
+	  "id": "board.media.adjust_volume",
+	  "label_key": "board.media.volume",
+	  "icon": "res://assets/icons/audio.svg",
+	  "availability": "board_active_playable"
+	},
+	{
+	  "id": "board.media.toggle_fullscreen",
+	  "label_key": "board.media.fullscreen",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "board_primary_video",
+	  "label_policy": "board_media_fullscreen"
+	},
+	{
+	  "id": "board.media.close_player",
+	  "label_key": "board.media.close_player",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "board_active_media_player"
+	},
+	{
+	  "id": "board.pdf.previous",
+	  "label_key": "board.media.pdf_previous",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "board_pdf_previous"
+	},
+	{
+	  "id": "board.pdf.next",
+	  "label_key": "board.media.pdf_next",
+	  "icon": "res://assets/icons/redo.svg",
+	  "availability": "board_pdf_next"
+	},
+	{
+	  "id": "board.pdf.adjust_page",
+	  "label_key": "board.media.pdf_scrub",
+	  "icon": "res://assets/icons/pages.svg",
+	  "availability": "board_pdf_multipage"
+	},
+	{
+	  "id": "resource_graph.adjust_zoom",
+	  "label_key": "spatial_navigation.adjust_zoom",
+	  "icon": "res://assets/icons/search.svg"
+	},
+	{
+	  "id": "notes.graph.adjust_zoom",
+	  "label_key": "spatial_navigation.adjust_zoom",
+	  "icon": "res://assets/icons/search.svg",
+	  "availability": "notes_graph_active"
+	},
+	{
+	  "id": "group.board.selection.media",
+	  "label_key": "board.media.pie_group",
+	  "icon": "res://assets/icons/video.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"board.media.toggle_playback",
+		"board.media.toggle_repeat",
+		"board.media.adjust_seek",
+		"board.media.toggle_fullscreen",
+		"board.media.adjust_volume",
+		"board.media.close_player",
+		"board.adjust_scale",
+		"board.adjust_rotation",
+		"board.clear_selection",
+		"board.duplicate_selection",
+		"board.delete_selection"
+	  ]
+	},
+	{
+	  "id": "group.board.selection.pdf",
+	  "label_key": "board.media.pdf_pie_group",
+	  "icon": "res://assets/icons/folder.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"board.pdf.previous",
+		"board.pdf.next",
+		"board.pdf.adjust_page",
+		"board.adjust_scale",
+		"board.adjust_rotation",
+		"board.clear_selection",
+		"board.duplicate_selection",
+		"board.delete_selection"
+	  ]
+	},
+	{
+	  "id": "group.resource_graph.spatial",
+	  "label_key": "spatial_navigation.controls_group",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "children": [
+		"resource_graph.toggle_cursor_navigation",
+		"resource_graph.adjust_zoom"
+	  ]
+	},
+	{
+	  "id": "group.notes_graph.spatial",
+	  "label_key": "spatial_navigation.controls_group",
+	  "icon": "res://assets/icons/cursor.svg",
+	  "children": [
+		"notes.toggle_cursor_navigation",
+		"notes.graph.adjust_zoom"
+	  ]
+	},
+	{
+	  "id": "group.board.tools.generic",
+	  "label_key": "pie.group.tools",
+	  "icon": "res://assets/icons/edit.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"board.draw.pen",
+		"board.draw.pencil",
+		"board.draw.highlighter",
+		"board.draw.spray",
+		"board.draw.eraser",
+		"board.draw.adjust_width",
+		"board.tool_formula",
+		"board.tool_hand"
+	  ]
+	},
+	{
+	  "id": "group.board.tools.media",
+	  "label_key": "board.media.pie_group",
+	  "icon": "res://assets/icons/video.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"board.media.toggle_playback",
+		"board.media.toggle_repeat",
+		"board.media.adjust_seek",
+		"board.media.toggle_fullscreen",
+		"board.media.adjust_volume",
+		"board.media.close_player",
+		"video.extract_frame",
+		"video.extract_clip"
+	  ]
+	},
+	{
+	  "id": "group.board.tools.pdf",
+	  "label_key": "board.media.pdf_pie_group",
+	  "icon": "res://assets/icons/folder.svg",
+	  "submenu_style": "side",
+	  "children": [
+		"board.pdf.next",
+		"board.pdf.adjust_page",
+		"board.pdf.previous"
+	  ]
+	},
+	{
+	  "id": "library.open_feed",
+	  "label_key": "feed.open",
+	  "icon": "res://assets/icons/feed.svg"
+	},
+	{
+	  "id": "feed.previous",
+	  "label_key": "feed.previous",
+	  "icon": "res://assets/icons/arrow_up.svg",
+	  "availability": "feed_can_navigate"
+	},
+	{
+	  "id": "feed.next",
+	  "label_key": "feed.next",
+	  "icon": "res://assets/icons/arrow_down.svg",
+	  "availability": "feed_can_navigate"
+	},
+	{
+	  "id": "feed.toggle_playback",
+	  "label_key": "feed.play",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "feed_has_video",
+	  "label_policy": "feed_playback"
+	},
+	{
+	  "id": "feed.toggle_like",
+	  "label_key": "feed.like",
+	  "icon": "res://assets/icons/heart.svg",
+	  "availability": "feed_has_video",
+	  "label_policy": "feed_like"
+	},
+	{
+	  "id": "feed.close",
+	  "label_key": "feed.exit",
+	  "icon": "res://assets/icons/close.svg"
+	},
+	{
+	  "id": "feed.adjust_seek",
+	  "label_key": "feed.seek",
+	  "icon": "res://assets/icons/seek.svg",
+	  "availability": "feed_has_video"
+	},
+	{
+	  "id": "video.extract_frame",
+	  "label_key": "extract.frame.action",
+	  "icon": "res://assets/icons/image.svg",
+	  "availability": "video_extractable_resource"
+	},
+	{
+	  "id": "video.extract_clip",
+	  "label_key": "extract.clip.action",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "video_extractable_resource"
+	},
+	{
+	  "id": "group.video.extract",
+	  "label_key": "extract.open",
+	  "icon": "res://assets/icons/extract.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"video.extract_frame",
+		"video.extract_clip"
+	  ],
+	  "availability": "video_extractable_resource"
+	},
+	{
+	  "id": "extract.adjust_position",
+	  "label_key": "extract.motor.position",
+	  "icon": "res://assets/icons/seek.svg",
+	  "availability": "extract_frame_mode"
+	},
+	{
+	  "id": "extract.adjust_start",
+	  "label_key": "extract.motor.start",
+	  "icon": "res://assets/icons/seek.svg",
+	  "availability": "extract_clip_mode"
+	},
+	{
+	  "id": "extract.adjust_end",
+	  "label_key": "extract.motor.end",
+	  "icon": "res://assets/icons/seek.svg",
+	  "availability": "extract_clip_mode"
+	},
+	{
+	  "id": "extract.toggle_playback",
+	  "label_key": "feed.play",
+	  "icon": "res://assets/icons/video.svg",
+	  "availability": "extract_no_result",
+	  "label_policy": "extract_playback"
+	},
+	{
+	  "id": "extract.execute",
+	  "label_key": "extract.execute",
+	  "icon": "res://assets/icons/extract.svg",
+	  "availability": "extract_can_execute"
+	},
+	{
+	  "id": "group.extract.result",
+	  "label_key": "extract.result.actions",
+	  "icon": "res://assets/icons/extract.svg",
+	  "submenu_style": "half",
+	  "children": [
+		"extract.save_result",
+		"extract.place_result",
+		"extract.edit_again"
+	  ],
+	  "availability": "extract_has_result"
+	},
+	{
+	  "id": "extract.save_result",
+	  "label_key": "extract.result.save",
+	  "icon": "res://assets/icons/library.svg",
+	  "availability": "extract_has_result"
+	},
+	{
+	  "id": "extract.place_result",
+	  "label_key": "extract.result.place",
+	  "icon": "res://assets/icons/plus.svg",
+	  "availability": "extract_can_place_result"
+	},
+	{
+	  "id": "extract.edit_again",
+	  "label_key": "extract.result.back",
+	  "icon": "res://assets/icons/undo.svg",
+	  "availability": "extract_has_result"
+	},
+	{
+	  "id": "extract.close",
+	  "label_key": "common.close",
+	  "icon": "res://assets/icons/close.svg",
+	  "availability": "extract_no_result"
+	}
+  ]
+}

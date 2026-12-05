@@ -21,6 +21,7 @@ func execute(runtime: BoardRuntime) -> bool:
 	runtime.begin_change_batch()
 	for entity_id: int in removal_order:
 		if runtime.model.contains(entity_id) and not runtime.remove_entity(entity_id):
+			_restore_missing_snapshots(runtime)
 			runtime.end_change_batch()
 			return false
 	runtime.end_change_batch()
@@ -84,3 +85,14 @@ func _regular_first_snapshots(source: Array[BoardEntitySnapshot]) -> Array[Board
 			regular.append(snapshot)
 	regular.append_array(connectors)
 	return regular
+
+
+func _restore_missing_snapshots(runtime: BoardRuntime) -> bool:
+	var restored_all: bool = true
+	for snapshot: BoardEntitySnapshot in _regular_first_snapshots(snapshots):
+		if runtime.model.contains(snapshot.entity_id):
+			continue
+		if not snapshot.restore(runtime):
+			restored_all = false
+	runtime.refresh_all_connector_bounds()
+	return restored_all
