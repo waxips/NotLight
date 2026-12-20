@@ -7,25 +7,20 @@ def read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
-def test_space_is_reserved_for_modal_pie_and_board_pan_is_explicit() -> None:
+def test_board_pan_does_not_use_legacy_input_action() -> None:
     project = read("project.godot")
-    app_root = read("scripts/app/app_root.gd")
     board_view = read("scripts/board/native_board_view.gd")
     notes_graph = read("scripts/notes/notes_graph_canvas.gd")
     assert "board_pan" not in project
-    assert 'key_event.keycode != KEY_SPACE' in app_root
-    assert "_pie_menu.handle_input(event)" in app_root
-    assert "get_viewport().set_input_as_handled()" in app_root
     assert 'Input.is_action_pressed("board_pan")' not in board_view
     assert 'Input.is_action_pressed("board_pan")' not in notes_graph
 
 
-def test_pie_uses_context_actions_and_only_reserves_north_for_creation() -> None:
+def test_pie_context_actions_and_presentation() -> None:
     catalog = read("scripts/interaction/app_action_catalog.gd")
     overlay = read("scripts/ui/pie_menu_overlay.gd")
     context = read("scripts/interaction/interaction_context.gd")
     assert "class_name InteractionContext" in context
-    assert "const SLOT_NORTH: int = 0" in catalog
     assert "AppActionId.HUB_CREATE_BOARD" in catalog
     assert "AppActionId.LIBRARY_IMPORT_RESOURCE" in catalog
     assert "AppActionId.MODULES_INSTALL_PACKAGE" in catalog

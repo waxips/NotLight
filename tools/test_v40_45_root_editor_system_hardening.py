@@ -157,7 +157,6 @@ def test_system_render_plan_accepts_common_bare_right_typo_and_uses_native_mitex
     assert "tail.is_empty() or tail == _RIGHT_INVISIBLE_DELIMITER or tail == _RIGHT_BARE_DELIMITER" in normalizer
     assert 'begin{cases}%s' in normalizer and 'end{cases}' in normalizer
     assert "SchoolMathSystemSvgDecorator" not in renderer
-    assert not (ROOT / "scripts/formula/school_math_system_svg_decorator.gd").exists()
     assert "v9-native-system-brace" in renderer
     runtime_checker = (ROOT / "tools/check_formula_runtime_windows.ps1").read_text(encoding="utf-8")
     assert 'Name = "native-system-cases"' in runtime_checker

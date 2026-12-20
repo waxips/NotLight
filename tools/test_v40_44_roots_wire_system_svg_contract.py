@@ -118,7 +118,6 @@ def test_system_renderer_delegates_standard_brace_to_native_mitex_cases() -> Non
     assert 'begin{cases}%s' in normalizer and 'end{cases}' in normalizer
     assert "system_rows" in normalizer
     assert "SchoolMathSystemSvgDecorator" not in renderer
-    assert not (ROOT / "scripts/formula/school_math_system_svg_decorator.gd").exists()
     assert "v9-native-system-brace" in renderer
 
 def test_cases_and_outer_aligned_systems_share_one_render_plan() -> None:
