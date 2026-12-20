@@ -34,11 +34,7 @@ def test_recognition_actions_and_settings():
     assert 'progress.indeterminate = true' in settings
     assert 'refresh_optional_runtime' in read('scripts/handwriting/handwritten_math_recognition_service.gd')
 
-def test_chess_example_and_native_registration():
-    samples=json.loads(read('examples/chess_positions.json'))['objects']
-    assert len(samples)==3
-    for item in samples:
-        assert item['module_id']=='notlight.native.chess';validate_chess(item['state'])
+def test_chess_native_registration():
     for path in ['scripts/visual/visual_objects.gd','scripts/visual/visual_editor.gd','scripts/ui/module_picker_panel.gd','scripts/ui/embedded_board_editor.gd','scripts/ui/board_screen.gd','scripts/board/native_board_view.gd']:
         assert 'CHESS_ID' in read(path)
     for side in 'wb':

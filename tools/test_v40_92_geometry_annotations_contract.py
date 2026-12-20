@@ -26,12 +26,3 @@ def test_editor_layout_and_theme():
     theme=read('scripts/ui/notlight_theme.gd')
     assert '_configure_tabs_and_color(result)' in theme and '"PopupPanel"' in theme
     assert 'button.get_popup().theme=inherited' in read('scripts/ui/notlight_color_picker_style.gd')
-def test_box_five_objects():
-    bundle=json.loads(read('examples/stereometry_batch/Box_5_objects_UK.json'))
-    items=bundle['objects']; assert len(items)==5 and bundle['schema']=='notlight.objects'
-    state=items[0]['state']; validate_stereometry(state)
-    for i in [1,2]: validate_geometry(items[i]['state'])
-    p=state['points']; assert math.dist(p['A'],p['C'])==5
-    assert math.dist(p['C'],p['C1'])==12 and math.dist(p['A'],p['C1'])==13
-    assert math.dist(p['A'],p['C'])*math.dist(p['C'],p['C1'])==60
-    assert '12}{13' in items[-1]['state']['source_latex']

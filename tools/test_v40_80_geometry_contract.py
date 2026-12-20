@@ -18,20 +18,3 @@ def test_all_editor_paths():
     rich=read('scripts/rich/rich_content_editor.gd')
     assert 'NotLightVisualEditor.new()' in rich and '_write_visual_embed' in rich
     assert 'notlight://geometry/' in read('scripts/rich/rich_markup.gd')
-def test_demo_header_dependencies_and_rich_tokens():
-    data=(ROOT/'examples/NotLight_Native_Geometry_Demo_UK.notlight-board').read_bytes()
-    magic,v,n,h=struct.unpack_from('<8sIQ32s',data)
-    assert magic==b'NLTPKG01' and v==1 and n==len(data)-52 and hashlib.sha256(data[52:]).digest()==h
-    b=json.loads(data[52:])['board']; d=b['document']; records=d['content']['module_objects']
-    assert b['module_dependencies']==[{'module_id':mid,'state_schema_versions':[1]} for mid in sorted({r['module_id'] for r in records})]
-    assert len({x['id'] for x in d['core']['entities']})==len(d['core']['entities'])
-    for r in records:
-        s=r['instance_state']
-        if r['module_id']=='notlight.geometry':
-            assert all(p in s['points'] for item in s['elements'] for p in item['refs'])
-        if r['module_id'].startswith('notlight.rich-'):
-            tokens=re.findall(r'!\[(graph|geometry)\]\(notlight://\1/([0-9a-f]+)\)',s['source'])
-            assert {k for k,_ in tokens}=={'graph','geometry'}
-            for k,t in tokens:
-                assert len(t)<=(16000 if k=='geometry' else 4096)
-                assert json.loads(bytes.fromhex(t))

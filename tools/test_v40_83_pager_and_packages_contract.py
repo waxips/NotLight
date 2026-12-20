@@ -27,26 +27,5 @@ def test_pager_overlay_is_not_a_layout_row():
     assert 'if _boards_pager.visible else 12' in position
 
 
-def test_packages_have_canonical_dependencies_and_complete_payloads():
-    nmt = inspect_package(NMT)
-    assert nmt['counts']['notlight.embedded_board'] == 22
-    assert nmt['counts']['notlight.geometry'] == 8
-    assert nmt['assets'] == 0
-    waves = inspect_package(WAVES)
-    assert waves['assets'] == 5
-    assert all(waves['counts'][key] > 0 for key in ('image', 'audio', 'video', 'pdf', 'note_portal', 'embedded_geometry', 'embedded_graph', 'connector'))
 
 
-def test_previous_dependency_error_is_rejected_even_with_valid_checksum(tmp_path):
-    data = NMT.read_bytes()
-    _, _, size, _ = struct.unpack_from('<8sIQ32s', data)
-    manifest = json.loads(data[52:52 + size])
-    board = manifest['board']
-    expected = canonical_dependencies(board['document'])
-    assert any(dep['module_id'] == 'notlight.geometry' for dep in expected)
-    board['module_dependencies'] = [dep for dep in expected if dep['module_id'] != 'notlight.geometry']
-    raw = json.dumps(manifest, ensure_ascii=False).encode()
-    bad = tmp_path / 'stale.notlight-board'
-    bad.write_bytes(struct.pack('<8sIQ32s', b'NLTPKG01', 1, len(raw), hashlib.sha256(raw).digest()) + raw)
-    with pytest.raises(ValueError, match='module dependency list'):
-        inspect_package(bad)

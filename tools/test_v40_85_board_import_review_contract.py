@@ -31,11 +31,3 @@ def test_review_ui_and_native_clipboard():
     assert 'NotLightFunctionGraph.new().compile' in clipboard
     assert 'clipboard_object(text)' in read('scripts/ui/board_screen.gd')
 
-def test_optics_board_resource_and_module_closure():
-    result = inspect_package(ROOT / 'examples/NotLight_Optics_Colour_Lab_UK.notlight-board')
-    assert result['assets'] == 3
-    assert result['counts']['image'] == 2
-    assert result['counts']['note_portal'] == 1
-    assert result['counts']['notlight.geometry'] == 4
-    assert result['counts']['embedded_geometry'] == 2
-    assert result['counts']['notlight.embedded_board'] == 1

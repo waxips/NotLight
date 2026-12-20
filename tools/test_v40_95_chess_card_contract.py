@@ -11,7 +11,7 @@ def test_active_assets_only():
         assert struct.unpack_from('>IIBB',p.read_bytes(),16)==(320,320,8,6)
 
 def test_quiet_caption_and_flip():
-    src=(ROOT/'scripts/visual/chess_renderer.gd').read_text()
+    src=(ROOT/'scripts/visual/chess_renderer.gd').read_text(encoding="utf-8")
     assert 'pill' not in src and 'draw_circle' not in src
     assert 'Vector2(area.position.x,baseline)' in src
     assert '63-i if flip else i' in src

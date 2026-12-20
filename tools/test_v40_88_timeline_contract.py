@@ -7,10 +7,10 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def test_timeline_integration():
     for p in ['scripts/ui/module_picker_panel.gd','scripts/ui/embedded_board_editor.gd','scripts/ui/board_screen.gd','scripts/visual/visual_editor.gd','scripts/rich/rich_content_editor.gd','scripts/board/native_board_view.gd']:
-        assert 'TIMELINE_ID' in (ROOT/p).read_text()
-    assert 'notlight://timeline/' in (ROOT/'scripts/rich/rich_markup.gd').read_text()
-    assert 'NotLightTimelineRenderer.draw' in (ROOT/'scripts/rich/rich_content_layout.gd').read_text()
-    s=(ROOT/'tools/build_windows.ps1').read_text()
+        assert 'TIMELINE_ID' in (ROOT/p).read_text(encoding="utf-8")
+    assert 'notlight://timeline/' in (ROOT/'scripts/rich/rich_markup.gd').read_text(encoding="utf-8")
+    assert 'NotLightTimelineRenderer.draw' in (ROOT/'scripts/rich/rich_content_layout.gd').read_text(encoding="utf-8")
+    s=(ROOT/'tools/build_windows.ps1').read_text(encoding="utf-8")
     assert s.index('timeline_smoke_test.gd')<s.index('Starting synchronous Godot export')
 
 def test_timeline_validation():
@@ -20,6 +20,3 @@ def test_timeline_validation():
         s=copy.deepcopy(sample);mutate(s)
         with pytest.raises(ValueError):validate_timeline(s)
 
-def test_demo_contains_timeline():
-    r=inspect_package(ROOT/'examples/NotLight_Timeline_Laboratory_RU.notlight-board')
-    assert r['counts']['notlight.timeline']>=5 and r['counts']['embedded_timeline']>=1

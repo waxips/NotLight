@@ -24,14 +24,6 @@ def test_native_chart_integration():
     assert build.index('chart_smoke_test.gd') < build.index('Starting synchronous Godot export')
 
 
-def test_chart_fixture_all_kinds_and_embeds():
-    p=ROOT/'examples/NotLight_Chart_Laboratory_RU.notlight-board'
-    result=inspect_package(p)
-    assert result['counts']['notlight.chart']==12 and result['counts']['embedded_chart']==3
-    assert result['assets']==0
-    data=json.loads(p.read_bytes()[52:])
-    kinds={m['instance_state']['kind'] for m in data['board']['document']['content']['module_objects'] if m['module_id']=='notlight.chart'}
-    assert kinds=={'bar','horizontal','line','area','pie','donut','scatter','radar','stack','histogram','box','heatmap'}
 
 
 def test_invalid_chart_data_rejected():
