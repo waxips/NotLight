@@ -110,13 +110,23 @@ func _run() -> void:
 	label_layout.reserve_segment(Vector2(30,40),Vector2(220,230),3.0)
 	check(not label_layout._stroke_free(Rect2(100,110,20,20)),"Diagonal is a label obstacle")
 	check(label_layout._stroke_free(Rect2(100,180,20,20)),"Diagonal bounding box is not an obstacle")
-	var bundle: String=FileAccess.get_file_as_string("res://examples/stereometry_batch/Pyramid_6_objects_UK.json")
+	# Generate all three clipboard transports from the same mixed records.
+	var entries: Array[Dictionary] = []
+	var stream: PackedStringArray = []
+	for model: Dictionary in [state, multi, cut, middle]:
+		var raw: Dictionary = NotLightJsonInput.parse(NotLightStereometryModel.token(model))
+		entries.append(raw)
+	entries.append({"schema":"notlight.object","version":1,"module_id":NotLightVisualObjects.SHAPE_ID,"state":NotLightVisualObjects.default_shape("triangle")})
+	entries.append({"schema":"notlight.object","version":1,"type":"formula","state":{"source_latex":"x^{2}+1"}})
+	for entry: Dictionary in entries:
+		stream.append(JSON.stringify(entry))
+	var bundle: String = JSON.stringify({"schema":"notlight.objects","version":1,"objects":entries})
 	var objects: Array[Dictionary]=NotLightVisualObjects.clipboard_objects(bundle)
 	check(objects.size()==6,"Six mixed JSON entries")
-	var consecutive: String=FileAccess.get_file_as_string("res://examples/stereometry_batch/Pyramid_6_objects_consecutive_UK.txt")
+	var consecutive: String="\n".join(stream)
 	check(NotLightVisualObjects.clipboard_objects(consecutive)==objects,"Consecutive JSON equals envelope")
-	var array_source: String=FileAccess.get_file_as_string("res://examples/stereometry_batch/Pyramid_2_models_array_UK.json")
-	check(NotLightVisualObjects.clipboard_objects(array_source).size()==2,"JSON array")
+	var array_source: String=JSON.stringify(entries.slice(0,2))
+	check(NotLightVisualObjects.clipboard_objects(array_source)==objects.slice(0,2) and objects.size()==6,"JSON array")
 	check(NotLightVisualObjects.clipboard_objects(consecutive+"{broken").is_empty(),"Reject malformed tail atomically")
 	check(NotLightVisualObjects.clipboard_objects(array_source+array_source).is_empty(),"Reject two arrays")
 	check(NotLightVisualObjects.clipboard_objects(NotLightStereometryModel.token(state).replace("notlight.native.stereometry","notlight.stereometry")).is_empty(),"Do not hijack external JSON")
@@ -132,8 +142,17 @@ func _run() -> void:
 		for id: int in batch.created_ids: check(not batch_runtime.model.contains(id),"Undo all members")
 		check(batch_runtime.commands.redo(batch_runtime),"Redo batch")
 		for id: int in batch.created_ids: check(batch_runtime.model.contains(id),"Redo all members")
-	for filename: String in ["01_NMT21_prism.json","02_NMT21_section.json","03_NMT21_base.json","04_NMT21_rectangle.json","06_NMT05_cone.json","07_NMT08_vector.json","08_cube_section.json","09_multiple_solids.json","10_CE_B20_sphere.json"]:
-		var source: String=FileAccess.get_file_as_string("res://examples/stereometry_objects/"+filename)
-		check(not NotLightVisualObjects.clipboard_object(source).is_empty(),"Real example paste: "+filename)
+	for model: Dictionary in [multi, cut, middle]:
+		var pasted: Dictionary = NotLightVisualObjects.clipboard_object(NotLightStereometryModel.token(model))
+		var restored: Dictionary = pasted.get("state", {})
+		var expected_model: Dictionary = NotLightStereometryModel.normalize(model)
+		# JSON may round non-integral coordinates. Compare geometry at
+		# Vector3 precision, and keep topology and metadata exact.
+		check(restored.get("points", {}).size() == expected_model["points"].size(), "Solid vertex count")
+		for ref: String in expected_model["points"]:
+			check(restored.get("points", {}).has(ref) and NotLightStereometryModel.point(restored, ref).is_equal_approx(NotLightStereometryModel.point(expected_model, ref)), "Solid vertex " + ref)
+		restored.erase("points")
+		expected_model.erase("points")
+		check(restored == expected_model, "Constructed solid roundtrip")
 	if failures==0: print("NotLight stereometry smoke test passed.")
 	quit(0 if failures==0 else 1)

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 const TEST_ROOT: String = "user://notlight_stage11_notes_core_smoke"
 
 
@@ -18,17 +20,21 @@ func _initialize() -> void:
 
 	_test_markdown_blocks()
 	_test_embed_and_cyrillic_markup()
+	# Count only graph fixtures before creating other wiki links.
+	_test_graph_model(repository)
 	_test_logical_identity(repository, library)
 	_test_relations(repository)
 	_test_folder_management(repository)
 	_test_portal_persistence(repository)
-	_test_graph_model(repository)
 	_test_empty_revision(repository)
 
 	_check(repository.flush_pending_saves(), "notes smoke final save flush failed")
 	repository.free()
 	library.free()
 	_delete_directory_recursive(TEST_ROOT)
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Stage 11.8 Notes core smoke test passed.")
 	quit(0)
 
@@ -276,4 +282,6 @@ func _delete_directory_recursive(path: String) -> bool:
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)

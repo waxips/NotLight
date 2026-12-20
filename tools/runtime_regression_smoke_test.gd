@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -17,6 +19,9 @@ func _run() -> void:
 	_test_sidecar_utf16_decode()
 	_test_sidecar_nul_padded_utf8_decode()
 	_test_text_background_shader_source()
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Stage 10.1 Module API host UX/runtime regression smoke test passed.")
 	quit(0)
 
@@ -166,6 +171,8 @@ func _test_module_api_contracts() -> void:
 	}, null)
 	_check(str((module_inspector.get("_module_id") as Label).text) == "notlight.smoke", "Module Library inspector lost manifest identity")
 	library_view.free()
+	portable.free()
+	registry.free()
 
 
 func _test_pdf_render_priority_queue() -> void:
@@ -198,6 +205,9 @@ func _test_formula_color_is_draw_time_tint() -> void:
 	_check(not wrapper.contains("24885A"), "formula wrapper baked the canonical foreground into SVG output")
 
 
+	service.free()
+
+
 func _test_tool_hint_settings_migration() -> void:
 	var store: AppSettingsStore = AppSettingsStore.new()
 	var migrated: Dictionary = store.call("_migrate_settings_dictionary", {"schema_version": 10}) as Dictionary
@@ -211,6 +221,7 @@ func _test_tool_hint_settings_migration() -> void:
 	_check(fresh_snapshot.has("prefer_maximum_fps"), "settings snapshot lost maximum-FPS preference")
 	_check(fresh_snapshot.has("custom_full_note_card_render"), "settings snapshot lost lightweight-note render preference")
 	var budget_store: AppSettingsStore = AppSettingsStore.new()
+	root.add_child(budget_store)
 	budget_store.performance_profile = AppSettingsStore.PerformanceProfile.CUSTOM
 	budget_store.set_custom_active_video_players(999)
 	var budget: Dictionary = budget_store.get_performance_budget()
@@ -228,6 +239,7 @@ func _test_tool_hint_settings_migration() -> void:
 	budget = budget_store.get_performance_budget()
 	_check(bool(budget.get("full_note_card_render", false)), "custom full lightweight-note rendering did not reach the effective budget")
 	budget_store.free()
+	store.free()
 
 
 func _test_sidecar_utf16_decode() -> void:
@@ -259,4 +271,6 @@ func _test_text_background_shader_source() -> void:
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)

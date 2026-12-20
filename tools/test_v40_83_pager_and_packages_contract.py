@@ -2,14 +2,11 @@
 from pathlib import Path
 import hashlib
 import json
-import struct
+
 import pytest
-from validate_portable_board import inspect_package, canonical_dependencies
+from validate_portable_board import HEADER, TYPES, inspect_package, canonical_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / 'examples'
-NMT = EXAMPLES / 'NotLight_NMT_2026_Geometry_Fixed_v40_83_UK.notlight-board'
-WAVES = EXAMPLES / 'NotLight_Waves_and_Sound_Lab_UK.notlight-board'
 
 
 def test_pager_overlay_is_not_a_layout_row():
@@ -27,5 +24,44 @@ def test_pager_overlay_is_not_a_layout_row():
     assert 'if _boards_pager.visible else 12' in position
 
 
+def test_generated_package_integrity_and_closure(tmp_path):
+    payload = b"fixture"
+    digest = hashlib.sha256(payload).hexdigest()
+    key = f"blob_{digest}_png"
+    rel = f"blobs/{digest[:2]}/{digest[2:4]}/{digest}.png"
+    content = {name: [] for name in TYPES}
+    content["images"].append({"entity_id": "1", "asset_id": "image"})
+    entity = {"id": "1", "type": "image", "position": {"x": 0, "y": 0}, "size": {"x": 1, "y": 1}}
+    document = {"schema": "notlight.board", "schema_version": 13, "core": {"entities": [entity]},
+                "content": content, "runtime": {"next_entity_id": "2"}}
+    board = {"document": document, "resource_policy": {"mode": "all"}, "stroke_payload_key": "",
+             "module_dependencies": canonical_dependencies(document)}
+    record = {"id": "image", "hash_sha256": digest, "byte_size": len(payload),
+              "extension": "png", "blob_relpath": rel}
+    binding = {"source_relpath": rel, "payload_key": key, "hash_sha256": digest, "byte_size": len(payload)}
+    manifest = {"schema": "notlight.portable_package", "schema_version": 2, "container_version": 1,
+                "package_type": "board", "board": board, "folders": [],
+                "assets": [{"embedded": True, "record": record, "blobs": [binding]}],
+                "payloads": [{"key": key, "sha256": digest, "byte_size": len(payload)}]}
+    path = tmp_path / "Тест пакета.notlight-board"
 
+    def package():
+        raw = json.dumps(manifest).encode()
+        return HEADER.pack(b"NLTPKG01", 1, len(raw), hashlib.sha256(raw).digest()) + raw + payload
 
+    original = package()
+    path.write_bytes(original)
+    assert inspect_package(path) == {"assets": 1, "counts": {"image": 1}, "module_dependencies": []}
+    for bad in (original[:-1], original + b"x", original[:-1] + b"!", original[:HEADER.size] + b"!" + original[HEADER.size + 1:]):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError):
+            inspect_package(path)
+    board["module_dependencies"] = [{"module_id": "unknown", "state_schema_versions": [1]}]
+    path.write_bytes(package())
+    with pytest.raises(ValueError, match="dependency list"):
+        inspect_package(path)
+    board["module_dependencies"] = []
+    record["id"] = "unreferenced"
+    path.write_bytes(package())
+    with pytest.raises(ValueError, match="Asset closure"):
+        inspect_package(path)

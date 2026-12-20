@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 const TEST_ROOT: String = "user://notlight_stage11_9_runtime_smoke"
 const SOURCE_LIBRARY_ROOT: String = TEST_ROOT + "/source_library"
 const TARGET_LIBRARY_ON_ROOT: String = TEST_ROOT + "/target_library_on"
@@ -35,6 +37,9 @@ func _run() -> void:
 
 	source_library.free()
 	_delete_directory_recursive(TEST_ROOT)
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Stage 11.9 Godot 4.4.1 runtime hardening smoke test passed.")
 	quit(0)
 
@@ -102,11 +107,12 @@ func _test_note_media_embed_runtime(library: AssetLibraryService, media_records:
 			_check(block.get("_video_aspect") is AspectRatioContainer, "Notes video embed is missing its aspect-preserving host")
 		if kind == AssetKinds.PDF:
 			_check(block.get("_pdf_scroll") is ScrollContainer, "Notes PDF embed is missing its bounded zoom/scroll viewport")
-			_check(is_equal_approx(float(block.get("_pdf_zoom")), 1.0), "Notes PDF embed did not start at natural 100% zoom")
+			var minimum: float = NoteResourceEmbedBlock.PDF_ZOOM_MIN
+			_check(is_equal_approx(float(block.get("_pdf_zoom")), minimum), "Notes PDF initial zoom")
 			block.call("_on_pdf_zoom_in")
-			_check(float(block.get("_pdf_zoom")) > 1.0, "Notes PDF in-embed zoom control did not increase scale")
+			_check(is_equal_approx(float(block.get("_pdf_zoom")), minimum + NoteResourceEmbedBlock.PDF_ZOOM_STEP), "Notes PDF in-embed zoom control did not increase scale")
 			block.call("_on_pdf_zoom_reset")
-			_check(is_equal_approx(float(block.get("_pdf_zoom")), 1.0), "Notes PDF 100% reset did not restore natural zoom")
+			_check(is_equal_approx(float(block.get("_pdf_zoom")), minimum), "Notes PDF reset did not restore minimum zoom")
 		block.free()
 
 	var missing_hash: String = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
@@ -228,6 +234,7 @@ func _test_board_independent_module_surface_host() -> void:
 	_check(float(state_host.get_state().get("value", -1.0)) == 7.0, "board-independent state host did not receive context commit")
 	_check(str(state_host.get("last_action_name")) == "Runtime smoke commit", "module context lost the host action name")
 	parent.free()
+	registry.free()
 
 
 func _test_module_library_preview_runtime() -> void:
@@ -266,6 +273,7 @@ func _test_module_library_preview_runtime() -> void:
 	overlay.close_preview()
 	_check(not state_host.is_attached("notlight.smoke"), "closing Module Library overlay preview did not discard/detach ephemeral state")
 	overlay.free()
+	registry.free()
 
 
 func _test_note_module_embed_runtime() -> void:
@@ -316,6 +324,7 @@ func _test_note_module_embed_runtime() -> void:
 	block.deactivate_live()
 	_check(not state_host.is_attached(module_id), "stopping a Notes module embed did not discard ephemeral state")
 	block.free()
+	registry.free()
 
 
 func _test_portable_note_embed_roundtrip(source_library: AssetLibraryService, embedded_media: Dictionary) -> void:
@@ -549,4 +558,6 @@ func _delete_directory_recursive(path: String) -> bool:
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)

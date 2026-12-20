@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 # Godot-runtime smoke test for the Formula source -> Math Contract boundary.
 # Run with the pinned engine when available:
 #   godot --headless --path . --script res://tools/math_compute_input_smoke_test.gd
@@ -24,6 +26,9 @@ func _initialize() -> void:
 	_test_parametric_system_result_without_math_document()
 	_test_result_rejects_solution_kind_mismatch()
 	_test_presentation_only_fails_closed()
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Formula source -> Math Contract v1 smoke test passed.")
 	quit(0)
 
@@ -315,7 +320,8 @@ func _test_presentation_only_fails_closed() -> void:
 	var piecewise: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret("f(x)=\\begin{cases}x&x>0\\\\-x&x\\le0\\end{cases}")
 	_check(piecewise.recognized and not piecewise.has_semantic_math(), "piecewise Formula acquired invented system semantics")
 	var geometry_label: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret("AB=5")
-	_check(geometry_label.recognized and not geometry_label.has_semantic_math(), "geometry-like AB label was silently treated as A*B")
+	_check(not geometry_label.recognized and not geometry_label.has_semantic_math(), "geometry-like AB label was silently treated as A*B")
+	_check(FormulaTextInputInterpreter.interpret("A*B=5").has_semantic_math(), "explicit product of uppercase variables rejected")
 	var ambiguous_inverse: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret("\\sin^{-1}x=\\frac{1}{2}")
 	_check(ambiguous_inverse.recognized and not ambiguous_inverse.has_semantic_math(), "ambiguous inverse-trig notation was assigned a guessed meaning")
 
@@ -378,4 +384,6 @@ func _symbols_equal(document: Dictionary, expected: PackedStringArray) -> bool:
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)

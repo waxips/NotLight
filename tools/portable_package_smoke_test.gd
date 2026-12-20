@@ -32,6 +32,69 @@ func _run() -> void:
 	quit(0)
 
 
+# Export through the real repository and catalog. Media bytes are opaque to
+# the portable service. Decoder tests belong to the runtime suite.
+func _fixture_asset(library: AssetLibraryService, kind: int, extension: String) -> String:
+	var data: PackedByteArray = ("portable fixture " + extension).to_utf8_buffer()
+	var temp: String = library.blobs.make_temp_path(AssetId.make_temporary_id("portable"))
+	_write_bytes(temp, data)
+	var digest: String = FileAccess.get_sha256(temp)
+	var blob: Dictionary = library.blobs.commit_temp(temp, digest, extension)
+	_check(not blob.is_empty(), "fixture blob commit failed")
+	var id: String = AssetId.make_uuid()
+	_check(library.register_managed_asset({
+		"id": id, "kind": kind, "display_name": "Fixture " + extension,
+		"original_filename": "fixture." + extension, "extension": extension,
+		"hash_sha256": digest, "blob_relpath": blob["relative_path"],
+		"byte_size": data.size(), "folder_id": "", "metadata": {},
+		"created_at_unix": 1, "imported_at_unix": 1,
+	}), "fixture asset registration failed")
+	return id
+
+
+func _export_fixture(path: String) -> void:
+	var repo: BoardRepository = BoardRepository.new()
+	var library: AssetLibraryService = AssetLibraryService.new()
+	var notes: NoteRepository = NoteRepository.new()
+	var service: NotLightPortablePackageService = NotLightPortablePackageService.new()
+	root.add_child(repo)
+	root.add_child(library)
+	root.add_child(notes)
+	root.add_child(service)
+	var source_root: String = _test_root.path_join("source_boards")
+	_check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(source_root)) == OK, "source board directory")
+	_check(repo.setup(source_root), "source repository setup failed")
+	_check(library.setup(repo, _test_root.path_join("source_library")), "source library setup failed")
+	notes.configure(library)
+	service.configure(repo, library, notes)
+	var runtime: BoardRuntime = BoardRuntime.new()
+	var bounds: Rect2 = Rect2(0, 0, 320, 200)
+	var size: Vector2i = Vector2i(320, 200)
+	var image_id: String = _fixture_asset(library, AssetKinds.IMAGE, "png")
+	var note_id: String = notes.create_note("Fixture note", "Portable note")
+	var commands: Array[BoardCommand] = [
+		CreateImageCommand.new(bounds, image_id, size),
+		CreateAudioCommand.new(bounds, _fixture_asset(library, AssetKinds.AUDIO, "wav"), 1.0),
+		CreateVideoCommand.new(bounds, _fixture_asset(library, AssetKinds.VIDEO, "mp4"), size, 1.0),
+		CreatePdfCommand.new(bounds, _fixture_asset(library, AssetKinds.PDF, "pdf"), 1, size),
+		CreateNotePortalCommand.new(bounds, note_id),
+		NotLightRichCommand.new("Caption " + NotLightRichContent.image_token(image_id), bounds, 1),
+	]
+	for command: BoardCommand in commands:
+		_check(runtime.commands.execute(command, runtime), "fixture command failed")
+	var doc: Dictionary = runtime.write_document(BoardDocumentSchema.make_empty())
+	_check(BoardDocumentSchema.collect_asset_references(doc).size() == 5, "unexpected fixture closure")
+	_check(doc["content"]["module_objects"].size() == 1 and doc["content"]["module_objects"][0]["asset_ids"].has(image_id), "missing rich image")
+	var board: Dictionary = repo.import_board_snapshot({"name": "Portable fixture"}, doc)
+	_check(not board.is_empty(), "fixture board save failed")
+	var exported: Dictionary = service.export_board(str(board.get("id", "")), path)
+	_check(bool(exported.get("ok", false)), "fixture export failed: " + str(exported))
+	service.free()
+	notes.free()
+	library.free()
+	repo.free()
+
+
 func _test_multimedia_board_catalog() -> void:
 	var repo: BoardRepository = BoardRepository.new()
 	var library: AssetLibraryService = AssetLibraryService.new()
@@ -44,7 +107,8 @@ func _test_multimedia_board_catalog() -> void:
 	_check(repo.setup(board_root), "repository setup failed")
 	_check(library.setup(repo, _test_root.path_join("library")), "library setup failed")
 	service.configure(repo, library)
-	var package_path: String = "res://examples/NotLight_Waves_and_Sound_Lab_UK.notlight-board"
+	var package_path: String = _test_root.path_join("media.notlight-board")
+	_export_fixture(package_path)
 	var review: Dictionary = service.get_board_import_plan(package_path)
 	_check(bool(review.get("ok", false)), "board preflight failed")
 	_check(library.list_assets().is_empty(), "preflight mutated catalog")
@@ -60,6 +124,7 @@ func _test_multimedia_board_catalog() -> void:
 	var selected: PackedStringArray = []
 	for row: Dictionary in review.get("assets", []):
 		if int(row["kind"]) == AssetKinds.AUDIO: selected.append(str(row["id"]))
+	_check(selected.size() == 1, "expected exactly one audio asset")
 	var partial: Dictionary = service.import_board(package_path, selected, token)
 	_check(bool(partial.get("ok", false)) and int(partial.get("assets_added", 0)) == 1, "selective import failed")
 	_check(int(partial.get("assets_omitted", 0)) == 4 and library.list_assets().size() == 1, "selective import wrote unwanted resources")
@@ -71,6 +136,7 @@ func _test_multimedia_board_catalog() -> void:
 	for kind: int in [AssetKinds.IMAGE, AssetKinds.VIDEO, AssetKinds.AUDIO, AssetKinds.PDF, AssetKinds.NOTE]:
 		var records: Array[Dictionary] = library.list_assets("", kind)
 		_check(records.size() == 1, "missing catalog kind %s" % kind)
+		if records.size() != 1: continue
 		var record: Dictionary = records[0]
 		var path: String = library.resolve_asset_path(str(record.get("id", "")))
 		_check(FileAccess.get_sha256(path) == str(record.get("hash_sha256", "")), "catalog blob mismatch")
@@ -79,14 +145,15 @@ func _test_multimedia_board_catalog() -> void:
 	_check(bool(repeated.get("ok", false)), "repeat import failed")
 	_check(int(repeated.get("assets_reused", 0)) == 5, "repeat import must reuse all five records")
 	_check(library.list_assets().size() == 5, "repeat import duplicated resources")
-	var optics_path: String = "res://examples/NotLight_Optics_Colour_Lab_UK.notlight-board"
-	var optics_plan: Dictionary = service.get_board_import_plan(optics_path)
-	var optics: Dictionary = service.import_board(optics_path, PackedStringArray(), str(optics_plan.get("manifest_token", "")), true)
-	_check(bool(optics.get("ok", false)), "optics board-only import failed")
-	var optics_doc: Dictionary = repo.load_board(str(optics.get("board_id", ""))).get("document", {})
-	_check(BoardDocumentSchema.collect_asset_references(optics_doc).is_empty(), "rich image reference survived omission")
+	# Repeat after importing all assets. Omission must remove even reused
+	# rich-text image references, including the token inside the source.
 	var repeated_only: Dictionary = service.import_board(package_path, PackedStringArray(), token, true)
 	_check(bool(repeated_only.get("ok", false)) and int(repeated_only.get("assets_omitted", 0)) == 5, "board-only must omit reused resources too")
+	var stripped: Dictionary = repo.load_board(str(repeated_only.get("board_id", ""))).get("document", {})
+	_check(not stripped.is_empty() and BoardDocumentSchema.collect_asset_references(stripped).is_empty(), "rich image reference survived omission")
+	for module: Dictionary in stripped.get("content", {}).get("module_objects", []):
+		var source: String = NotLightRichContent.source_from_state(module["instance_state"])
+		_check(NotLightRichContent.asset_references(source).is_empty(), "dangling rich image token")
 	_check(library.list_assets().size() == 5, "board-only changed existing catalog")
 	service.free()
 	library.free()

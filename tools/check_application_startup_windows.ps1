@@ -28,12 +28,16 @@ function Invoke-NotLightApplicationStartup {
         $arguments += @('--log-file', $LogPath, '--', '--notlight-startup-smoke')
         Write-Host "[Godot] $Label"
         $envOverrides = @{ APPDATA = $roaming; LOCALAPPDATA = $local; NOTLIGHT_SMOKE_PROFILE = $profileRoot }
+        # The same headless source check can also run on a Linux host.
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Unix) {
+            $envOverrides['XDG_DATA_HOME'] = $roaming
+        }
         $result = Invoke-NotLightNative $Executable $arguments 120000 $WorkingDirectory $envOverrides
         $nativeText = [string]$result.Output
         [IO.File]::WriteAllText(($LogPath + '.process.log'), $nativeText, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host $nativeText
         if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { throw "$Label did not create its Godot log (exit $($result.ExitCode))." }
-        $godotText = Get-Content -LiteralPath $LogPath -Raw
+        $godotText = Get-Content -LiteralPath $LogPath -Raw -Encoding UTF8
         $text = $nativeText + "`n" + $godotText
         $fatalPattern = '(?im)^\s*(ERROR:|SCRIPT ERROR:|Parse Error:|Compile Error:|Failed to load script|Failed to compile dependent scripts)'
         $fatal = [regex]::Match($text, $fatalPattern + '[^\r\n]*')

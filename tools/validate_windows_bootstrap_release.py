@@ -3,11 +3,28 @@
 """Validate the user-facing Windows bootstrap package before publication."""
 from __future__ import annotations
 
+import hashlib
+import re
 import json
 from pathlib import Path
 import sys
 
+SOURCE = Path(__file__).resolve().parents[1]
+QPDF_HASHES = {
+    "qpdf.exe": "9b3cb39a097df278b34cc1074955960e52916e7a5720b5614041b45dac132ea3",
+    "qpdf30.dll": "b062982f97fcdc0c4985f840acb7115b93141143c78265a650d73bfdf7bbd739",
+}
+MITEX_DIGEST = "ea597cd5da751cfed1876b241bfdb129fef7a00708c6d547448aac8546c399c9"
+MITEX_DIR = "tools/typst/packages/local/mitex/0.2.7"
+
 REQUIRED = (
+    "POPPLER_SHA256SUMS.txt",
+    "POPPLER_SOURCE_INFO.md",
+    "EIRTEAM_FFMPEG_SOURCE_INFO.md",
+    "FFMPEG_SOURCE_INFO.md",
+    "QPDF_SOURCE_INFO.md",
+    "FORMULA_RUNTIME_SOURCE_INFO.md",
+    "THIRD_PARTY_LICENSES/Poppler-Data-GPL-3.0.txt",
     "NotLight.exe",
     "NotLight.pck",
     "00_START_HERE.txt",
@@ -69,6 +86,12 @@ FORBIDDEN_DIRS = (
     ".git",
     ".notlight-runtime-v6.json",
     ".notlight-runtime-v7.json",
+    ".notlight-runtime-v8.json",
+    "NOTLIGHT_BUILD_INFO.json",
+    "NOTLIGHT_RUNTIME_MANIFEST.json",
+    "tools/optional_jobs",
+    "tools/downloads",
+    "tools/paddle_formula/windows/.NOTLIGHT_RUNTIME_INFO.json",
     "release_out",
     "tools/paddle_formula/windows/.NOTLIGHT_RUNTIME_READY.json",
     "tools/python_compute/windows/.NOTLIGHT_COMPUTE_RUNTIME_READY.json",
@@ -118,6 +141,30 @@ FFMPEG_MIRROR = (
 )
 
 
+def verify_bundled_files(root: Path, errors: list[str]) -> None:
+    for name, digest in QPDF_HASHES.items():
+        path = root / "tools/qpdf/windows/bin" / name
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            errors.append(f"unexpected qpdf SHA-256: {name}")
+    package = root / MITEX_DIR
+    info = package / ".NOTLIGHT_MITEX_PACKAGE_INFO.json"
+    if info.is_file():
+        try:
+            meta = json.loads(info.read_text(encoding="utf-8-sig"))
+            # Match the Windows preparation script's case-insensitive path order.
+            files = {f.relative_to(package).as_posix(): f for f in package.rglob("*")
+                     if f.is_file() and f != info}
+            summary = "".join(f"{key}\t{hashlib.sha256(files[key].read_bytes()).hexdigest()}\n"
+                              for key in sorted(files, key=str.casefold))
+            if (not isinstance(meta, dict) or meta.get("schema") != "notlight.mitex-package-provenance"
+                    or meta.get("version") != "0.2.7" or meta.get("package") != "mitex"
+                    or meta.get("content_digest_sha256") != MITEX_DIGEST
+                    or hashlib.sha256(summary.encode()).hexdigest() != MITEX_DIGEST):
+                errors.append("MiTeX package content or provenance mismatch")
+        except ValueError as exc:
+            errors.append(f"invalid MiTeX provenance: {exc}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: validate_windows_bootstrap_release.py PACKAGE_DIR", file=sys.stderr)
@@ -134,13 +181,33 @@ def main() -> int:
         if not (root / rel).is_file():
             errors.append(f"missing required release file: {rel}")
 
+        elif (root / rel).stat().st_size == 0:
+            errors.append(f"empty required release file: {rel}")
+
+    verify_bundled_files(root, errors)
+    # A stale dist must not supply different installers, locks or licenses.
+    origins = {"POPPLER_SHA256SUMS.txt": "tools/poppler/RUNTIME_SHA256SUMS.txt",
+               "THIRD_PARTY_COMPONENTS.json": "THIRD_PARTY_COMPONENTS.json",
+               "LICENSE": "LICENSE", "COPYRIGHT": "COPYRIGHT"}
+    for rel in REQUIRED:
+        if rel.startswith("tools/") and not rel.startswith(MITEX_DIR + "/"):
+            origins[rel] = rel
+        elif rel in {"START_NOTLIGHT.bat", "SETUP_WINDOWS_DEPENDENCIES.ps1"}:
+            origins[rel] = "tools/release/" + rel
+    for rel, origin in origins.items():
+        target = root / rel
+        if target.is_file() and target.read_bytes() != (SOURCE / origin).read_bytes():
+            errors.append(f"release file differs from source: {rel}")
+
     inventory = root / "THIRD_PARTY_COMPONENTS.json"
     if inventory.is_file():
         try:
-            for item in json.loads(inventory.read_text(encoding="utf-8-sig"))["components"]:
+            for item in json.loads((SOURCE / "THIRD_PARTY_COMPONENTS.json").read_text(encoding="utf-8-sig"))["components"]:
                 for rel in item.get("license_files", []):
                     if not (root / rel).is_file():
                         errors.append(f"missing inventoried license: {rel}")
+                    elif (root / rel).read_bytes() != (SOURCE / rel).read_bytes():
+                        errors.append(f"altered inventoried license: {rel}")
         except (ValueError, KeyError, TypeError) as exc:
             errors.append(f"invalid component inventory: {exc}")
 
@@ -149,6 +216,15 @@ def main() -> int:
             errors.append(f"forbidden generated/download-at-first-run path in public ZIP: {rel}")
 
     for path in root.rglob("*"):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            errors.append(f"forbidden link: {rel}")
+        if path.name.startswith((".notlight-setup-temp-", ".setup-temp-", ".python-backup-")) or path.name == "__pycache__":
+            errors.append(f"forbidden temporary path: {rel}")
+        if path.is_file() and path.suffix.lower() in {".exe", ".dll", ".pck", ".wasm", ".zip", ".whl", ".pyc", ".pyd", ".so"} and rel not in {
+                "NotLight.exe", "NotLight.pck", "tools/qpdf/windows/bin/qpdf.exe",
+                "tools/qpdf/windows/bin/qpdf30.dll", MITEX_DIR + "/mitex.wasm"}:
+            errors.append(f"forbidden extra binary: {rel}")
         if path.is_file() and path.name.lower() in FORBIDDEN_NAMES:
             errors.append(
                 "forbidden downloaded runtime binary in public ZIP: "
@@ -226,7 +302,7 @@ def main() -> int:
         errors.append("bundled qpdf runtime directory is missing")
     else:
         allowed = {"qpdf.exe", "qpdf30.dll"}
-        names = {p.name for p in qpdf_bin.iterdir() if p.is_file()}
+        names = {p.name for p in qpdf_bin.iterdir()}
         missing = sorted(allowed - names)
         extras = sorted(names - allowed)
         if missing:
@@ -242,6 +318,12 @@ def main() -> int:
                 errors.append("invalid public release manifest schema")
             if data.get("schema_version") != 8 or any("Seshat" in item or "Paddle" in item for item in data.get("downloaded_on_first_run", [])) or not any("Seshat" in item for item in data.get("optional_on_demand", [])):
                 errors.append("manifest does not declare optional recognition correctly")
+            if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}", data.get("version", "")):
+                errors.append("invalid release version")
+            if not re.fullmatch(r"local-source-checkout|[0-9a-f]{40}", data.get("source_commit", "")):
+                errors.append("invalid release source revision")
+            if not any("Paddle" in item for item in data.get("optional_on_demand", [])):
+                errors.append("optional Paddle OCR declaration missing")
             if data.get("application") != "NotLight.exe":
                 errors.append("public release manifest application must be NotLight.exe")
             if data.get("starter") != "START_NOTLIGHT.bat":

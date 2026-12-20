@@ -17,7 +17,7 @@ def test_shared_scanner_matches_code_and_math_boundaries():
     # GDScript and Python JSON strings share the escaping used in this regex.
     literal = re.search(r'pattern\.compile\(("(?:\\.|[^"\\])*")\)', source('markup')).group(1)
     pattern = re.compile(json.loads(literal))
-    text = r'```py' + '\n' + r'$x$' + '\n``` and `$$y$$` then $$x^2=4$$ and \(C\) and \[a+b\]'
+    text = r'```py' + '\n' + r'$x$' + '\n' + r'``` and `$$y$$` then $$x^2=4$$ and \(C\) and \[a+b\]'
     found = list(pattern.finditer(text))
     assert len(found) == 5
     assert found[0].group(0).startswith('```') and found[1].group(0) == '`$$y$$`'

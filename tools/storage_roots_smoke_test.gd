@@ -478,6 +478,13 @@ func _test_module_library(base_abs: String) -> void:
 		var second_parent: String = base_abs.path_join("module-second-parent")
 		var target_shell: String = second_parent.path_join("NotLightModules")
 		DirAccess.make_dir_recursive_absolute(target_shell.path_join(".staging"))
+		var pending: String = target_shell.path_join(".staging/pending.txt")
+		_write_text_file(pending, "pending")
+		var blocked: Dictionary = legacy_active.call("prepare_external_modules", second_parent)
+		if bool(blocked.get("ok", false)) or FileAccess.get_file_as_string(pending) != "pending":
+			_fail("module migration must preserve a pending installation")
+		if DirAccess.remove_absolute(pending) != OK:
+			_fail("could not remove pending test file")
 		var move_value: Variant = legacy_active.call("prepare_external_modules", second_parent)
 		var move_result: Dictionary = move_value as Dictionary if move_value is Dictionary else {}
 		if not bool(move_result.get("ok", false)):

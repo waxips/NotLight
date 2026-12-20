@@ -76,6 +76,10 @@ $godotCommand = $resolvedGodot.Executable
 
 
 $phase = 'runtime preflight'
+if ($PinnedDependencies) {
+    if (-not (Test-NotLightEir $root) -or -not (Test-NotLightFfmpeg $root)) { throw 'Pinned media runtime verification failed.' }
+    & (Join-Path $PSScriptRoot 'poppler\refresh_windows_runtime.ps1') -ProjectRoot $root -Offline
+}
 foreach ($name in @("ffmpeg.exe", "ffprobe.exe")) {
     $path = Join-Path $ffmpegSource $name
     if (-not (Test-Path $path)) {

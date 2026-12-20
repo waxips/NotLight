@@ -40,7 +40,9 @@ def test_reuse_before_any_compiler_and_actual_smoke():
 
 def test_ci_verifies_real_installed_runtime_and_no_rebuild():
     workflow = text('.github/workflows/release-windows.yml')
-    assert 'NotLight public smoke test' in workflow
+    # Include a space in the extraction path to exercise BAT/PowerShell quoting.
+    assert 'Join-Path $env:RUNNER_TEMP "NL test"' in workflow
+    assert 'Expand-Archive -LiteralPath $env:PUBLIC_ZIP -DestinationPath $testDir' in workflow
     assert 'Public Seshat recognition failed' in workflow
     assert 'Seshat Windows bridge failed' in workflow
     assert 'Bootstrap reinstalled removed recognition' in workflow

@@ -17,14 +17,16 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $Root "release_out"
 }
 
-$BuildDir = (Resolve-Path $BuildDir).Path
+$BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
+if (-not [IO.Path]::IsPathRooted($OutputRoot)) { $OutputRoot = Join-Path (Get-Location).Path $OutputRoot }
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath (Join-Path $BuildDir '.notlight-local-poppler')) { throw 'This build used unpinned local Poppler. Run BUILD_WINDOWS.bat -PinnedDependencies before public packaging.' }
 $buildInfoPath = Join-Path $BuildDir 'NOTLIGHT_BUILD_INFO.json'
 if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
     throw 'Missing NOTLIGHT_BUILD_INFO.json. Run BUILD_WINDOWS.bat -PinnedDependencies before public packaging.'
 }
 $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
-if ($buildInfo.schema -ne 'notlight.local-build-info' -or $buildInfo.version -ne 1 -or $buildInfo.pinned_dependencies -ne $true -or $buildInfo.local_poppler -ne $false) {
+if ($buildInfo.schema -ne 'notlight.local-build-info' -or $buildInfo.version -ne 1 -or $buildInfo.pinned_dependencies -isnot [bool] -or $buildInfo.local_poppler -isnot [bool] -or $buildInfo.pinned_dependencies -ne $true -or $buildInfo.local_poppler -ne $false) {
     throw 'Public packaging requires a pinned build with validated release dependencies.'
 }
 if ($buildInfo.godot_edition -ne 'standard') { throw 'Public releases use standard Godot 4.4.1. Run BUILD_WINDOWS.bat -PinnedDependencies (or use GitHub Actions).' }
@@ -44,6 +46,21 @@ foreach ($Name in @("NotLight.exe", "NotLight.pck")) {
 
 if (-not (Test-Path -LiteralPath (Join-Path $BuildDir 'libgdffmpeg.windows.template_release.x86_64.dll') -PathType Leaf)) {
     throw 'Public bootstrap requires a release build, not a debug export. Run BUILD_WINDOWS.bat without -DebugBuild.'
+}
+
+# A local output path must not delete or recursively copy the input tree.
+$src = $BuildDir.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+$dst = $PackageDir.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+if ($src.StartsWith($dst,[StringComparison]::OrdinalIgnoreCase) -or $dst.StartsWith($src,[StringComparison]::OrdinalIgnoreCase)) { throw 'Input and staging directories overlap.' }
+foreach ($path in @($BuildDir,$OutputRoot,$PackageDir,$ZipPath)) {
+    if ((Test-Path -LiteralPath $path) -and ((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked packaging path: $path" }
+}
+foreach ($tree in @($BuildDir,$PackageDir)) {
+    if (Test-Path -LiteralPath $tree) {
+        foreach ($entry in Get-ChildItem -LiteralPath $tree -Force -Recurse) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked packaging entry: $($entry.FullName)" }
+        }
+    }
 }
 
 if (Test-Path -LiteralPath $PackageDir) {
@@ -79,6 +96,7 @@ $RemovePaths = @(
     "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json",
     ".notlight-runtime-v6.json",
     ".notlight-runtime-v7.json",
+    ".notlight-runtime-v8.json",
     "NOTLIGHT_BUILD_INFO.json"
 )
 
@@ -137,6 +155,8 @@ foreach ($Name in @(
     }
     Copy-Item -LiteralPath $Source -Destination (Join-Path $PackageDir $Name) -Force
 }
+
+Copy-Item -LiteralPath (Join-Path $Root 'tools\poppler\RUNTIME_SHA256SUMS.txt') -Destination (Join-Path $PackageDir 'POPPLER_SHA256SUMS.txt') -Force
 
 $ReleaseManifest = [ordered]@{
     schema = "notlight.public-windows-bootstrap"

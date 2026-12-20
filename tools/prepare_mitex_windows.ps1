@@ -185,6 +185,7 @@ try {
     Get-ChildItem -LiteralPath $sourceDirectory -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $installStaging -Recurse -Force }
 
     $contentDigest = Get-ContentDigest $installStaging
+    if ($contentDigest -ne 'ea597cd5da751cfed1876b241bfdb129fef7a00708c6d547448aac8546c399c9') { throw 'MiTeX content differs from audited 0.2.7.' }
     $metadata = [ordered]@{
         schema = "notlight.mitex-package-provenance"
         schema_version = 1

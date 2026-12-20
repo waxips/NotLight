@@ -1,15 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline data + integration assertions. Godot smoke test is separate."""
 from pathlib import Path
-import copy
 import json
-import math
-import hashlib
-import pytest
-from validate_portable_board import validate_geometry, validate_stereometry, canonical_dependencies, HEADER
 from migrate_v40_90_native_stereometry import migrate_bytes, OLD, NEW
-ROOT=Path(__file__).resolve().parents[1]
-EX=ROOT/'examples/stereometry_batch'
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_mixed_batch_migration_is_selective_and_idempotent():
+    state = {"points": {"A": [0, 0, 0], "B": [1, 0, 0]},
+             "elements": [{"kind": "segment", "refs": ["A", "B"]}]}
+    native = {"schema": "notlight.object", "version": 1, "module_id": OLD, "state": state}
+    external = {**native, "state": {"opaque": True}}
+    mixed = [native, external, {**native, "module_id": "vendor.module"}]
+    for value in (mixed, {"schema": "notlight.objects", "version": 1, "objects": mixed}):
+        converted, count = migrate_bytes(json.dumps(value).encode())
+        assert count == 1
+        decoded = json.loads(converted)
+        objects = decoded if isinstance(decoded, list) else decoded["objects"]
+        assert objects == [{**native, "module_id": NEW}, *mixed[1:]]
+        assert migrate_bytes(converted) == (converted, 0)
+
 
 def read(name):return (ROOT/name).read_text(encoding='utf-8')
 

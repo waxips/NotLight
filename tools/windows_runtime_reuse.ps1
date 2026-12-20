@@ -76,6 +76,11 @@ function Invoke-NotLightNative([string]$Exe, [string[]]$Arguments, [int]$Timeout
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($Arguments -contains '--headless') {
+        # Godot emits UTF-8 even when Windows PowerShell uses an OEM code page.
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    }
     foreach ($key in $EnvironmentOverrides.Keys) {
         $start.EnvironmentVariables[[string]$key] = [string]$EnvironmentOverrides[$key]
     }
@@ -101,7 +106,7 @@ function Test-NotLightVersion([string]$Exe, [string]$Argument, [string]$Pattern)
     } catch { Write-Warning "Probe failed: $Exe : $_"; return $false }
 }
 function Test-NotLightEir([string]$Root, [switch]$Exported, [string]$Platform = 'win64') {
-    $inventory = Get-Content -LiteralPath (Join-Path $Root 'THIRD_PARTY_COMPONENTS.json') -Raw | ConvertFrom-Json
+    $inventory = Get-Content -LiteralPath (Join-Path $Root 'THIRD_PARTY_COMPONENTS.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     $count = 0
     foreach ($component in $inventory.components) {
         if ($component.id -notin @('eirteam-ffmpeg-wrapper','eirteam-embedded-ffmpeg')) { continue }
@@ -118,9 +123,26 @@ function Test-NotLightEir([string]$Root, [switch]$Exported, [string]$Platform = 
     $expected = if ($Exported) { 7 } else { 8 }
     return ($count -eq $expected)
 }
+# File hashes extracted from the verified Windows provider archives.
+# Never run a version probe on an unverified public executable.
+function Test-NotLightPinnedFile([string]$Path) {
+    $expected = @{
+        'ffmpeg.exe' = '1326dde4c84ff1f96fe6b8916c5bed29e163e9b5dccf995f6f3db069d143ec5e'
+        'ffprobe.exe' = 'b49ccc7c6547b141ad5a2f6ec69cc04323d7133d7704d70b331b904c63eecb07'
+        'qpdf.exe' = '9b3cb39a097df278b34cc1074955960e52916e7a5720b5614041b45dac132ea3'
+        'qpdf30.dll' = 'b062982f97fcdc0c4985f840acb7115b93141143c78265a650d73bfdf7bbd739'
+        'typst.exe' = '081217a463adb006f8894b44227fe4b9c9e91fc85f5463d5948e8370db9bb31e'
+    }
+    $name = Split-Path -Leaf $Path
+    return ($expected.ContainsKey($name) -and (Test-Path -LiteralPath $Path -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $expected[$name])
+}
+
 function Test-NotLightFfmpeg([string]$Root) {
     $bin = Join-Path $Root 'tools\ffmpeg\windows\bin'
     if ($env:NOTLIGHT_LOCAL_BUILD -eq '1') { return ((Test-NotLightVersion (Join-Path $bin 'ffmpeg.exe') '-version' '(?im)^ffmpeg version\s+\S+') -and (Test-NotLightVersion (Join-Path $bin 'ffprobe.exe') '-version' '(?im)^ffprobe version\s+\S+')) }
+    if (-not (Test-NotLightPinnedFile (Join-Path $bin 'ffmpeg.exe')) -or
+        -not (Test-NotLightPinnedFile (Join-Path $bin 'ffprobe.exe'))) { return $false }
     return ((Test-NotLightVersion (Join-Path $bin 'ffmpeg.exe') '-version' '(?m)^ffmpeg version 8\.1\.2(?:\D|$)') -and
             (Test-NotLightVersion (Join-Path $bin 'ffprobe.exe') '-version' '(?m)^ffprobe version 8\.1\.2(?:\D|$)'))
 }
@@ -134,6 +156,7 @@ function Test-NotLightPoppler([string]$Root) {
 }
 function Test-NotLightTypst([string]$Root) {
     if ($env:NOTLIGHT_LOCAL_BUILD -eq '1') { return (Test-NotLightVersion (Join-Path $Root 'tools\typst\windows\typst.exe') '--version' '(?im)^typst\s+[0-9]+\.') }
+    if (-not (Test-NotLightPinnedFile (Join-Path $Root 'tools\typst\windows\typst.exe'))) { return $false }
     return (Test-NotLightVersion (Join-Path $Root 'tools\typst\windows\typst.exe') '--version' '(?m)^typst 0\.15\.1\b')
 }
 function Find-NotLightArchive([string]$Root, [string]$Name, [string]$Sha256) {

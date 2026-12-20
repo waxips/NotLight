@@ -51,6 +51,10 @@ if ($null -eq $qpdfExe) {
     throw "qpdf.exe was not found below $QpdfRoot. Extract $expectedArchiveName there and keep the official runtime layout."
 }
 
+if ($env:NOTLIGHT_LOCAL_BUILD -ne '1') {
+    . (Join-Path $PSScriptRoot 'windows_runtime_reuse.ps1')
+    if (-not (Test-NotLightPinnedFile $qpdfExe.FullName) -or -not (Test-NotLightPinnedFile (Join-Path $qpdfExe.DirectoryName 'qpdf30.dll'))) { throw 'Unexpected qpdf binary hash.' }
+}
 $versionResult = Invoke-NativeMerged $qpdfExe.FullName @("--version")
 $versionOutput = $versionResult.Output
 if ($versionResult.ExitCode -ne 0) {

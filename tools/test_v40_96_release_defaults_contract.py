@@ -68,7 +68,8 @@ def test_example_catalog_and_safe_import():
     preset = read('export_presets.cfg')
     assert 'demo_boards/*.notlight-board' in preset
     assert 'exclude_filter="examples/*,' in preset
-    assert (ROOT/'demo_boards/README.md').is_file()
+    # The catalog is optional. Verify the empty-directory guard itself.
+    assert "DirAccess.dir_exists_absolute(DEMO_BOARD_DIR)" in discover
 
 def test_new_ui_strings_all_four_languages():
     for locale in ('ru', 'en', 'uk', 'be'):
@@ -76,3 +77,14 @@ def test_new_ui_strings_all_four_languages():
         for key in ('board.focus.restore_hint', 'hub.examples.title', 'hub.examples.help'):
             assert strings[key].strip()
     assert json.loads(read('localization/core/en.json'))['strings']['board.focus.restore_hint'] == 'Press U to restore the interface'
+
+
+def test_missing_demo_directory_requires_guard_and_never_excuses_missing_files():
+    from validate_project import is_optional_demo_directory
+    for name in ("scripts/ui/hub_screen.gd", "tools/demo_pack_smoke_test.gd"):
+        source = read(name)
+        catalog = "res://demo_boards"
+        assert is_optional_demo_directory(Path(name), catalog, source)
+        assert not is_optional_demo_directory(Path(name), catalog, source.replace("dir_exists_absolute", "other"))
+        assert not is_optional_demo_directory(Path(name), catalog + "/absent.notlight-board", source)
+        assert not is_optional_demo_directory(Path("other.gd"), catalog, source)

@@ -65,10 +65,13 @@ try {
         Write-Host "EIRTeam.FFmpeg v1.1.4 runtime restored."
     }
 
+    if (-not (Test-NotLightEir $Root)) { throw 'EIRTeam DLL verification failed.' }
+
     # Gyan.dev FFmpeg 8.1.2 Essentials CLI.
     if (-not $Force -and -not (Test-NotLightFfmpeg $Root)) {
         foreach ($candidate in @(Find-LocalTool 'ffmpeg.exe' 'ffmpeg')) {
             $probe = Join-Path $candidate.DirectoryName 'ffprobe.exe'
+            if ($env:NOTLIGHT_LOCAL_BUILD -ne '1' -and (-not (Test-NotLightPinnedFile $candidate.FullName) -or -not (Test-NotLightPinnedFile $probe))) { continue }
             if ((Test-NotLightVersion $candidate.FullName '-version' '(?m)^ffmpeg version 8\.1\.2(?:\D|$)') -and (Test-NotLightVersion $probe '-version' '(?m)^ffprobe version 8\.1\.2(?:\D|$)')) {
                 $target = Join-Path $Root 'tools\ffmpeg\windows\bin'
                 New-Item -ItemType Directory -Force -Path $target | Out-Null
@@ -105,6 +108,7 @@ try {
     # Typst 0.15.1 Windows compiler; MiTeX is restored below if absent.
     if (-not $Force -and -not (Test-NotLightTypst $Root)) {
         foreach ($candidate in @(Find-LocalTool 'typst.exe' 'typst')) {
+            if ($env:NOTLIGHT_LOCAL_BUILD -ne '1' -and -not (Test-NotLightPinnedFile $candidate.FullName)) { continue }
             if (Test-NotLightVersion $candidate.FullName '--version' '(?m)^typst 0\.15\.1\b') {
                 $target = Join-Path $Root 'tools\typst\windows\typst.exe'
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
@@ -132,9 +136,16 @@ try {
     }
 
     # qpdf is absent from source-only archives; verify the pinned official package.
-    if (-not $Force -and (-not (Test-NotLightFiles (Join-Path $Root 'tools\qpdf\windows\bin') @('qpdf.exe','qpdf30.dll')) -or -not (Test-NotLightVersion (Join-Path $Root 'tools\qpdf\windows\bin\qpdf.exe') '--version' '(?m)^qpdf version 12\.4\.0\b'))) {
+    $qpdfBin = Join-Path $Root 'tools\qpdf\windows\bin'
+    $qpdfPresent = if ($env:NOTLIGHT_LOCAL_BUILD -eq '1') {
+        (Test-NotLightFiles $qpdfBin @('qpdf.exe','qpdf30.dll')) -and (Test-NotLightVersion (Join-Path $qpdfBin 'qpdf.exe') '--version' '(?m)^qpdf version 12\.4\.0\b')
+    } else {
+        (Test-NotLightPinnedFile (Join-Path $qpdfBin 'qpdf.exe')) -and (Test-NotLightPinnedFile (Join-Path $qpdfBin 'qpdf30.dll'))
+    }
+    if (-not $Force -and -not $qpdfPresent) {
         foreach ($candidate in @(Find-LocalTool 'qpdf.exe' 'qpdf')) {
             $dll = Join-Path $candidate.DirectoryName 'qpdf30.dll'
+            if ($env:NOTLIGHT_LOCAL_BUILD -ne '1' -and (-not (Test-NotLightPinnedFile $candidate.FullName) -or -not (Test-NotLightPinnedFile $dll))) { continue }
             if ((Test-Path -LiteralPath $dll -PathType Leaf) -and (Test-NotLightVersion $candidate.FullName '--version' '(?m)^qpdf version 12\.4\.0\b')) {
                 $target = Join-Path $Root 'tools\qpdf\windows\bin'
                 New-Item -ItemType Directory -Force -Path $target | Out-Null

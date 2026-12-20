@@ -30,9 +30,11 @@ def test_public_packaging_requires_build_provenance():
     assert maker.index('Missing NOTLIGHT_BUILD_INFO.json') < maker.index('Copy-Item -LiteralPath $BuildDir')
 
 
-def test_release_examples_and_public_format_docs():
-    for path in (ROOT / 'examples').glob('*.notlight-board'):
-        inspect_package(path)
+def test_public_format_docs_and_available_boards():
+    # Keep validating every distributed board. A checkout can have no demos.
+    for directory in ("examples", "demo_boards"):
+        for path in (ROOT / directory).glob("*.notlight-board"):
+            inspect_package(path)
     assert 'v40_85' in read('NOTLIGHT_AI_BOARD_GENERATION.md')
     assert 'notlight.object' in read('NOTLIGHT_AI_OBJECT_FORMATS.md')
     assert 'examples/*,docs/screenshots/*,' in read('export_presets.cfg')

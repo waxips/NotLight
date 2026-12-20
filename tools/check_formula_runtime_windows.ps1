@@ -64,6 +64,10 @@ if (-not (Test-Path -LiteralPath $TypstRoot -PathType Container)) { throw "Typst
 $typstExe = Get-ChildItem -LiteralPath $TypstRoot -Filter "typst.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($null -eq $typstExe) { throw "typst.exe was not found below $TypstRoot. Extract $expectedTypstArchiveName there." }
 
+if ($env:NOTLIGHT_LOCAL_BUILD -ne '1') {
+    . (Join-Path $PSScriptRoot 'windows_runtime_reuse.ps1')
+    if (-not (Test-NotLightPinnedFile $typstExe.FullName)) { throw 'Unexpected Typst binary hash.' }
+}
 $versionResult = Invoke-NativeMerged $typstExe.FullName @("--version")
 $versionOutput = $versionResult.Output
 if ($versionResult.ExitCode -ne 0) { throw "typst --version failed with exit code $($versionResult.ExitCode)." }
@@ -78,6 +82,7 @@ foreach ($required in @("typst.toml", "LICENSE", "lib.typ", "mitex.typ", "mitex.
 $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
 if ($metadata.schema -ne "notlight.mitex-package-provenance" -or $metadata.package -ne "mitex" -or $metadata.version -ne "0.2.7") { throw "MiTeX provenance metadata is invalid." }
 $actualPackageDigest = Get-ContentDigest $packageDirectory
+if ($env:NOTLIGHT_LOCAL_BUILD -ne '1' -and $actualPackageDigest -ne 'ea597cd5da751cfed1876b241bfdb129fef7a00708c6d547448aac8546c399c9') { throw 'MiTeX content differs from audited 0.2.7.' }
 if ($actualPackageDigest -ne ([string]$metadata.content_digest_sha256).ToLowerInvariant()) { throw "MiTeX installed content digest mismatch. Re-run prepare_mitex_windows.ps1 from the official package archive." }
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("notlight-formula-check-" + [Guid]::NewGuid().ToString("N"))

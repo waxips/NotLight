@@ -448,6 +448,22 @@ def validate_indentation_structure(text: str) -> list[str]:
     return failures
 
 
+def is_optional_demo_directory(source: Path, resource: str, text: str) -> bool:
+    """Only these guarded directory listings support a missing demo catalog."""
+    if resource != "res://demo_boards":
+        return False
+    variable = {
+        "scripts/ui/hub_screen.gd": "DEMO_BOARD_DIR",
+        "tools/demo_pack_smoke_test.gd": "demo_dir",
+    }.get(source.as_posix())
+    if not variable or text.count(resource) != 1:
+        return False
+    guard = f"DirAccess.dir_exists_absolute({variable}):"
+    listing = f"DirAccess.get_files_at({variable})"
+    return (f'{variable}: String = "{resource}"' in text
+            and guard in text and text.find(listing) > text.index(guard))
+
+
 def fail(message: str, failures: list[str]) -> None:
     failures.append(message)
 
@@ -741,7 +757,7 @@ def validate() -> list[str]:
             for resource in RESOURCE_RE.findall(text):
                 normalized = resource.rstrip(".,;:")
                 target = ROOT / normalized.removeprefix("res://")
-                if not target.exists():
+                if not target.exists() and not is_optional_demo_directory(path.relative_to(ROOT), normalized, text):
                     fail(
                         f"broken resource reference {normalized} in {path.relative_to(ROOT)}",
                         failures,

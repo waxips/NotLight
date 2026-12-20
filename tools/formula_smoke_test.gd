@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 const STORE_ENTITY_COUNT: int = 1024
 
 
@@ -10,6 +12,9 @@ func _initialize() -> void:
 	_test_compact_frame()
 	_test_runtime_roundtrip_search_and_clipboard()
 	_test_schema_migration()
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Stage 9.7.4 FormulaObject/Typst+MiTeX smoke test passed.")
 	quit(0)
 
@@ -30,7 +35,7 @@ func _test_typst_mitex_contract() -> void:
 		_check(argument_text.contains(required), "Typst compile args lost required bounded/offline argument: %s" % required)
 	_check(TypstMiTexTools.parse_version_value("typst 0.15.1 (abcdef)\n") == "0.15.1", "Typst version parsing failed")
 	_check(FormulaRenderService.WRAPPER_VERSION.contains("mitex"), "formula wrapper is no longer MiTeX-backed")
-	_check(FormulaRenderService.WRAPPER_VERSION.contains("white-mask"), "formula wrapper lost the draw-time tint optimization")
+	_check(FormulaRenderService.VECTOR_CONTRACT_VERSION.contains("white-mask"), "formula wrapper lost the draw-time tint optimization")
 	_check(FormulaRenderService.VECTOR_CONTRACT_VERSION.contains("svg"), "formula derived cache lost the SVG vector contract")
 	_check(FormulaRenderService.VECTOR_CONTRACT_VERSION.contains("godot-tint"), "formula vector contract lost Godot-side color tinting")
 	_check(FormulaRenderService.MAX_PENDING_JOBS == 8, "formula render queue bound drifted")
@@ -137,18 +142,20 @@ func _test_runtime_roundtrip_search_and_clipboard() -> void:
 
 
 func _test_schema_migration() -> void:
-	_check(BoardDocumentSchema.CURRENT_VERSION == 11, "unexpected FormulaObject schema version")
+	_check(BoardDocumentSchema.CURRENT_VERSION == 13, "unexpected FormulaObject schema version")
 	var legacy: Dictionary = BoardDocumentSchema.make_empty()
 	legacy["schema_version"] = 10
 	var content: Dictionary = legacy.get("content", {}) as Dictionary
 	content.erase("formulas")
 	legacy["content"] = content
 	var migrated: Dictionary = BoardDocumentSchema.normalize(legacy)
-	_check(int(migrated.get("schema_version", 0)) == BoardDocumentSchema.CURRENT_VERSION, "v10 to v11 migration did not advance schema")
+	_check(int(migrated.get("schema_version", 0)) == BoardDocumentSchema.CURRENT_VERSION, "v10 to v13 migration did not advance schema")
 	var migrated_content: Dictionary = migrated.get("content", {}) as Dictionary
-	_check(migrated_content.has("formulas"), "v10 to v11 migration did not create formula content")
-	_check((migrated_content.get("formulas", []) as Array).is_empty(), "v10 to v11 migration created unexpected formula rows")
+	_check(migrated_content.has("formulas"), "v10 to v13 migration did not create formula content")
+	_check((migrated_content.get("formulas", []) as Array).is_empty(), "v10 to v13 migration created unexpected formula rows")
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)

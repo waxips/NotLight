@@ -1,19 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline contract/fixture validation. Actual GDScript is tested separately."""
 from pathlib import Path
-import copy
-import json
 import math
 import pytest
-from validate_portable_board import validate_stereometry, validate_geometry
+from validate_portable_board import validate_stereometry
 
-ROOT=Path(__file__).resolve().parents[1]
-EXAMPLES=ROOT/'examples/stereometry_objects'
-
+ROOT = Path(__file__).resolve().parents[1]
 
 
-
-
+@pytest.mark.parametrize("invalid", [
+    {"points": {"A": [math.inf, 0, 0]}},
+    {"points": {"A": [0, 0]}},
+    {"elements": [{"kind": "face", "refs": ["A", "B", "A"]}]},
+    {"elements": [{"kind": "segment", "refs": ["A", "X"]}]},
+    {"hidden_labels": ["X"]},
+    {"point_names": {"X": "unknown"}},
+    {"zoom": math.nan},
+    {"elements": [{"kind": "segment", "refs": ["A", "B"]}] * 641},
+])
+def test_constructed_model(invalid):
+    state = {"version": 1, "points": {"A": [0, 0, 0], "B": [0, 1, 0], "C": [0, 0, 1]},
+             "elements": [{"kind": "face", "refs": ["A", "B", "C"]}]}
+    validate_stereometry(state)
+    with pytest.raises(ValueError):
+        validate_stereometry({**state, **invalid})
 
 
 def test_integration():

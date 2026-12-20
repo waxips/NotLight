@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
+var _failures: int = 0
+
 const TEST_ROOT: String = "user://notlight_stage9_6_2_import_smoke"
 const WAIT_TIMEOUT_MSEC: int = 5000
 
@@ -12,6 +14,9 @@ func _initialize() -> void:
 	_test_staging_worker()
 	_test_worker_validation()
 	_delete_directory_recursive(TEST_ROOT)
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight Stage 9.6.2 safe-import smoke test passed.")
 	quit(0)
 
@@ -24,7 +29,9 @@ func _test_registry_contract() -> void:
 	_check(AssetKinds.from_extension("ttf") == AssetKinds.FONT, "legacy font classification was lost")
 	_check(AssetKinds.from_extension("glb") == AssetKinds.MODEL_3D, "legacy 3D classification was lost")
 	var filters: PackedStringArray = AssetImportCapabilities.file_dialog_filters()
-	_check(filters.size() == 5, "import filter registry should expose all + four supported kinds")
+	_check(filters.size() == 6, "expected combined filter plus five resource kinds")
+	var notes: PackedStringArray = AssetImportCapabilities.file_dialog_filters(AssetKinds.NOTE)
+	_check(notes.size() == 1 and filters.has(notes[0]) and notes[0].contains("*.md") and notes[0].contains("*.markdown"), "missing Markdown note filter")
 	var filter_text: String = "\n".join(filters)
 	_check(filter_text.find("*.png") >= 0, "image filter is missing PNG")
 	_check(filter_text.find("*.ktx") >= 0, "image filter is missing KTX")
@@ -184,4 +191,6 @@ func _delete_directory_recursive(path: String) -> bool:
 
 
 func _check(condition: bool, message: String) -> void:
-	assert(condition, message)
+	if not condition:
+		_failures += 1
+		push_error(message)
