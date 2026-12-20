@@ -21,12 +21,14 @@ def test_pie_context_actions_and_presentation() -> None:
     overlay = read("scripts/ui/pie_menu_overlay.gd")
     context = read("scripts/interaction/interaction_context.gd")
     assert "class_name InteractionContext" in context
-    assert "AppActionId.HUB_CREATE_BOARD" in catalog
-    assert "AppActionId.LIBRARY_IMPORT_RESOURCE" in catalog
-    assert "AppActionId.MODULES_INSTALL_PACKAGE" in catalog
-    assert "AppActionId.BOARD_CREATE_TEXT" in catalog
+    assert "static func actions_for_context(context: InteractionContext)" in catalog
+    assert "repository.context_spec(_surface_key(context.surface))" in catalog
+    assert "repository.action_spec(action_id)" in catalog
+    assert "_is_available(spec.availability_rule, context)" in catalog
+    assert "_resolve_action(repository, entry.action_id, context, entry.slot, 0)" in catalog
+    assert "candidate.load_definitions()" in catalog
     assert "const SLOT_COUNT: int = 8" in overlay
-    assert "NotLightL10n.text(action.label_key)" in overlay
+    assert "action.display_label()" in overlay
     assert "NotLightTheme.semantic_color" in overlay
 
 
