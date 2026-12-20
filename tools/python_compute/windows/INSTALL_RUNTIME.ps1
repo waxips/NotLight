@@ -17,7 +17,8 @@ $PythonDir = Join-Path $WindowsRoot "python"
 $ReadyMarker = Join-Path $WindowsRoot ".NOTLIGHT_COMPUTE_RUNTIME_READY.json"
 $CheckerPath = Join-Path $WindowsRoot "CHECK_RUNTIME.ps1"
 $TransactionId = [Guid]::NewGuid().ToString("N")
-$Temp = Join-Path $WindowsRoot (".setup-temp-" + $TransactionId)
+# Leave space for deep SymPy wheel paths on Windows PowerShell 5.1.
+$Temp = Join-Path $WindowsRoot (".setup-temp-" + $TransactionId.Substring(0, 16))
 $StagePythonDir = Join-Path $Temp "python"
 $BackupPythonDir = Join-Path $WindowsRoot (".python-backup-" + $TransactionId)
 $BackupMarker = Join-Path $Temp "ready-marker.backup.json"

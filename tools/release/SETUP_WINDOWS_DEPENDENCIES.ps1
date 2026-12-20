@@ -92,6 +92,11 @@ function Invoke-NotLightNative([string]$Exe, [string[]]$Arguments, [int]$Timeout
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($Arguments -contains '--headless') {
+        # Godot emits UTF-8 even when Windows PowerShell uses an OEM code page.
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    }
     foreach ($key in $EnvironmentOverrides.Keys) {
         $start.EnvironmentVariables[[string]$key] = [string]$EnvironmentOverrides[$key]
     }
@@ -117,7 +122,7 @@ function Test-NotLightVersion([string]$Exe, [string]$Argument, [string]$Pattern)
     } catch { Write-Warning "Probe failed: $Exe : $_"; return $false }
 }
 function Test-NotLightEir([string]$Root, [switch]$Exported, [string]$Platform = 'win64') {
-    $inventory = Get-Content -LiteralPath (Join-Path $Root 'THIRD_PARTY_COMPONENTS.json') -Raw | ConvertFrom-Json
+    $inventory = Get-Content -LiteralPath (Join-Path $Root 'THIRD_PARTY_COMPONENTS.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     $count = 0
     foreach ($component in $inventory.components) {
         if ($component.id -notin @('eirteam-ffmpeg-wrapper','eirteam-embedded-ffmpeg')) { continue }
@@ -134,9 +139,26 @@ function Test-NotLightEir([string]$Root, [switch]$Exported, [string]$Platform = 
     $expected = if ($Exported) { 7 } else { 8 }
     return ($count -eq $expected)
 }
+# File hashes extracted from the verified Windows provider archives.
+# Never run a version probe on an unverified public executable.
+function Test-NotLightPinnedFile([string]$Path) {
+    $expected = @{
+        'ffmpeg.exe' = '1326dde4c84ff1f96fe6b8916c5bed29e163e9b5dccf995f6f3db069d143ec5e'
+        'ffprobe.exe' = 'b49ccc7c6547b141ad5a2f6ec69cc04323d7133d7704d70b331b904c63eecb07'
+        'qpdf.exe' = '9b3cb39a097df278b34cc1074955960e52916e7a5720b5614041b45dac132ea3'
+        'qpdf30.dll' = 'b062982f97fcdc0c4985f840acb7115b93141143c78265a650d73bfdf7bbd739'
+        'typst.exe' = '081217a463adb006f8894b44227fe4b9c9e91fc85f5463d5948e8370db9bb31e'
+    }
+    $name = Split-Path -Leaf $Path
+    return ($expected.ContainsKey($name) -and (Test-Path -LiteralPath $Path -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $expected[$name])
+}
+
 function Test-NotLightFfmpeg([string]$Root) {
     $bin = Join-Path $Root 'tools\ffmpeg\windows\bin'
     if ($env:NOTLIGHT_LOCAL_BUILD -eq '1') { return ((Test-NotLightVersion (Join-Path $bin 'ffmpeg.exe') '-version' '(?im)^ffmpeg version\s+\S+') -and (Test-NotLightVersion (Join-Path $bin 'ffprobe.exe') '-version' '(?im)^ffprobe version\s+\S+')) }
+    if (-not (Test-NotLightPinnedFile (Join-Path $bin 'ffmpeg.exe')) -or
+        -not (Test-NotLightPinnedFile (Join-Path $bin 'ffprobe.exe'))) { return $false }
     return ((Test-NotLightVersion (Join-Path $bin 'ffmpeg.exe') '-version' '(?m)^ffmpeg version 8\.1\.2(?:\D|$)') -and
             (Test-NotLightVersion (Join-Path $bin 'ffprobe.exe') '-version' '(?m)^ffprobe version 8\.1\.2(?:\D|$)'))
 }
@@ -150,6 +172,7 @@ function Test-NotLightPoppler([string]$Root) {
 }
 function Test-NotLightTypst([string]$Root) {
     if ($env:NOTLIGHT_LOCAL_BUILD -eq '1') { return (Test-NotLightVersion (Join-Path $Root 'tools\typst\windows\typst.exe') '--version' '(?im)^typst\s+[0-9]+\.') }
+    if (-not (Test-NotLightPinnedFile (Join-Path $Root 'tools\typst\windows\typst.exe'))) { return $false }
     return (Test-NotLightVersion (Join-Path $Root 'tools\typst\windows\typst.exe') '--version' '(?m)^typst 0\.15\.1\b')
 }
 function Find-NotLightArchive([string]$Root, [string]$Name, [string]$Sha256) {
@@ -221,8 +244,29 @@ $RequiredFiles = @(
     "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json"
 )
 
+function Test-PopplerHashes {
+    $base = Join-Path $Root 'tools\poppler'
+    $count = 0
+    foreach ($line in (Get-Content -LiteralPath (Join-Path $Root 'POPPLER_SHA256SUMS.txt') -Encoding UTF8)) {
+        if ($line -notmatch '^([a-fA-F0-9]{64})  (windows/[^:]+)$' -or $line.Contains('..')) { throw 'Invalid Poppler manifest.' }
+        $file = Join-Path $base $Matches[2]
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Matches[1]) { return $false }
+        $count++
+    }
+    return ($count -eq 289)
+}
+
 function Test-RuntimeReady {
-    return ((Test-NotLightFiles $Root $RequiredFiles))
+    if (-not (Test-NotLightFiles $Root $RequiredFiles) -or -not (Test-NotLightEir $Root -Exported)) { return $false }
+    foreach ($relative in @('tools\ffmpeg\windows\bin\ffmpeg.exe','tools\ffmpeg\windows\bin\ffprobe.exe','tools\typst\windows\typst.exe','tools\qpdf\windows\bin\qpdf.exe','tools\qpdf\windows\bin\qpdf30.dll')) {
+        if (-not (Test-NotLightPinnedFile (Join-Path $Root $relative))) { return $false }
+    }
+    try {
+        $compute = Join-Path $Root 'tools\python_compute\windows'
+        $ready = Get-Content -LiteralPath (Join-Path $compute '.NOTLIGHT_COMPUTE_RUNTIME_READY.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($ready.schema -ne 'notlight.python-compute-runtime-ready' -or $ready.version -ne 1 -or $ready.lock_sha256 -ne (Get-FileHash -LiteralPath (Join-Path $compute 'COMPUTE_RUNTIME_LOCK.json') -Algorithm SHA256).Hash) { return $false }
+    } catch { return $false }
+    return (Test-PopplerHashes)
 }
 
 function Get-VerifiedArchive {
@@ -271,7 +315,7 @@ Write-Host ""
 Write-Host "NotLight first-run setup"
 Write-Host "------------------------"
 Write-Host "This one-time step downloads the pinned media, PDF, formula rendering and local math-compute components."
-Write-Host "Core pinned archives and model weights are SHA-256 checked. OCR wheels use the installer version lock."
+Write-Host "Required downloads are SHA-256 checked. Recognition is optional."
 Write-Host "An Internet connection is required for this first setup."
 Write-Host ""
 
@@ -283,6 +327,7 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) { throw "Bundled file missing: $relative. Extract the complete release ZIP again." }
     }
     $qpdf = Join-Path $Root "tools\qpdf\windows\bin\qpdf.exe"
+    if (-not (Test-NotLightPinnedFile $qpdf) -or -not (Test-NotLightPinnedFile (Join-Path $Root 'tools\qpdf\windows\bin\qpdf30.dll'))) { throw 'Bundled qpdf hash mismatch. Extract the complete verified ZIP again.' }
     try {
         $qpdfProcess = Invoke-NotLightNative $qpdf @("--version")
     } catch {
@@ -351,7 +396,7 @@ try {
 
 
     # Poppler 26.02.0 provider bundle. Keep only NotLight's audited closure.
-    if (Test-NotLightPoppler $Root) {
+    if ((Test-PopplerHashes) -and (Test-NotLightPoppler $Root)) {
         Write-Host "Reusing Poppler."
     } else {
         $PopplerUrl = "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip"
@@ -408,6 +453,10 @@ try {
         }
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $TargetShare) | Out-Null
         Copy-Item -LiteralPath $ProviderShare -Destination $TargetShare -Recurse -Force
+        # The provider ZIP lacks COPYING.gpl3. Use the same licensed copy
+        # and per-file manifest as the source installer.
+        Copy-Item -LiteralPath (Join-Path $Root 'THIRD_PARTY_LICENSES\Poppler-Data-GPL-3.0.txt') -Destination (Join-Path $TargetShare 'COPYING.gpl3') -Force
+        if (-not (Test-PopplerHashes)) { throw 'Installed Poppler files do not match the pinned manifest.' }
         Write-Host "Poppler 26.02.0-0 runtime installed."
     }
 
@@ -459,7 +508,7 @@ try {
                 }
             }
         )
-        throw "Setup finished downloads but required runtime files are still missing: $($Missing -join ', ')"
+        throw "Runtime verification failed. Missing files (if any): $($Missing -join ', ')"
     }
 
     $State = [ordered]@{
