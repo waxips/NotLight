@@ -41,17 +41,19 @@ jobs:
           persist-credentials: false
 
       - name: Check release version before expensive build
+        id: version
         shell: pwsh
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:REQUESTED_VERSION }
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:REQUESTED_VERSION }
           if ([string]::IsNullOrWhiteSpace($version)) { $version = "dev" }
           if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') { throw "Invalid version label" }
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq "tag") {
             $projectVersion = [regex]::Match((Get-Content project.godot -Raw), '(?m)^config/version="([^"\r\n]+)"').Groups[1].Value
-            if (-not $projectVersion -or $version -ne "v$projectVersion") { throw "Git tag must match project.godot config/version (v$projectVersion)" }
+            if (-not $projectVersion -or $version -cne "v$projectVersion") { throw "Git tag must match project.godot config/version (v$projectVersion)" }
           }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -77,11 +79,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Project check failed" }
           python -B tools/validate_release_compliance.py --public-release
           if ($LASTEXITCODE -ne 0) { throw "Release compliance check failed" }
-          Get-ChildItem -Path . -Recurse -Filter *.ps1 -File | ForEach-Object {
-            $tokens = $null; $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -gt 0) { throw "PowerShell parse error in $($_.FullName): $errors" }
-          }
+          # Windows PowerShell 5.1 also parses and runs the installers.
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\check_powershell_syntax.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell parse check failed" }
+          & .\tools\check_powershell_syntax.ps1
 
       - name: Exercise BAT and PowerShell build launchers
         shell: pwsh
@@ -131,17 +132,11 @@ jobs:
         id: package
         shell: pwsh
         env:
-          REQUESTED_VERSION: ${{ inputs.version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:REQUESTED_VERSION }
-          if ([string]::IsNullOrWhiteSpace($version)) { $version = "dev" }
-          if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') { throw "Invalid version label" }
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
-            $projectVersion = [regex]::Match((Get-Content project.godot -Raw), '(?m)^config/version="([^"\r\n]+)"').Groups[1].Value
-            if ($version -ne "v$projectVersion") { throw "Git tag must match project.godot config/version (v$projectVersion)" }
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\make_windows_bootstrap_release.ps1 -Version $version
+          $version = $env:PACKAGE_VERSION
+          & .\tools\make_windows_bootstrap_release.ps1 -Version $version
           if ($LASTEXITCODE -ne 0) { throw "Public package creation failed" }
           $zip = (Resolve-Path ".\release_out\NotLight-$version-windows-x86_64.zip").Path
           "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -156,7 +151,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           . (Join-Path (Get-Location).Path "tools\check_application_startup_windows.ps1")
-          $testDir = Join-Path $env:RUNNER_TEMP "NotLight public smoke test"
+          $testDir = Join-Path $env:RUNNER_TEMP "NL test"
+          if (Test-Path -LiteralPath $testDir) { throw "Expected a clean extraction directory" }
           $expected = ((Get-Content .\release_out\SHA256SUMS.txt -Raw).Trim() -split "\s+")[0]
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $env:PUBLIC_ZIP).Hash -ne $expected) { throw "Public ZIP hash mismatch" }
           Expand-Archive -LiteralPath $env:PUBLIC_ZIP -DestinationPath $testDir -Force
@@ -164,12 +160,17 @@ jobs:
           $sourcePackHash = (Get-FileHash -Algorithm SHA256 -LiteralPath .\dist\NotLight.pck).Hash
           $publicPackHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $package 'NotLight.pck')).Hash
           if ($sourcePackHash -ne $publicPackHash) { throw "Public ZIP changed the verified PCK" }
+          if ((Get-FileHash -LiteralPath (Join-Path $package 'NotLight.exe')).Hash -ne (Get-FileHash -LiteralPath '.\dist\NotLight.exe').Hash) { throw 'Public ZIP changed the verified EXE' }
+          $release = Get-Content -LiteralPath (Join-Path $package 'NOTLIGHT_RELEASE_MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($release.version -cne $env:PACKAGE_VERSION -or $release.source_commit -cne $env:GITHUB_SHA) { throw 'Wrong version or revision in public manifest' }
           python -B tools/validate_windows_bootstrap_release.py $package
           if ($LASTEXITCODE -ne 0) { throw "Extracted public ZIP validation failed" }
           Push-Location -LiteralPath $package
           try {
             cmd.exe /d /c START_NOTLIGHT.bat --setup-only
             if ($LASTEXITCODE -ne 0) { throw "First-run BAT failed" }
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\python_compute\windows\CHECK_RUNTIME.ps1
+            if ($LASTEXITCODE -ne 0) { throw "Public Math Compute runtime failed" }
             $optionalPaths = @('tools\runtimes\seshat','tools\paddle_formula\windows\python','tools\paddle_formula\windows\model','tools\toolchains\msys64')
             foreach ($path in $optionalPaths) { if (Test-Path -LiteralPath $path) { throw "Lean bootstrap installed optional runtime: $path" } }
             $marker = Get-Item -LiteralPath .notlight-runtime-v8.json
@@ -237,7 +238,7 @@ jobs:
           name: NotLight-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build-logs/
-            ${{ runner.temp }}/NotLight public smoke test/exported-smoke.log*
+            ${{ runner.temp }}/NL test/exported-smoke.log*
           if-no-files-found: ignore
           retention-days: 7
 
@@ -252,7 +253,7 @@ jobs:
           compression-level: 0
 
       - name: Publish GitHub Release for version tags
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -260,6 +261,12 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $zip = $env:PUBLIC_ZIP
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or -not $head) { throw "Cannot identify checkout" }
+          $target = gh api "repos/$env:GITHUB_REPOSITORY/commits/$tag" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $target -cne $head) { throw "Release tag no longer points at tested commit" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ((Get-Content .\release_out\SHA256SUMS.txt -Raw).Trim() -cne "$hash  $(Split-Path -Leaf $zip)") { throw 'Release checksum or ZIP name changed' }
           $notes = @"
           NotLight $tag
 
@@ -276,6 +283,6 @@ jobs:
           "@
           $notes | Set-Content -LiteralPath .\release-notes.txt -Encoding UTF8
           $releaseArgs = @("release", "create", $tag, $zip, ".\release_out\SHA256SUMS.txt", "--verify-tag", "--title", "NotLight $tag", "--notes-file", ".\release-notes.txt")
-          if ($tag -match '(?i)-(rc|alpha|beta|dev)') { $releaseArgs += "--prerelease" }
+          if ($tag -match '-') { $releaseArgs += "--prerelease" }
           gh @releaseArgs
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }

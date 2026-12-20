@@ -245,7 +245,16 @@ func prepare_external_modules(selected_directory: String) -> Dictionary:
 				_prepared_external_adopt_existing = false
 				return {"ok": true, "root": destination, "existing": true, "restart_required": true}
 	if destination_should_be_replaced and DirAccess.dir_exists_absolute(destination):
-		if not _delete_directory_recursive_absolute(destination):
+		# An initialized library can contain an empty hidden .staging folder.
+		# Remove only empty directories. Never erase unrelated files or a
+		# pending installation just because no installed modules were found.
+		var shell: DirAccess = DirAccess.open(destination)
+		if shell == null or shell.is_link(".staging"):
+			return {"ok": false, "error": NotLightL10n.text("settings.storage.prepare_modules_failed")}
+		if shell.dir_exists(".staging") and shell.remove(".staging") != OK:
+			return {"ok": false, "error": NotLightL10n.text("settings.storage.prepare_modules_failed")}
+		shell = null
+		if DirAccess.remove_absolute(destination) != OK:
 			return {"ok": false, "error": NotLightL10n.text("settings.storage.prepare_modules_failed")}
 	var token: String = AssetId.make_temporary_id("modules-stage")
 	var staging: String = parent.path_join(".notlight_modules_staging_%s" % token)
