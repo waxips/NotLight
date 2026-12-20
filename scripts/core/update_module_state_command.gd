@@ -2,6 +2,7 @@
 class_name UpdateModuleStateCommand
 extends BoardCommand
 
+var merge_enabled: bool = true
 var entity_id: int = 0
 var before_record: Dictionary = {}
 var after_record: Dictionary = {}
@@ -25,7 +26,7 @@ func undo(runtime: BoardRuntime) -> bool:
 
 
 func can_merge_with(other: BoardCommand) -> bool:
-	return other is UpdateModuleStateCommand and (other as UpdateModuleStateCommand).entity_id == entity_id and (other as UpdateModuleStateCommand).label == label
+	return merge_enabled and other is UpdateModuleStateCommand and (other as UpdateModuleStateCommand).merge_enabled and (other as UpdateModuleStateCommand).entity_id == entity_id and (other as UpdateModuleStateCommand).label == label
 
 
 func merge_from(other: BoardCommand) -> void:

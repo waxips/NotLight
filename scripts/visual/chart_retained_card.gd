@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+class_name NotLightChartRetainedCard
+extends NotLightVisualPaintCard
+
+var _chart_state: Dictionary = {}
+var _world_size: Vector2 = Vector2.ZERO
+var _density: float = 1.0
+var _palette: int = -1
+var redraw_requests: int = 0
+
+func update_chart(state: Dictionary, rect: Rect2, world_size: Vector2, angle: float, zoom_value: float, moving: bool, pass_id: int) -> void:
+	visible_pass=pass_id
+	var density: float=_density
+	if _chart_state.is_empty() or (not moving and (zoom_value>density*1.8 or zoom_value<density*0.6)):
+		density=clampf(pow(2.0,roundf(log(maxf(0.5,zoom_value))/log(2.0))),0.5,4.0)
+	var palette: int=NotLightTheme.palette_signature()
+	if not is_same(_chart_state,state) or not _world_size.is_equal_approx(world_size) or not is_equal_approx(density,_density) or palette!=_palette:
+		_chart_state=state; _world_size=world_size; _density=density; _palette=palette; redraw_requests+=1; queue_redraw()
+	position=rect.get_center()-(rect.size*0.5).rotated(angle); rotation=angle; scale=Vector2.ONE*(zoom_value/_density); show()
+
+func _draw() -> void:
+	if not _chart_state.is_empty(): NotLightChartRenderer.draw(self,Rect2(Vector2.ZERO,_world_size*_density),_chart_state)

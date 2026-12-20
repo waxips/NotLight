@@ -57,21 +57,27 @@ func begin(request_id: String, expression: InkExpression) -> bool:
 	if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_ROOT)) != OK:
 		return false
 	var suffix: String = "%s_%d" % [request_id, Time.get_ticks_msec()]
+	var bridge: String = SeshatRuntimeConfig.windows_bridge_path()
 	_input_path = CACHE_ROOT.path_join("ink_%s.scgink" % suffix)
 	_config_path = CACHE_ROOT.path_join("config_%s.txt" % suffix)
+	if not bridge.is_empty():
+		# The parent owns the transient ASCII-named input, including cancellation cleanup.
+		_input_path = _config.runtime_root.path_join(".notlight-ink-%d-%d.scgink" % [OS.get_process_id(), Time.get_ticks_usec()])
+		_config_path = ""
 	if not _write_text(_input_path, expression.to_scgink()):
 		_cleanup_files()
 		return false
-	if not _write_absolute_config(_config.config_path(), _config_path, _config.runtime_root):
-		_cleanup_files()
-		return false
-	var args: PackedStringArray = PackedStringArray([
-		"-c",
-		ProjectSettings.globalize_path(_config_path),
-		"-i",
-		ProjectSettings.globalize_path(_input_path),
-	])
-	if not _runner.start(_config.executable_path(), args, TIMEOUT_MSEC, OUTPUT_LIMIT_BYTES):
+	var executable: String = _config.executable_path()
+	var args: PackedStringArray
+	if not bridge.is_empty():
+		executable = OS.get_environment("SystemRoot").path_join("System32/WindowsPowerShell/v1.0/powershell.exe")
+		args = PackedStringArray(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", bridge, "-RuntimeRoot", _config.runtime_root, "-InputPath", ProjectSettings.globalize_path(_input_path)])
+	else:
+		if not _write_absolute_config(_config.config_path(), _config_path, _config.runtime_root):
+			_cleanup_files()
+			return false
+		args = PackedStringArray(["-c", ProjectSettings.globalize_path(_config_path), "-i", ProjectSettings.globalize_path(_input_path)])
+	if not _runner.start(executable, args, TIMEOUT_MSEC, OUTPUT_LIMIT_BYTES):
 		_cleanup_files()
 		return false
 	_active_request_id = request_id

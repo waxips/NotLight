@@ -4,6 +4,13 @@ extends Window
 
 signal import_requested(results: Array)
 signal cancel_requested
+signal board_import_requested(ids: PackedStringArray, board_only: bool)
+
+var _board_mode: bool = false
+var _board_assets: Array[Dictionary] = []
+var _board_only: Button
+var _board_all: Button
+var _context_row: HBoxContainer
 
 const DEFAULT_SIZE: Vector2i = Vector2i(900, 650)
 const MIN_DIALOG_SIZE: Vector2i = Vector2i(660, 470)
@@ -42,6 +49,10 @@ func _ready() -> void:
 
 
 func open_loading(folder_name: String, total_count: int) -> void:
+	_board_mode = false
+	_board_only.hide()
+	_board_all.hide()
+	_context_row.show()
 	_folder_name = folder_name
 	_total_count = maxi(0, total_count)
 	_loading = true
@@ -142,6 +153,7 @@ func _build_ui() -> void:
 	content.add_child(_helper)
 
 	var context_row: HBoxContainer = HBoxContainer.new()
+	_context_row = context_row
 	context_row.add_theme_constant_override("separation", 8)
 	content.add_child(context_row)
 	var folder_caption: Label = Label.new()
@@ -193,6 +205,16 @@ func _build_ui() -> void:
 	actions.alignment = BoxContainer.ALIGNMENT_END
 	actions.add_theme_constant_override("separation", 9)
 	content.add_child(actions)
+	_board_all = Button.new()
+	NotLightL10n.bind_text(_board_all, "exchange.board.import_select_all")
+	_board_all.pressed.connect(_select_all_board_resources)
+	actions.add_child(_board_all)
+	_board_all.hide()
+	_board_only = Button.new()
+	NotLightL10n.bind_text(_board_only, "exchange.board.import_without_new")
+	_board_only.pressed.connect(_submit_board_only)
+	actions.add_child(_board_only)
+	_board_only.hide()
 	var cancel_button: Button = Button.new()
 	cancel_button.theme_type_variation = "GhostButton"
 	cancel_button.custom_minimum_size = Vector2(112.0, 42.0)
@@ -205,6 +227,71 @@ func _build_ui() -> void:
 	_import_button.pressed.connect(_submit)
 	actions.add_child(_import_button)
 	_refresh_static_text()
+
+
+func open_board_plan(plan: Dictionary) -> void:
+	_board_mode = true
+	_loading = false
+	_results.clear()
+	_board_assets.clear()
+	for item: Dictionary in plan.get("assets", []): _board_assets.append(item)
+	_clear_rows()
+	_checks.clear()
+	_context_row.hide()
+	_progress_bar.hide()
+	_progress_label.text = str(plan.get("name", ""))
+	_board_only.show()
+	_board_all.show()
+	for item: Dictionary in _board_assets:
+		var panel: PanelContainer = PanelContainer.new()
+		panel.theme_type_variation = "AssetImportPanel"
+		_rows.add_child(panel)
+		var row: HBoxContainer = HBoxContainer.new()
+		panel.add_child(row)
+		var check: CheckBox = CheckBox.new()
+		check.button_pressed = true
+		check.disabled = not bool(item.get("selectable", false))
+		row.add_child(check)
+		_checks.append(check)
+		var name_label: Label = Label.new()
+		name_label.text = str(item.get("name", ""))
+		name_label.tooltip_text = name_label.text
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row.add_child(name_label)
+		var details: Label = Label.new()
+		details.text = AssetKinds.short_label(int(item.get("kind", AssetKinds.OTHER))) + " · " + _format_bytes(int(item.get("byte_size", 0)))
+		if check.disabled: details.text += " · " + NotLightL10n.text("exchange.board.import_reused")
+		elif bool(item.get("repair", false)): details.text += " · " + NotLightL10n.text("library.preflight.status.repair")
+		row.add_child(details)
+		check.toggled.connect(func(_on: bool) -> void: _refresh_board_summary())
+	_refresh_static_text()
+	_refresh_board_summary()
+	popup_centered_clamped(DEFAULT_SIZE, PARENT_SIZE_RATIO)
+
+
+func _select_all_board_resources() -> void:
+	for check: CheckBox in _checks:
+		if not check.disabled: check.set_pressed_no_signal(true)
+	_refresh_board_summary()
+
+
+func _submit_board_only() -> void:
+	# Explicit board-only action: no packaged resources, even reusable ones.
+	hide()
+	board_import_requested.emit(PackedStringArray(), true)
+
+
+func _refresh_board_summary() -> void:
+	var selected: int = 0
+	var total: int = 0
+	for check: CheckBox in _checks:
+		if not check.disabled:
+			total += 1
+			if check.button_pressed: selected += 1
+	_summary_label.text = NotLightL10n.text("exchange.board.import_selection", {"selected": selected, "total": total})
+	_import_button.text = NotLightL10n.text("exchange.board.import_confirm")
+	_import_button.disabled = false
 
 
 func _rebuild_rows() -> void:
@@ -294,6 +381,10 @@ func _on_candidate_toggled(_pressed: bool, _index: int) -> void:
 func _refresh_static_text() -> void:
 	if _heading == null:
 		return
+	if _board_mode:
+		NotLightL10n.bind_text(_heading, "exchange.board.import_review")
+		NotLightL10n.bind_text(_helper, "exchange.board.import_review_help")
+		return
 	NotLightL10n.bind_text(_heading, "library.preflight.title")
 	_folder_label.text = _folder_name if not _folder_name.strip_edges().is_empty() else NotLightL10n.text("library.folder.none")
 	if _loading:
@@ -330,6 +421,14 @@ func _refresh_summary() -> void:
 
 
 func _submit() -> void:
+	if _board_mode:
+		var approved: PackedStringArray = []
+		for i: int in range(_checks.size()):
+			if not _checks[i].disabled and _checks[i].button_pressed:
+				approved.append(str(_board_assets[i]["id"]))
+		hide()
+		board_import_requested.emit(approved, false)
+		return
 	if _loading:
 		return
 	var selected: Array[ImportCandidateResult] = []
@@ -346,7 +445,7 @@ func _submit() -> void:
 
 
 func _request_close() -> void:
-	if _loading:
+	if _loading or _board_mode:
 		cancel_requested.emit()
 	_loading = false
 	hide()
@@ -356,6 +455,7 @@ func _clear_rows() -> void:
 	if _rows == null:
 		return
 	for child: Node in _rows.get_children():
+		_rows.remove_child(child)
 		child.queue_free()
 
 
@@ -385,6 +485,9 @@ func _format_duration(seconds: float) -> String:
 func _on_locale_changed(_locale: String) -> void:
 	NotLightL10n.refresh_tree(self)
 	_refresh_static_text()
+	if _board_mode:
+		_refresh_board_summary()
+		return
 	if not _loading and not _results.is_empty():
 		_rebuild_rows()
 		_refresh_summary()

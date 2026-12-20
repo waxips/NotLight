@@ -2,6 +2,8 @@
 class_name TransformEntitiesCommand
 extends BoardCommand
 
+var before_routes: Dictionary = {}
+var after_routes: Dictionary = {}
 var entity_ids: PackedInt64Array = PackedInt64Array()
 var before_bounds: Array[Rect2] = []
 var after_bounds: Array[Rect2] = []
@@ -26,11 +28,11 @@ func _init(
 
 
 func execute(runtime: BoardRuntime) -> bool:
-	return _apply(runtime, after_bounds, after_rotations)
+	return _apply(runtime, after_bounds, after_rotations, after_routes)
 
 
 func undo(runtime: BoardRuntime) -> bool:
-	return _apply(runtime, before_bounds, before_rotations)
+	return _apply(runtime, before_bounds, before_rotations, before_routes)
 
 
 func can_merge_with(newer_command: BoardCommand) -> bool:
@@ -46,14 +48,18 @@ func merge_from(newer_command: BoardCommand) -> void:
 	var newer: TransformEntitiesCommand = newer_command as TransformEntitiesCommand
 	after_bounds = newer.after_bounds.duplicate()
 	after_rotations = newer.after_rotations.duplicate()
+	after_routes = newer.after_routes.duplicate(true)
 
 
-func _apply(runtime: BoardRuntime, bounds_values: Array[Rect2], rotations: PackedFloat32Array) -> bool:
+func _apply(runtime: BoardRuntime, bounds_values: Array[Rect2], rotations: PackedFloat32Array, routes: Dictionary) -> bool:
 	if runtime == null or entity_ids.size() != bounds_values.size() or rotations.size() != entity_ids.size():
 		return false
 	for index: int in range(entity_ids.size()):
 		var entity_id: int = int(entity_ids[index])
 		if not runtime.model.contains(entity_id):
+			return false
+	for link: Variant in routes:
+		if not runtime.model.connectors.contains(int(link)):
 			return false
 	runtime.begin_change_batch()
 	for index: int in range(entity_ids.size()):
@@ -61,6 +67,7 @@ func _apply(runtime: BoardRuntime, bounds_values: Array[Rect2], rotations: Packe
 		if not runtime.set_entity_transform(entity_id, bounds_values[index], float(rotations[index])):
 			runtime.end_change_batch()
 			return false
+	BoardGroupStore.apply_routes(runtime, routes)
 	runtime.end_change_batch()
 	return true
 

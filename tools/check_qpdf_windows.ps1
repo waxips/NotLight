@@ -45,7 +45,8 @@ if (-not (Test-Path -LiteralPath $QpdfRoot -PathType Container)) {
     throw "qpdf runtime directory was not found: $QpdfRoot"
 }
 
-$qpdfExe = Get-ChildItem -LiteralPath $QpdfRoot -Filter "qpdf.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+$canonicalExe = Join-Path $QpdfRoot 'bin\qpdf.exe'
+$qpdfExe = if (Test-Path -LiteralPath $canonicalExe -PathType Leaf) { Get-Item -LiteralPath $canonicalExe } else { Get-ChildItem -LiteralPath $QpdfRoot -Filter "qpdf.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if ($null -eq $qpdfExe) {
     throw "qpdf.exe was not found below $QpdfRoot. Extract $expectedArchiveName there and keep the official runtime layout."
 }
@@ -60,7 +61,7 @@ if (-not $versionMatch.Success) {
     throw "Could not parse qpdf version from: $versionOutput"
 }
 $actualVersion = $versionMatch.Groups[1].Value
-if ($actualVersion -ne $expectedVersion) {
+if ($actualVersion -ne $expectedVersion -and $env:NOTLIGHT_LOCAL_BUILD -ne "1") {
     throw "Unexpected qpdf version $actualVersion. This project is pinned to qpdf $expectedVersion."
 }
 

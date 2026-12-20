@@ -1,0 +1,9 @@
+# NotLight 0.3 — v40_69 Spatial Alignment
+
+- Restore the v40_67 vertical brush palette; leave the v40_68 horizontal selected-stroke toolbar intact.
+- Embedded Board context tools follow the NativeBoardView selection anchor, flip above the selection near the lower edge, hide offscreen and during existing camera/input suppression, and scroll horizontally only when necessary. The local canvas does not resize.
+- The alignment button in the zoom panel toggles automatic snapping/guide display, persists in application settings, and defaults to on for existing settings. Alt bypasses snapping while dragging. Explicit alignment commands remain available independently.
+- Multi-selection context tools on both board types provide six edge/center alignment operations and two equal-gap distribution operations. A complete group counts as one unit. Partial groups, locked or invisible selections, and connectors selected directly are rejected. At least two units are needed to align and three to distribute. If items overlap and their total size exceeds the selected span, distribution uses zero gaps and expands the span.
+- Existing transform commands provide atomic undo/redo; equal endpoint movement translates internal manual connector bends, unequal movement preserves bends in world space.
+- Guides use rotated AABBs and a local spatial-index query, 6-screen-pixel snapping tolerance and a 180-screen-pixel search margin. Extreme zoom below 12%, selections larger than 2400 screen pixels in either direction, and queries exceeding 384 candidates skip snapping. No new per-object nodes or board schema changes. The first implementation does not snap during resizing or show equal-gap annotations while dragging.
+- Godot smoke tests cover selection-following geometry and alignment operations. Actual Godot compilation and visual behavior require running Godot 4.4.1.

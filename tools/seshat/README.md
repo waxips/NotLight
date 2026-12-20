@@ -1,4 +1,4 @@
-# Optional Seshat runtime for Handwritten Open LaTeX
+# Local Seshat runtime for Handwritten Open LaTeX
 
 NotLight's experimental Handwritten Open LaTeX capability uses **Seshat** as a removable local recognition provider. Seshat is open-source GPL-3.0 software and recognizes online handwriting from stroke sequences into LaTeX. NotLight itself serializes `InkExpression` exclusively as **SCGINK**. Upstream also supports InkML input through Xerces-C, but the NotLight Windows runtime intentionally omits that unused input adapter so the local build does not depend on Xerces at all. The recognition model, bundled RNNLIB, grammar/config data and SCGINK parser remain Seshat's implementation.
 
@@ -6,7 +6,7 @@ Upstream project: https://github.com/falvaro/seshat
 
 ## Windows: automatic local setup
 
-From the NotLight source/archive root, run:
+Public Windows packages install Seshat automatically when the user double-clicks `START_NOTLIGHT.bat`. It downloads the pinned source and builds locally without further prompts. Re-running setup reuses a smoke-tested runtime. For source development or repair, from the NotLight source/archive root run:
 
 ```text
 INSTALL_SESHAT_WINDOWS.bat
@@ -91,10 +91,6 @@ NotLight expects:
     SymRec/...
 ```
 
-The adapter writes transient SCGINK input and an absolute-path copy of `Config/CONFIG`, launches Seshat locally, reads LaTeX from stdout, then deletes request files. No handwriting data is uploaded.
+On Windows the local recognition bridge uses relative CONFIG paths and sets the process working directory to the runtime folder. This allows spaces and Unicode in the package path without changing Seshat's parser. The legacy non-Windows path still uses absolute CONFIG rewriting and requires a root without whitespace. No handwriting data is uploaded.
 
-### Important path constraint
-
-Choose a runtime root **without whitespace**. Upstream Seshat reads CONFIG resource paths using whitespace-delimited fields, so a path such as `C:/Program Files/...` cannot be represented reliably. The installer defaults to no-space paths inside the current NotLight checkout and NotLight validates the same constraint before recognition.
-
-The Seshat runtime remains optional and external to NotLight's durable Formula/Board data. Removing `scripts/handwriting/`, the provider/action registration and the local runtime does not require migrating existing Formula resources.
+MSYS2 itself needs a short ASCII real path without spaces. The automatic `ensure_windows.ps1` uses the existing project-local compiler when the project path is suitable; otherwise it creates a private temporary NTFS workspace, builds there and smoke-tests the runtime after copying it to the actual package path. Automatic MSYS2 setup requires a verified provider SHA-256 (detached hash or GitHub asset digest) or a valid Authenticode signature. The temporary workspace is removed after the attempt; if that alternate-path build fails it may need to download the compiler again. The diagnostic log is retained. The final runtime remains separate from durable Formula/Board data.

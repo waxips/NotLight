@@ -214,6 +214,25 @@ func _test_resource_library(base_abs: String) -> void:
 				no_resource_library.call("mark_prepared_external_library_activated")
 				var no_resource_cleanup: Node = AssetLibraryServiceScript.new()
 				root.add_child(no_resource_cleanup)
+				# A changed graph sidecar must prevent cleanup before any data is deleted.
+				var graph_path: String = no_resource_target.path_join("resource_graph_layout.json")
+				var graph_original: PackedByteArray = FileAccess.get_file_as_bytes(graph_path)
+				var graph_file: FileAccess = FileAccess.open(graph_path, FileAccess.WRITE)
+				if graph_file == null:
+					_fail("could not write graph mismatch fixture")
+				else:
+					graph_file.store_string("changed graph fixture")
+					graph_file.close()
+					if bool(no_resource_cleanup.call("cleanup_migrated_library_source", no_resource_source, no_resource_target, no_resource_proof)):
+						_fail("cleanup accepted changed graph metadata")
+					if not FileAccess.file_exists(no_resource_source.path_join("catalog.json")):
+						_fail("cleanup deleted source before verifying graph metadata")
+					graph_file = FileAccess.open(graph_path, FileAccess.WRITE)
+					if graph_file == null:
+						_fail("could not restore graph fixture")
+					else:
+						graph_file.store_buffer(graph_original)
+						graph_file.close()
 				if not bool(no_resource_cleanup.call("cleanup_migrated_library_source", no_resource_source, no_resource_target, no_resource_proof)):
 					_fail("zero-resource library source cleanup rejected a verified migration")
 				no_resource_cleanup.queue_free()

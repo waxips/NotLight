@@ -13,7 +13,7 @@ echo   tools\.notlight-setup-temp - temporary setup/build files (removed when se
 echo Nothing is installed through winget and no MSYS2/Seshat payload is intentionally placed on C:.
 echo Recommended free space on the NotLight drive during the one-time build: about 3 GB.
 echo.
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\seshat\install_windows.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\seshat\install_windows.ps1" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 if not "%EXIT_CODE%"=="0" (

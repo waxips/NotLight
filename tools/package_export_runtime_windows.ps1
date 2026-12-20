@@ -112,7 +112,7 @@ $qpdfDest = Join-Path $BuildDir "tools\qpdf\windows\bin"
 if (Test-Path -LiteralPath $qpdfDest) { Remove-Item -LiteralPath $qpdfDest -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $qpdfDest | Out-Null
 Copy-RequiredFile (Join-Path $qpdfSource "qpdf.exe") (Join-Path $qpdfDest "qpdf.exe")
-Copy-RequiredFile (Join-Path $qpdfSource "qpdf30.dll") (Join-Path $qpdfDest "qpdf30.dll")
+if ($env:NOTLIGHT_LOCAL_BUILD -ne "1") { Copy-RequiredFile (Join-Path $qpdfSource "qpdf30.dll") (Join-Path $qpdfDest "qpdf30.dll") } else { Get-ChildItem -LiteralPath $qpdfSource -File -Filter "*.dll" | Where-Object { $_.Name -notmatch "^(concrt140|msvcp140|vcruntime140).*\.dll$" } | Copy-Item -Destination $qpdfDest }
 
 # Typst binary + offline MiTeX package.
 Copy-CleanDirectory (Join-Path $projectRoot "tools\typst\windows") (Join-Path $BuildDir "tools\typst\windows")
@@ -145,6 +145,15 @@ foreach ($name in @("INSTALL_COMPUTE_RUNTIME.bat", "INSTALL_RUNTIME.ps1", "CHECK
     Copy-RequiredFile (Join-Path $computeSetupSource $name) (Join-Path $computeSetupDest $name)
 }
 
+# Only the Seshat source-build installer and local recognition bridge are
+# distributable here. The runtime itself is installed on demand.
+foreach ($name in @("README.md", "install_windows.ps1", "ensure_windows.ps1", "runtime_windows.ps1", "run_windows.ps1")) {
+    Copy-RequiredFile (Join-Path $projectRoot "tools\seshat\$name") (Join-Path $BuildDir "tools\seshat\$name")
+}
+
+# Recognition runtimes are never copied by the default finalizer.
+Copy-RequiredFile (Join-Path $projectRoot "tools\optional_features_windows.ps1") (Join-Path $BuildDir "tools\optional_features_windows.ps1")
+
 # Legal/provenance files are copied beside the application.
 foreach ($name in @("LICENSE", "COPYRIGHT", "README.md", "THIRD_PARTY_NOTICES.md", "CORRESPONDING_SOURCE.md", "RELEASE_COMPLIANCE.md", "THIRD_PARTY_COMPONENTS.json")) {
     $source = Join-Path $projectRoot $name
@@ -172,6 +181,11 @@ foreach ($item in $provenance) {
         Copy-Item -LiteralPath $source -Destination (Join-Path $BuildDir $item.Destination) -Force
     }
 }
+
+$localPoppler = Join-Path $projectRoot 'tools\poppler\windows\.notlight-local-poppler'
+$localMarker = Join-Path $BuildDir '.notlight-local-poppler'
+if (Test-Path -LiteralPath $localPoppler) { Copy-Item -LiteralPath $localPoppler -Destination $localMarker -Force }
+else { Remove-Item -LiteralPath $localMarker -Force -ErrorAction SilentlyContinue }
 
 $manifest = [ordered]@{
     schema = "notlight.export-runtime-manifest"
@@ -201,12 +215,11 @@ if (-not (Test-Path -LiteralPath $checker -PathType Leaf)) {
 
 Write-Host ""
 Write-Host "Runtime files copied. Running real smoke tests from the exported folder..."
-& $checker -BuildDir $BuildDir
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $checker -BuildDir $BuildDir
 if ($LASTEXITCODE -ne 0) {
     throw "Exported runtime smoke test failed with exit code $LASTEXITCODE"
 }
 
 Write-Host ""
-Write-Host "SUCCESS. The dist folder is ready."
-Write-Host "Run: $ExportedExe"
-Write-Host "For distribution, archive the whole folder, not only the EXE."
+Write-Host "Runtime packaging and sidecar checks passed: $BuildDir"
+Write-Host "The calling build must still verify application startup before publishing dist."

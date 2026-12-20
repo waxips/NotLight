@@ -1,27 +1,106 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends SceneTree
 
-const TEST_ROOT: String = "user://notlight_portable_package_smoke"
+var _test_root: String = ""
+var _failures: int = 0
 
 
 func _initialize() -> void:
-	_delete_directory_recursive(TEST_ROOT)
-	_check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEST_ROOT)) == OK, "portable smoke root setup failed")
+	call_deferred("_run")
+
+
+func _run() -> void:
+	if not NotLightL10n.initialize():
+		push_error("Portable smoke localization initialization failed")
+		quit(1)
+		return
+	_test_root = "user://notlight_portable_package_smoke_%d_%d" % [Time.get_ticks_msec(), randi()]
+	if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_test_root)) != OK:
+		push_error("Portable smoke root setup failed")
+		quit(1)
+		return
 	_test_stream_container_roundtrip()
 	_test_blob_store_repairs_corrupt_content_addressed_file()
-	_delete_directory_recursive(TEST_ROOT)
+	_test_multimedia_board_catalog()
+	if not _delete_directory_recursive(_test_root):
+		_failures += 1
+		push_error("Portable smoke cleanup failed")
+	if _failures > 0:
+		quit(1)
+		return
 	print("NotLight portable package and blob-integrity smoke test passed.")
 	quit(0)
 
 
+func _test_multimedia_board_catalog() -> void:
+	var repo: BoardRepository = BoardRepository.new()
+	var library: AssetLibraryService = AssetLibraryService.new()
+	var service: NotLightPortablePackageService = NotLightPortablePackageService.new()
+	root.add_child(repo)
+	root.add_child(library)
+	root.add_child(service)
+	var board_root: String = _test_root.path_join("boards_root")
+	_check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(board_root)) == OK, "board root setup failed")
+	_check(repo.setup(board_root), "repository setup failed")
+	_check(library.setup(repo, _test_root.path_join("library")), "library setup failed")
+	service.configure(repo, library)
+	var package_path: String = "res://examples/NotLight_Waves_and_Sound_Lab_UK.notlight-board"
+	var review: Dictionary = service.get_board_import_plan(package_path)
+	_check(bool(review.get("ok", false)), "board preflight failed")
+	_check(library.list_assets().is_empty(), "preflight mutated catalog")
+	var token: String = str(review.get("manifest_token", ""))
+	_check(not token.is_empty(), "missing manifest token")
+	var bad: Dictionary = service.import_board(package_path, PackedStringArray(), "wrong")
+	_check(not bool(bad.get("ok", false)), "changed manifest token accepted")
+	var board_only: Dictionary = service.import_board(package_path, PackedStringArray(), token, true)
+	_check(bool(board_only.get("ok", false)), "board-only import failed")
+	_check(library.list_assets().is_empty(), "board-only imported assets")
+	var only_document: Dictionary = repo.load_board(str(board_only.get("board_id", ""))).get("document", {})
+	_check(not only_document.is_empty() and BoardDocumentSchema.collect_asset_references(only_document).is_empty(), "board-only retained asset references")
+	var selected: PackedStringArray = []
+	for row: Dictionary in review.get("assets", []):
+		if int(row["kind"]) == AssetKinds.AUDIO: selected.append(str(row["id"]))
+	var partial: Dictionary = service.import_board(package_path, selected, token)
+	_check(bool(partial.get("ok", false)) and int(partial.get("assets_added", 0)) == 1, "selective import failed")
+	_check(int(partial.get("assets_omitted", 0)) == 4 and library.list_assets().size() == 1, "selective import wrote unwanted resources")
+	var partial_document: Dictionary = repo.load_board(str(partial.get("board_id", ""))).get("document", {})
+	_check(BoardDocumentSchema.collect_asset_references(partial_document).size() == 1, "selective import reference mismatch")
+	var result: Dictionary = service.import_board(package_path)
+	_check(bool(result.get("ok", false)), "multimedia import failed: %s" % str(result))
+	_check(int(result.get("assets_added", 0)) == 4, "expected four additional catalog records")
+	for kind: int in [AssetKinds.IMAGE, AssetKinds.VIDEO, AssetKinds.AUDIO, AssetKinds.PDF, AssetKinds.NOTE]:
+		var records: Array[Dictionary] = library.list_assets("", kind)
+		_check(records.size() == 1, "missing catalog kind %s" % kind)
+		var record: Dictionary = records[0]
+		var path: String = library.resolve_asset_path(str(record.get("id", "")))
+		_check(FileAccess.get_sha256(path) == str(record.get("hash_sha256", "")), "catalog blob mismatch")
+		_check(int(record.get("imported_at_unix", 0)) >= int(Time.get_unix_time_from_system()) - 120, "stale import timestamp")
+	var repeated: Dictionary = service.import_board(package_path)
+	_check(bool(repeated.get("ok", false)), "repeat import failed")
+	_check(int(repeated.get("assets_reused", 0)) == 5, "repeat import must reuse all five records")
+	_check(library.list_assets().size() == 5, "repeat import duplicated resources")
+	var optics_path: String = "res://examples/NotLight_Optics_Colour_Lab_UK.notlight-board"
+	var optics_plan: Dictionary = service.get_board_import_plan(optics_path)
+	var optics: Dictionary = service.import_board(optics_path, PackedStringArray(), str(optics_plan.get("manifest_token", "")), true)
+	_check(bool(optics.get("ok", false)), "optics board-only import failed")
+	var optics_doc: Dictionary = repo.load_board(str(optics.get("board_id", ""))).get("document", {})
+	_check(BoardDocumentSchema.collect_asset_references(optics_doc).is_empty(), "rich image reference survived omission")
+	var repeated_only: Dictionary = service.import_board(package_path, PackedStringArray(), token, true)
+	_check(bool(repeated_only.get("ok", false)) and int(repeated_only.get("assets_omitted", 0)) == 5, "board-only must omit reused resources too")
+	_check(library.list_assets().size() == 5, "board-only changed existing catalog")
+	service.free()
+	library.free()
+	repo.free()
+
+
 func _test_stream_container_roundtrip() -> void:
-	var first_path: String = TEST_ROOT.path_join("first.bin")
-	var second_path: String = TEST_ROOT.path_join("second.bin")
+	var first_path: String = _test_root.path_join("first.bin")
+	var second_path: String = _test_root.path_join("second.bin")
 	var first_bytes: PackedByteArray = "portable payload alpha".to_utf8_buffer()
 	var second_bytes: PackedByteArray = "portable payload beta".to_utf8_buffer()
 	_write_bytes(first_path, first_bytes)
 	_write_bytes(second_path, second_bytes)
-	var package_path: String = TEST_ROOT.path_join("roundtrip.notlight-library")
+	var package_path: String = _test_root.path_join("roundtrip.notlight-library")
 	var manifest: Dictionary = {
 		"package_type": NotLightPortablePackageFormat.PACKAGE_TYPE_LIBRARY,
 		"library": {
@@ -43,7 +122,7 @@ func _test_stream_container_roundtrip() -> void:
 	var payloads: Array = inspected.get("payloads", []) as Array
 	_check(payloads.size() == 2, "portable package payload count mismatch")
 
-	var staging: String = TEST_ROOT.path_join("staging")
+	var staging: String = _test_root.path_join("staging")
 	var materialized: Dictionary = NotLightPortablePackageFormat.materialize_payloads(inspected, {"beta": true}, staging)
 	_check(bool(materialized.get("ok", false)), "portable package materialization failed")
 	var files: Dictionary = materialized.get("files", {}) as Dictionary
@@ -52,28 +131,28 @@ func _test_stream_container_roundtrip() -> void:
 	_check(FileAccess.get_sha256(staged_beta) == FileAccess.get_sha256(second_path), "materialized payload hash mismatch")
 	NotLightPortablePackageFormat.cleanup_directory(staging)
 
-	var empty_package_path: String = TEST_ROOT.path_join("empty.notlight-library")
+	var empty_package_path: String = _test_root.path_join("empty.notlight-library")
 	var empty_written: Dictionary = NotLightPortablePackageFormat.write_package(empty_package_path, manifest, [])
 	_check(bool(empty_written.get("ok", false)), "empty portable package write failed")
 	var empty_inspected: Dictionary = NotLightPortablePackageFormat.inspect(empty_package_path)
 	_check(bool(empty_inspected.get("ok", false)), "empty portable package inspect failed")
 	_check((empty_inspected.get("payloads", []) as Array).is_empty(), "empty portable package unexpectedly contains payloads")
 
-	var manifest_corrupted_path: String = TEST_ROOT.path_join("manifest_corrupted.notlight-library")
+	var manifest_corrupted_path: String = _test_root.path_join("manifest_corrupted.notlight-library")
 	var manifest_corrupted_bytes: PackedByteArray = FileAccess.get_file_as_bytes(package_path)
 	_check(manifest_corrupted_bytes.size() > NotLightPortablePackageFormat.FIXED_HEADER_BYTES, "portable package is too small for manifest corruption test")
 	manifest_corrupted_bytes[NotLightPortablePackageFormat.FIXED_HEADER_BYTES] = int(manifest_corrupted_bytes[NotLightPortablePackageFormat.FIXED_HEADER_BYTES]) ^ 0x01
 	_write_bytes(manifest_corrupted_path, manifest_corrupted_bytes)
 	_check(not bool(NotLightPortablePackageFormat.inspect(manifest_corrupted_path).get("ok", false)), "corrupted manifest escaped SHA-256 verification")
 
-	var truncated_path: String = TEST_ROOT.path_join("truncated.notlight-library")
+	var truncated_path: String = _test_root.path_join("truncated.notlight-library")
 	var truncated_bytes: PackedByteArray = FileAccess.get_file_as_bytes(package_path)
 	_check(truncated_bytes.size() > 1, "portable package is too small for truncation test")
 	truncated_bytes.resize(truncated_bytes.size() - 1)
 	_write_bytes(truncated_path, truncated_bytes)
 	_check(not bool(NotLightPortablePackageFormat.inspect(truncated_path).get("ok", false)), "truncated payload escaped package length verification")
 
-	var corrupted_path: String = TEST_ROOT.path_join("corrupted.notlight-library")
+	var corrupted_path: String = _test_root.path_join("corrupted.notlight-library")
 	var package_bytes: PackedByteArray = FileAccess.get_file_as_bytes(package_path)
 	_check(not package_bytes.is_empty(), "portable package bytes unexpectedly empty")
 	package_bytes[package_bytes.size() - 1] = int(package_bytes[package_bytes.size() - 1]) ^ 0x01
@@ -83,17 +162,17 @@ func _test_stream_container_roundtrip() -> void:
 	var corrupted_materialization: Dictionary = NotLightPortablePackageFormat.materialize_payloads(
 		corrupted_info,
 		{"alpha": true},
-		TEST_ROOT.path_join("corrupted_staging")
+		_test_root.path_join("corrupted_staging")
 	)
 	_check(not bool(corrupted_materialization.get("ok", false)), "corrupted unrequested payload escaped checksum verification")
-	NotLightPortablePackageFormat.cleanup_directory(TEST_ROOT.path_join("corrupted_staging"))
+	NotLightPortablePackageFormat.cleanup_directory(_test_root.path_join("corrupted_staging"))
 
 	var self_overwrite: Dictionary = NotLightPortablePackageFormat.write_package(first_path, manifest, payload_sources)
 	_check(not bool(self_overwrite.get("ok", false)), "portable exporter accepted destination equal to a payload source")
 
 
 func _test_blob_store_repairs_corrupt_content_addressed_file() -> void:
-	var store_root: String = TEST_ROOT.path_join("blob_store")
+	var store_root: String = _test_root.path_join("blob_store")
 	var store: AssetBlobStore = AssetBlobStore.new()
 	_check(store.setup(store_root), "blob store setup failed")
 	var payload: PackedByteArray = "known-good-content-addressed-payload".to_utf8_buffer()
@@ -154,4 +233,7 @@ func _delete_directory_recursive(path: String) -> bool:
 
 
 func _check(condition: bool, message: String) -> void:
+	if not condition:
+		_failures += 1
+		push_error(message)
 	assert(condition, message)

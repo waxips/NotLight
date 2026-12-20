@@ -19,6 +19,10 @@ Thumbs.db
 /tools/ffmpeg/windows/bin/ffprobe.exe
 /tools/poppler/windows/
 /tools/typst/windows/typst.exe
+/tools/qpdf/windows/bin/
+/tools/typst/packages/local/
+godot-export-templates.zip
+release-notes.txt
 
 # Formula OCR downloads an application-local CPython/Paddle runtime and model.
 /tools/paddle_formula/windows/python/
@@ -52,3 +56,40 @@ Godot_v*-stable_export_templates.tpz
 /tools/python_compute/windows/python/
 /tools/python_compute/windows/.NOTLIGHT_COMPUTE_RUNTIME_READY.json
 /tools/python_compute/windows/.setup-temp-*/
+
+# Local build tooling and original provider archives.
+/tools/godot/
+/Godot/
+/Godot*.exe
+/.notlight-downloads/
+/tools/downloads/
+/sha512-sums.txt
+/SHA512-SUMS.txt
+/eirteam-ffmpeg-*.zip
+/ffmpeg-*-essentials_build.zip
+/Release-26.02.0-0.zip
+/qpdf-*-msvc64.zip
+/typst-x86_64-pc-windows-msvc.zip
+/mitex-0.2.7.tar.gz
+/notlight-poppler-*/
+/tools/python_compute/windows/.python-backup-*/
+/tools/ffmpeg/**/*.zip
+/addons/ffmpeg/*.zip
+/tools/poppler/*.zip
+/tools/qpdf/**/*.zip
+/tools/typst/**/*.zip
+/tools/typst/**/*.tar.gz
+
+/.notlight-build-stage-*/
+/.notlight-dist-backup-*/
+/tools/poppler/.notlight-backup-*/
+
+# Local diagnostics and first-run marker
+/build-logs/
+/build.log
+/build-check.log
+/environment.txt
+/.notlight-runtime-v7.json
+
+/.notlight-runtime-v8.json
+/tools/optional_jobs/

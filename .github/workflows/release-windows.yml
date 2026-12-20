@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version label for a test build (for example v0.1.0-rc1)"
+        description: "Version label for a test build (for example v0.3.0)"
         required: false
         default: "dev"
+      test_optional_recognition:
+        description: "Also download, smoke-test and remove optional OCR/Seshat (slow)"
+        type: boolean
+        required: false
+        default: false
   push:
     tags:
       - "v*"
@@ -14,10 +19,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: notlight-windows-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 180
     env:
       GODOT_VERSION: "4.4.1"
       GODOT_TAG: "4.4.1-stable"
@@ -27,6 +36,21 @@ jobs:
     steps:
       - name: Check out exact source revision
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check release version before expensive build
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:REQUESTED_VERSION }
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "dev" }
+          if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') { throw "Invalid version label" }
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $projectVersion = [regex]::Match((Get-Content project.godot -Raw), '(?m)^config/version="([^"\r\n]+)"').Groups[1].Value
+            if (-not $projectVersion -or $version -ne "v$projectVersion") { throw "Git tag must match project.godot config/version (v$projectVersion)" }
+          }
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -37,91 +61,184 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+          python -m pip install pytest sympy==1.14.0 mpmath==1.3.0
+          if ($LASTEXITCODE -ne 0) { throw "Test dependency installation failed" }
 
       - name: Run source tests and release hygiene checks
         shell: pwsh
         run: |
           python -B -m pytest -q -p no:cacheprovider
-          python tools/validate_localization.py
-          python tools/validate_project.py
-          python tools/validate_release_compliance.py
+          if ($LASTEXITCODE -ne 0) { throw "Python tests failed" }
+          python -B tools/validate_localization.py
+          if ($LASTEXITCODE -ne 0) { throw "Localization check failed" }
+          python -B tools/validate_project.py
+          if ($LASTEXITCODE -ne 0) { throw "Project check failed" }
+          python -B tools/validate_release_compliance.py --public-release
+          if ($LASTEXITCODE -ne 0) { throw "Release compliance check failed" }
+          Get-ChildItem -Path . -Recurse -Filter *.ps1 -File | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { throw "PowerShell parse error in $($_.FullName): $errors" }
+          }
+
+      - name: Exercise BAT and PowerShell build launchers
+        shell: pwsh
+        run: |
+          cmd.exe /d /c BUILD_WINDOWS.bat -LauncherCheck
+          if ($LASTEXITCODE -ne 0) { throw "BAT build launcher failed" }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\BUILD_WINDOWS.ps1 -LauncherCheck
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell build launcher failed" }
+
+      - name: Regression-test Godot Mono and native version resolver
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_godot_resolver_windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Godot resolver regression test failed" }
 
       - name: Restore pinned NotLight runtime dependencies
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup_windows_dependencies.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup_windows_dependencies.ps1 -SkipOcr -SkipCompute
+          if ($LASTEXITCODE -ne 0) { throw "Source dependency setup failed" }
 
-      - name: Download and verify official Godot 4.4.1 editor/templates
+      - name: Verify installed source dependencies can be reused offline
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_TAG"
-          $editorName = "Godot_v$env:GODOT_TAG" + "_win64.exe.zip"
-          $templatesName = "Godot_v$env:GODOT_TAG" + "_export_templates.tpz"
-          Invoke-WebRequest "$base/SHA512-SUMS.txt" -OutFile godot-SHA512-SUMS.txt
-          Invoke-WebRequest "$base/$editorName" -OutFile $editorName
-          Invoke-WebRequest "$base/$templatesName" -OutFile $templatesName
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup_windows_dependencies.ps1 -SkipOcr -SkipCompute -Offline
+          if ($LASTEXITCODE -ne 0) { throw "Offline dependency reuse failed" }
 
-          function Verify-GodotAsset([string]$FileName) {
-            $line = Get-Content .\godot-SHA512-SUMS.txt | Where-Object { $_ -match [regex]::Escape($FileName) + '$' } | Select-Object -First 1
-            if ($null -eq $line) { throw "Official SHA512-SUMS.txt has no entry for $FileName" }
-            $expected = ($line -split '\s+')[0].ToLowerInvariant()
-            $actual = (Get-FileHash -Algorithm SHA512 -LiteralPath $FileName).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) { throw "Godot SHA-512 mismatch for $FileName" }
-            Write-Host "Verified $FileName"
-          }
-          Verify-GodotAsset $editorName
-          Verify-GodotAsset $templatesName
-
-          New-Item -ItemType Directory -Force -Path .godot-ci | Out-Null
-          Expand-Archive -LiteralPath $editorName -DestinationPath .godot-ci -Force
-          $godotConsole = Get-ChildItem .godot-ci -Filter "Godot_v*-stable_win64_console.exe" -File -Recurse | Select-Object -First 1
-          $godotGui = Get-ChildItem .godot-ci -Filter "Godot_v*-stable_win64.exe" -File -Recurse | Select-Object -First 1
-          if ($null -ne $godotConsole) {
-            $godotExe = $godotConsole.FullName
-          } elseif ($null -ne $godotGui) {
-            $godotExe = $godotGui.FullName
-          } else {
-            throw "Godot editor executable not found after extraction."
-          }
-          Write-Host "Godot CLI executable: $godotExe"
-          "GODOT_EXE=$godotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-          $templateRoot = Join-Path $env:APPDATA "Godot\export_templates\$env:GODOT_TEMPLATE_DIR"
-          $templateTemp = Join-Path (Get-Location) ".godot-template-unpack"
-          if (Test-Path $templateTemp) { Remove-Item $templateTemp -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $templateTemp | Out-Null
-          # PowerShell Expand-Archive only accepts .zip extensions even though Godot's .tpz is a ZIP archive.
-          $templatesZip = Join-Path (Get-Location) "godot-export-templates.zip"
-          Copy-Item -LiteralPath $templatesName -Destination $templatesZip -Force
-          Expand-Archive -LiteralPath $templatesZip -DestinationPath $templateTemp -Force
-          $sourceTemplates = Join-Path $templateTemp "templates"
-          if (-not (Test-Path $sourceTemplates)) { throw "Godot template archive layout is unexpected." }
-          if (Test-Path $templateRoot) { Remove-Item $templateRoot -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $templateRoot) | Out-Null
-          Copy-Item -LiteralPath $sourceTemplates -Destination $templateRoot -Recurse -Force
+      - name: Regression-test Poppler local and pinned reuse
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test_poppler_reuse_windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Poppler reuse regression test failed" }
 
       - name: Build and smoke-test full local Windows export
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -Godot "$env:GODOT_EXE"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -SkipDependencySetup -PinnedDependencies
+          if ($LASTEXITCODE -ne 0) { throw "Windows export failed" }
+
+      - name: Verify installed Godot and templates can be reused offline
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\resolve_godot_windows.ps1 -Offline -StandardOnly
+          if ($LASTEXITCODE -ne 0) { throw "Offline Godot reuse failed" }
 
       - name: Create public bootstrap ZIP
         id: package
         shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $version = "${{ github.ref_name }}"
-          } else {
-            $version = "${{ inputs.version }}"
-          }
+          $ErrorActionPreference = "Stop"
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { $env:REQUESTED_VERSION }
           if ([string]::IsNullOrWhiteSpace($version)) { $version = "dev" }
+          if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') { throw "Invalid version label" }
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $projectVersion = [regex]::Match((Get-Content project.godot -Raw), '(?m)^config/version="([^"\r\n]+)"').Groups[1].Value
+            if ($version -ne "v$projectVersion") { throw "Git tag must match project.godot config/version (v$projectVersion)" }
+          }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\make_windows_bootstrap_release.ps1 -Version $version
-          $zip = (Get-ChildItem .\release_out\NotLight-*-windows-x86_64.zip | Select-Object -First 1).FullName
-          if ([string]::IsNullOrWhiteSpace($zip)) { throw "Release ZIP was not created." }
+          if ($LASTEXITCODE -ne 0) { throw "Public package creation failed" }
+          $zip = (Resolve-Path ".\release_out\NotLight-$version-windows-x86_64.zip").Path
           "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Test actual public ZIP and first-run BAT
+        shell: pwsh
+        env:
+          PUBLIC_ZIP: ${{ steps.package.outputs.zip }}
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+          TEST_OPTIONAL_RECOGNITION: ${{ inputs.test_optional_recognition }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . (Join-Path (Get-Location).Path "tools\check_application_startup_windows.ps1")
+          $testDir = Join-Path $env:RUNNER_TEMP "NotLight public smoke test"
+          $expected = ((Get-Content .\release_out\SHA256SUMS.txt -Raw).Trim() -split "\s+")[0]
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $env:PUBLIC_ZIP).Hash -ne $expected) { throw "Public ZIP hash mismatch" }
+          Expand-Archive -LiteralPath $env:PUBLIC_ZIP -DestinationPath $testDir -Force
+          $package = Join-Path $testDir "NotLight-$env:PACKAGE_VERSION-windows-x86_64"
+          $sourcePackHash = (Get-FileHash -Algorithm SHA256 -LiteralPath .\dist\NotLight.pck).Hash
+          $publicPackHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $package 'NotLight.pck')).Hash
+          if ($sourcePackHash -ne $publicPackHash) { throw "Public ZIP changed the verified PCK" }
+          python -B tools/validate_windows_bootstrap_release.py $package
+          if ($LASTEXITCODE -ne 0) { throw "Extracted public ZIP validation failed" }
+          Push-Location -LiteralPath $package
+          try {
+            cmd.exe /d /c START_NOTLIGHT.bat --setup-only
+            if ($LASTEXITCODE -ne 0) { throw "First-run BAT failed" }
+            $optionalPaths = @('tools\runtimes\seshat','tools\paddle_formula\windows\python','tools\paddle_formula\windows\model','tools\toolchains\msys64')
+            foreach ($path in $optionalPaths) { if (Test-Path -LiteralPath $path) { throw "Lean bootstrap installed optional runtime: $path" } }
+            $marker = Get-Item -LiteralPath .notlight-runtime-v8.json
+            $stamp = $marker.LastWriteTimeUtc
+            cmd.exe /d /c START_NOTLIGHT.bat --setup-only
+            if ($LASTEXITCODE -ne 0) { throw "Second-run BAT failed" }
+            if ((Get-Item -LiteralPath .notlight-runtime-v8.json).LastWriteTimeUtc -ne $stamp) { throw "Second launch unnecessarily reinstalled dependencies" }
+            # Recovery after interruption: lose only the bootstrap marker; retain verified files.
+            $media = Get-Item -LiteralPath tools\ffmpeg\windows\bin\ffmpeg.exe
+            $mediaStamp = $media.LastWriteTimeUtc
+            Remove-Item -LiteralPath .notlight-runtime-v8.json -Force
+            cmd.exe /d /c START_NOTLIGHT.bat --setup-only
+            if ($LASTEXITCODE -ne 0) { throw "Bootstrap marker recovery failed" }
+            if ((Get-Item -LiteralPath $media.FullName).LastWriteTimeUtc -ne $mediaStamp) { throw "Bootstrap unnecessarily replaced FFmpeg" }
+            foreach ($path in $optionalPaths) { if (Test-Path -LiteralPath $path) { throw "Bootstrap marker recovery installed optional runtime: $path" } }
+            # Exercise safe removal on small fixture directories even on lean CI.
+            foreach ($path in @('tools\paddle_formula\windows\cache','tools\runtimes\seshat')) {
+              New-Item -ItemType Directory -Force -Path $path | Out-Null
+              Set-Content -LiteralPath (Join-Path $path 'fixture.txt') -Value 'test only'
+            }
+            $worker = Join-Path $package 'tools\optional_features_windows.ps1'
+            foreach ($id in @('ocr','seshat')) {
+              & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Tool $id -Operation remove
+              if ($LASTEXITCODE -ne 0) { throw "Optional removal fixture failed: $id" }
+            }
+            if (Test-Path -LiteralPath 'tools\paddle_formula\windows\cache') { throw 'OCR removal left its local cache' }
+            if (Test-Path -LiteralPath 'tools\runtimes\seshat') { throw 'Seshat removal left its runtime' }
+            if (-not (Test-Path -LiteralPath 'tools\python_compute\windows\python\python.exe')) { throw 'Optional removal damaged Math Compute' }
+            if ($env:TEST_OPTIONAL_RECOGNITION -eq 'true') {
+              foreach ($id in @('ocr','seshat')) {
+                & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Tool $id -Operation install
+                if ($LASTEXITCODE -ne 0) { Get-Content "tools\optional_jobs\$id.log" -Tail 30; throw "Optional installation failed: $id" }
+              }
+              . (Join-Path $package 'tools\seshat\runtime_windows.ps1')
+              $seshat = Join-Path $package 'tools\runtimes\seshat'
+              if (-not (Test-NotLightSeshatRuntime $seshat)) { throw 'Public Seshat recognition failed' }
+              $ink = Join-Path $seshat 'SampleMathExps\exp.scgink'
+              $bridge = Join-Path $package 'tools\seshat\run_windows.ps1'
+              $latex = @(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $bridge -RuntimeRoot $seshat -InputPath $ink)
+              if ($LASTEXITCODE -ne 0 -or (($latex[-1] -replace '\s','') -notin @('(x+y)^{2}','(y+x)^{2}'))) { throw 'Seshat Windows bridge failed' }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $package 'tools\seshat\ensure_windows.ps1') -Offline
+              if ($LASTEXITCODE -ne 0) { throw 'Seshat offline reuse failed' }
+              & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $package 'tools\paddle_formula\windows\CHECK_RUNTIME.ps1')
+              if ($LASTEXITCODE -ne 0) { throw 'Paddle real inference smoke test failed' }
+              foreach ($id in @('ocr','seshat')) {
+                & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Tool $id -Operation remove
+                if ($LASTEXITCODE -ne 0) { throw "Optional removal failed: $id" }
+              }
+            }
+            cmd.exe /d /c START_NOTLIGHT.bat --setup-only
+            if ($LASTEXITCODE -ne 0) { throw 'Base bootstrap failed after optional removal' }
+            foreach ($path in $optionalPaths) { if (Test-Path -LiteralPath $path) { throw "Bootstrap reinstalled removed recognition: $path" } }
+            $log = Join-Path $testDir "exported-smoke.log"
+            Invoke-NotLightApplicationStartup -Executable (Join-Path $package 'NotLight.exe') -WorkingDirectory $package -LogPath $log -Label 'Public ZIP NotLight startup'
+          } finally { Pop-Location }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\measure_windows_size.ps1 -Root $package
+          if ($LASTEXITCODE -ne 0) { throw "Size report failed" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\check_export_runtime_windows.ps1 -BuildDir $package
+          if ($LASTEXITCODE -ne 0) { throw "Restored public runtime smoke test failed" }
+
+      - name: Upload build diagnostics (including failed exports)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: NotLight-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build-logs/
+            ${{ runner.temp }}/NotLight public smoke test/exported-smoke.log*
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v6
@@ -131,15 +248,17 @@ jobs:
             ${{ steps.package.outputs.zip }}
             release_out/SHA256SUMS.txt
           if-no-files-found: error
+          compression-level: 0
 
       - name: Publish GitHub Release for version tags
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLIC_ZIP: ${{ steps.package.outputs.zip }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $zip = "${{ steps.package.outputs.zip }}"
+          $tag = $env:GITHUB_REF_NAME
+          $zip = $env:PUBLIC_ZIP
           $notes = @"
           NotLight $tag
 
@@ -150,9 +269,12 @@ jobs:
           2. Extract the whole ZIP.
           3. Double-click START_NOTLIGHT.bat.
 
-          On the first start, NotLight downloads pinned third-party media/PDF/formula runtimes directly from their upstream providers and verifies the downloaded archives. See README_WINDOWS.txt inside the ZIP for details.
+          On the first start, NotLight downloads pinned third-party media/PDF/formula runtimes directly from their upstream providers and verifies the downloaded archives. Paddle OCR and Seshat handwriting are optional; install or remove them in Settings > Additional features. See README_WINDOWS.txt inside the ZIP for details.
 
           Source code for this exact release is the $tag tag in this repository.
           "@
           $notes | Set-Content -LiteralPath .\release-notes.txt -Encoding UTF8
-          gh release create $tag $zip .\release_out\SHA256SUMS.txt --title "NotLight $tag" --notes-file .\release-notes.txt
+          $releaseArgs = @("release", "create", $tag, $zip, ".\release_out\SHA256SUMS.txt", "--verify-tag", "--title", "NotLight $tag", "--notes-file", ".\release-notes.txt")
+          if ($tag -match '(?i)-(rc|alpha|beta|dev)') { $releaseArgs += "--prerelease" }
+          gh @releaseArgs
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release publication failed" }

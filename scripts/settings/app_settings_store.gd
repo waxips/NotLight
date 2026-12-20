@@ -71,7 +71,7 @@ const INTERACTIVE_BROADCAST_INTERVAL_SECONDS: float = 1.0 / 60.0
 const DEFAULT_BOARD_ROOT: String = "user://notlight"
 const DEFAULT_LIBRARY_ROOT: String = "user://notlight/library"
 const DEFAULT_MODULE_ROOT: String = "user://notlight/modules"
-const DEFAULT_LOCALE: String = "ru"
+const DEFAULT_LOCALE: String = "en"
 const DEFAULT_AUDIO_MASTER_VOLUME: float = 1.0
 const DEFAULT_BACKGROUND_MUSIC_VOLUME: float = 0.32
 const DEFAULT_PIE_SUBMENU_DWELL_MS: int = 120
@@ -161,7 +161,7 @@ const MAX_CONNECTOR_CLOSEUP_ZOOM: float = 8.0
 const MIN_CONNECTOR_CURVE_PIXEL_STEP: float = 2.0
 const MAX_CONNECTOR_CURVE_PIXEL_STEP: float = 24.0
 
-var input_mode: InputMode = InputMode.TRACKPAD
+var input_mode: InputMode = InputMode.MOUSE
 var camera_sensitivity: float = DEFAULT_CAMERA_SENSITIVITY
 var zoom_sensitivity: float = DEFAULT_ZOOM_SENSITIVITY
 var camera_speed: float = DEFAULT_CAMERA_SPEED
@@ -187,6 +187,7 @@ var show_gpu: bool = false
 var show_vram: bool = false
 var show_battery: bool = false
 var show_tool_hints: bool = true
+var spatial_alignment_enabled: bool = true
 var monitor_interval_seconds: float = 1.0
 var developer_diagnostics_enabled: bool = false
 var prefer_maximum_fps: bool = false
@@ -294,7 +295,8 @@ func setup() -> bool:
 		return save()
 	var loaded_version: int = int(loaded.get("schema_version", 1))
 	_apply_dictionary(_migrate_settings_dictionary(loaded))
-	if loaded_version < SETTINGS_SCHEMA_VERSION and not save():
+	var stale_track: bool = not str(loaded.get("background_music_track", "")).strip_edges().is_empty() and background_music_track.is_empty()
+	if (loaded_version < SETTINGS_SCHEMA_VERSION or stale_track) and not save():
 		return false
 	settings_changed.emit(get_snapshot())
 	return true
@@ -451,6 +453,7 @@ func get_snapshot() -> Dictionary:
 		"show_vram": show_vram,
 		"show_battery": show_battery,
 		"show_tool_hints": show_tool_hints,
+		"spatial_alignment_enabled": spatial_alignment_enabled,
 		"monitor_interval_seconds": monitor_interval_seconds,
 		"developer_diagnostics_enabled": developer_diagnostics_enabled,
 		"prefer_maximum_fps": prefer_maximum_fps,
@@ -685,24 +688,40 @@ func apply_render_policy(policy: BoardRenderPolicy) -> void:
 	policy.max_texture_memory_mb = int(budget.get("texture_cache_mb", 512))
 	match get_effective_drawing_quality():
 		DrawingQuality.ECO:
+			policy.stroke_lod_full_zoom = 1.18
+			policy.stroke_lod_medium_zoom = 0.6
+			policy.stroke_lod_low_zoom = 0.24
+			policy.stroke_lod_detail = 0.7
 			policy.stroke_smoothing_steps = 2
 			policy.stroke_input_spacing_scale = 1.35
 			policy.spray_density = 0.48
 			policy.max_spray_particles_per_stroke = 700
 			policy.spray_preview_particles = 55
 		DrawingQuality.BALANCED:
+			policy.stroke_lod_full_zoom = 0.96
+			policy.stroke_lod_medium_zoom = 0.48
+			policy.stroke_lod_low_zoom = 0.18
+			policy.stroke_lod_detail = 1.0
 			policy.stroke_smoothing_steps = 3
 			policy.stroke_input_spacing_scale = 1.0
 			policy.spray_density = 0.72
 			policy.max_spray_particles_per_stroke = 1200
 			policy.spray_preview_particles = 80
 		DrawingQuality.HIGH:
+			policy.stroke_lod_full_zoom = 0.9
+			policy.stroke_lod_medium_zoom = 0.43
+			policy.stroke_lod_low_zoom = 0.16
+			policy.stroke_lod_detail = 1.2
 			policy.stroke_smoothing_steps = 4
 			policy.stroke_input_spacing_scale = 0.78
 			policy.spray_density = 0.95
 			policy.max_spray_particles_per_stroke = 1900
 			policy.spray_preview_particles = 110
 		DrawingQuality.ULTRA:
+			policy.stroke_lod_full_zoom = 0.76
+			policy.stroke_lod_medium_zoom = 0.36
+			policy.stroke_lod_low_zoom = 0.13
+			policy.stroke_lod_detail = 1.45
 			policy.stroke_smoothing_steps = 5
 			policy.stroke_input_spacing_scale = 0.62
 			policy.spray_density = 1.20
@@ -1566,7 +1585,7 @@ func delete_user_drawing_preset(preset_id: String) -> bool:
 	_commit_change()
 	return true
 
-func reset_defaults(save_changes: bool = true, preserve_performance: bool = false) -> void:
+func reset_defaults(save_changes: bool = true, preserve_performance: bool = false, apply_locale: bool = true) -> void:
 	var preserved_board_root: String = board_root
 	var preserved_library_root: String = library_root
 	var preserved_module_root: String = module_root
@@ -1586,7 +1605,7 @@ func reset_defaults(save_changes: bool = true, preserve_performance: bool = fals
 	var preserved_prefer_maximum_fps: bool = prefer_maximum_fps
 	var preserved_palette_presets: Dictionary = user_palette_presets.duplicate(true)
 	var preserved_drawing_presets: Dictionary = user_drawing_presets.duplicate(true)
-	input_mode = InputMode.TRACKPAD
+	input_mode = InputMode.MOUSE
 	camera_sensitivity = DEFAULT_CAMERA_SENSITIVITY
 	zoom_sensitivity = DEFAULT_ZOOM_SENSITIVITY
 	camera_speed = DEFAULT_CAMERA_SPEED
@@ -1609,6 +1628,7 @@ func reset_defaults(save_changes: bool = true, preserve_performance: bool = fals
 	show_vram = false
 	show_battery = false
 	show_tool_hints = true
+	spatial_alignment_enabled = true
 	monitor_interval_seconds = 1.0
 	developer_diagnostics_enabled = false
 	prefer_maximum_fps = false
@@ -1680,9 +1700,52 @@ func reset_defaults(save_changes: bool = true, preserve_performance: bool = fals
 	pending_storage_cleanup = preserved_pending_storage_cleanup if save_changes else {}
 	compression_cpu_mode = CompressionCpuMode.ECO
 	auto_optimize_video = false
-	NotLightL10n.set_locale(locale)
+	if apply_locale:
+		NotLightL10n.set_locale(locale)
 	if save_changes:
 		_commit_change()
+
+
+# Reset only explicit settings belonging to the current UI section. Storage roots,
+# saved presets, consent, recent boards and unrelated preferences remain intact.
+func reset_section(section: String, allow_performance: bool = true) -> void:
+	var keys: PackedStringArray = PackedStringArray()
+	match section:
+		"controls":
+			keys = PackedStringArray(["input_mode", "camera_sensitivity", "zoom_sensitivity", "camera_speed"])
+		"interface":
+			keys = PackedStringArray(["window_mode", "palette_id", "custom_palette", "grid_intensity", "show_tool_hints"])
+		"language":
+			keys = PackedStringArray(["locale"])
+		"audio":
+			keys = PackedStringArray(["audio_master_enabled", "audio_master_volume", "background_music_enabled", "background_music_volume", "background_music_track", "background_music_asset_id"])
+		"feel":
+			keys = PackedStringArray(["interaction_feel", "pie_reactivity", "pie_submenu_dwell_ms", "pie_submenu_preference", "pie_submenu_gap", "pie_submenu_float", "pie_submenu_spring", "pie_submenu_damping", "pie_cell_light_outline", "pie_selection_mode", "pie_center_on_screen"])
+		"performance":
+			if allow_performance:
+				keys = PackedStringArray(["performance_profile", "prefer_maximum_fps"])
+		"storage":
+			keys = PackedStringArray(["compression_cpu_mode", "auto_optimize_video"])
+		"developer":
+			keys = PackedStringArray(["developer_diagnostics_enabled"])
+		_:
+			return
+	# Monitoring toggles are on the Performance page, even when tuning is locked.
+	if section == "performance":
+		keys.append_array(PackedStringArray(["show_fps", "show_ram", "show_cpu", "show_gpu", "show_vram", "show_battery", "monitor_interval_seconds"]))
+	var current: Dictionary = get_snapshot()
+	var defaults: AppSettingsStore = AppSettingsStore.new()
+	defaults.reset_defaults(false, false, false)
+	var baseline: Dictionary = defaults.get_snapshot()
+	defaults.free()
+	if section == "performance" and allow_performance:
+		for key: Variant in baseline:
+			if str(key).begins_with("custom_") and str(key) != "custom_palette":
+				keys.append(str(key))
+	for key: String in keys:
+		current[key] = baseline[key]
+	_apply_dictionary(current)
+	_commit_change()
 
 
 func save() -> bool:
@@ -1943,7 +2006,7 @@ func _on_save_timer_timeout() -> void:
 
 
 func _apply_dictionary(source: Dictionary) -> void:
-	var raw_mode: int = int(source.get("input_mode", int(InputMode.TRACKPAD)))
+	var raw_mode: int = int(source.get("input_mode", int(InputMode.MOUSE)))
 	input_mode = InputMode.TRACKPAD if raw_mode == int(InputMode.TRACKPAD) else InputMode.MOUSE
 	camera_sensitivity = clampf(float(source.get("camera_sensitivity", DEFAULT_CAMERA_SENSITIVITY)), 0.25, 3.0)
 	zoom_sensitivity = clampf(float(source.get("zoom_sensitivity", DEFAULT_ZOOM_SENSITIVITY)), 0.25, 3.0)
@@ -1983,6 +2046,7 @@ func _apply_dictionary(source: Dictionary) -> void:
 	show_vram = bool(source.get("show_vram", false))
 	show_battery = bool(source.get("show_battery", false))
 	show_tool_hints = bool(source.get("show_tool_hints", true))
+	spatial_alignment_enabled = bool(source.get("spatial_alignment_enabled", true))
 	monitor_interval_seconds = clampf(float(source.get("monitor_interval_seconds", 1.0)), 0.5, 5.0)
 	developer_diagnostics_enabled = bool(source.get("developer_diagnostics_enabled", false))
 	prefer_maximum_fps = bool(source.get("prefer_maximum_fps", false))
@@ -1995,10 +2059,14 @@ func _apply_dictionary(source: Dictionary) -> void:
 	audio_master_volume = clampf(float(source.get("audio_master_volume", DEFAULT_AUDIO_MASTER_VOLUME)), 0.0, 1.0)
 	background_music_enabled = bool(source.get("background_music_enabled", false))
 	background_music_volume = clampf(float(source.get("background_music_volume", DEFAULT_BACKGROUND_MUSIC_VOLUME)), 0.0, 1.0)
-	background_music_track = _sanitize_background_music_track(str(source.get("background_music_track", "")))
+	var requested_track: String = str(source.get("background_music_track", "")).strip_edges()
+	background_music_track = _sanitize_background_music_track(requested_track)
 	background_music_asset_id = _sanitize_asset_id(str(source.get("background_music_asset_id", "")))
 	if not background_music_asset_id.is_empty():
 		background_music_track = ""
+	elif not requested_track.is_empty() and background_music_track.is_empty():
+		# A removed bundled resource must not silently start a different Library track.
+		background_music_enabled = false
 	interaction_feel = _interaction_feel_from_int(int(source.get("interaction_feel", int(InteractionFeel.JUICE))))
 	pie_reactivity = clampf(float(source.get("pie_reactivity", DEFAULT_PIE_REACTIVITY)), MIN_PIE_REACTIVITY, MAX_PIE_REACTIVITY)
 	pie_submenu_dwell_ms = clampi(int(source.get("pie_submenu_dwell_ms", DEFAULT_PIE_SUBMENU_DWELL_MS)), MIN_PIE_SUBMENU_DWELL_MS, MAX_PIE_SUBMENU_DWELL_MS)
@@ -2107,6 +2175,8 @@ func _sanitize_background_music_track(value: String) -> String:
 		return ""
 	var extension: String = clean.get_extension().to_lower()
 	if not PackedStringArray(["ogg", "mp3", "wav"]).has(extension):
+		return ""
+	if not ResourceLoader.exists(clean, "AudioStream"):
 		return ""
 	return clean
 
@@ -2427,3 +2497,9 @@ func _ensure_directory(path: String) -> bool:
 func _fail(message: String) -> void:
 	_last_error = message
 	push_error(message)
+
+
+func set_spatial_alignment_enabled(value: bool) -> void:
+	if spatial_alignment_enabled == value: return
+	spatial_alignment_enabled = value
+	_commit_change()

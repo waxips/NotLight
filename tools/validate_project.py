@@ -1773,7 +1773,7 @@ def validate() -> list[str]:
             fail(f"Stage 7.2 scalable Asset Library UI contract is missing: {required_term}", failures)
 
     hub_text = (ROOT / "scripts/ui/hub_screen.gd").read_text(encoding="utf-8")
-    for required_term in ("BOARD_PAGE_SIZE: int = 120", "_boards_load_more_button", "_load_more_boards", "ScrollContainer.new()"):
+    for required_term in ("BOARD_PAGE_SIZE: int = 24", "_boards_load_more_button", "_previous_board_page", "_load_more_boards", "ScrollContainer.new()"):
         if required_term not in hub_text:
             fail(f"Stage 7.2 scalable board-list UI contract is missing: {required_term}", failures)
 
@@ -1920,7 +1920,7 @@ def validate() -> list[str]:
 
     if "InspectorTextEdit" not in inspector_text or "InspectorTextEdit" not in theme_text:
         fail("Stage 8.2 Resource Inspector description field is not using the NotLight theme", failures)
-    for required_term in ("compact_row.clip_contents = true", "_search_edit.custom_minimum_size = Vector2(0.0, 42.0)", "_tag_filter.custom_minimum_size = Vector2(0.0, 42.0)"):
+    for required_term in ("compact_row.clip_contents = true", "_search_edit.custom_minimum_size = Vector2(0.0, 34.0)", "_tag_filter.custom_minimum_size = Vector2(0.0, 34.0)", "_kind_filter.fit_to_longest_item = false", "_tag_filter.fit_to_longest_item = false"):
         if required_term not in asset_view_text:
             fail(f"Stage 8.2 compact Resource Library overflow guard is missing: {required_term}", failures)
 
@@ -1974,9 +1974,13 @@ def validate() -> list[str]:
         fail("Stage 9 uses an invalid Godot 4.4 Variant serialization call signature", failures)
 
     stroke_renderer_text = (ROOT / "scripts/render/stroke_batch_renderer.gd").read_text(encoding="utf-8")
-    for required_term in ("class_name StrokeBatchRenderer", "max_visible_stroke_segments", "draw_polyline", "STYLE_HIGHLIGHTER", "STYLE_PENCIL", "STYLE_SPRAY", "MultiMesh", "draw_multimesh", "Geometry2D.offset_polyline", "max_spray_particles_per_stroke"):
+    for required_term in ("class_name StrokeBatchRenderer", "max_visible_stroke_segments", "draw_polyline", "STYLE_HIGHLIGHTER", "STYLE_PENCIL", "STYLE_SPRAY", "MultiMesh", "draw_multimesh", "NotLightTranslucentInk.draw", "max_spray_particles_per_stroke"):
         if required_term not in stroke_renderer_text:
             fail(f"Stage 9 stroke batch renderer contract is missing: {required_term}", failures)
+    ink_text = (ROOT / "scripts/render/translucent_ink.gd").read_text(encoding="utf-8")
+    for term in ("Geometry2D.offset_polyline", "func tessellate", "canvas_item_add_triangle_array", "MAX_SWEEP_WORK"):
+        if term not in ink_text:
+            fail(f"Translucent ink coverage contract missing: {term}", failures)
     if "var record: Dictionary = _spray_cache_record(entity_id)" in stroke_renderer_text[stroke_renderer_text.find("func _estimated_spray_cost"):stroke_renderer_text.find("func _prune_spray_cache")]:
         fail("Stage 9.2 spray budget estimation must not build a MultiMesh before deciding whether a stroke fits the frame budget", failures)
     if "Line2D.new()" in stroke_renderer_text or "Node2D.new()" in stroke_store_text:
@@ -1993,7 +1997,7 @@ def validate() -> list[str]:
     for required_term in ("drawing.presets", "save_user_drawing_preset", "eraser_radius"):
         if required_term not in drawing_palette_text and required_term not in settings_text:
             fail(f"Stage 9 drawing preset UX contract is missing: {required_term}", failures)
-    for required_term in ("HFlowContainer", "width_requested", "spray_spread_requested", "color_picker_requested"):
+    for required_term in ("HBoxContainer", "width_requested", "spray_spread_requested", "color_picker_requested"):
         if required_term not in stroke_toolbar_text:
             fail(f"Stage 9.2 stroke context toolbar contract is missing: {required_term}", failures)
     if "style_requested" in stroke_toolbar_text:
@@ -2113,7 +2117,7 @@ def validate() -> list[str]:
         "COVERAGE_RETENTION_AREA_RATIO",
         "_coverage_is_reusable",
         "_current_stroke_lod_level",
-        "STROKE_FULL_ENTER_ZOOM",
+        "stroke_lod_for_zoom_hysteretic",
         "_target_visible_world_rect",
         "get_developer_diagnostics_snapshot",
         "candidate_filter",
@@ -2425,7 +2429,8 @@ def validate() -> list[str]:
     flush_match = re.search(r"DIAGNOSTICS_FLUSH_INTERVAL_MSEC: int = (\d+)", telemetry_text)
     if flush_match is None or int(flush_match.group(1)) < 2000:
         fail("Diagnostics trace flushing must be infrequent enough not to distort performance captures", failures)
-    if '"board_name"' in board_screen_text or '"board_id"' in board_screen_text:
+    diagnostics_block = board_screen_text.split("func _developer_diagnostics_context()", 1)[-1].split("\nfunc ", 1)[0]
+    if '"board_name"' in diagnostics_block or '"board_id"' in diagnostics_block:
         fail("Shareable developer diagnostics context must not expose board names or board IDs", failures)
     for required_term in ("simplify_polyline", "simplify_polyline_fast", "_decimate_to_maximum"):
         if required_term not in stroke_geometry_text:
@@ -3512,8 +3517,10 @@ def main() -> int:
         if re.search(r"^[ \t]*(?:var\s+[^=]+?=\s*)?Geometry2D\.offset_polyline\(", highlighter_body, re.MULTILINE) \
                 or re.search(r"^[ \t]*[^#\n]*\.draw_colored_polygon\(", highlighter_body, re.MULTILINE):
             fail("highlighter still uses a filled polygon path that can fill closed loops", failures)
-        if "_draw_round_polyline" not in highlighter_body:
-            fail("highlighter is not rendered as an open stroke-only polyline", failures)
+        # v40_59 uses union coverage with explicit holes; bounded fallback is a polyline.
+        translucent = re.search(r"static func _draw_translucent_polyline\([^\n]+\n(?P<body>.*?)(?=\n\nstatic func )", stroke_renderer_text, re.DOTALL)
+        if "_draw_translucent_polyline" not in highlighter_body or translucent is None or "canvas.draw_polyline(points, color, width, true)" not in translucent.group("body") or "NotLightTranslucentInk.draw" not in translucent.group("body"):
+            fail("highlighter is not routed through bounded union coverage", failures)
 
     theme_text = (ROOT / "scripts/ui/notlight_theme.gd").read_text(encoding="utf-8")
     if 'theme_type_variation = "CompactRailTextButton"' not in board_screen_text_for_drawing:
@@ -3714,7 +3721,9 @@ def main() -> int:
     module_store_text = (ROOT / "scripts/core/module_store.gd").read_text(encoding="utf-8")
     for required_term in (
         'const MAX_STATE_BYTES: int = 524288',
-        'static func normalize_state(source: Dictionary) -> Dictionary:',
+        'static func normalize_state(source: Dictionary, max_bytes: int = MAX_STATE_BYTES) -> Dictionary:',
+        'const MAX_EMBEDDED_STATE_BYTES: int = 2097152',
+        'static func state_budget(module_id: String) -> int:',
         'static func _normalize_variant(',
         '"instance_state"',
         '"state_schema_version"',
@@ -4004,9 +4013,9 @@ def main() -> int:
             fail(f"Stage 10 board Module Library drawer UX is missing: {required_term}", failures)
     for required_term in (
         '_module_picker.set_anchors_preset(Control.PRESET_RIGHT_WIDE)',
-        'if should_open and _library_drawer_open:',
         '_set_library_drawer_open(false)',
-        '_module_picker_tween.tween_property',
+        '_close_other_workspace(_module_picker)',
+        '_begin_workspace_show(_module_picker, _module_picker.focus_context)',
     ):
         if required_term not in hub_screen_stage975 and required_term not in (ROOT / "scripts/ui/board_screen.gd").read_text(encoding="utf-8"):
             fail(f"Stage 10 mutually-exclusive module/resource drawer contract is missing: {required_term}", failures)
@@ -4019,7 +4028,7 @@ def main() -> int:
     for required_term in (
         '"module_dependencies": _module_dependencies_for_document(document)',
         'func _validate_board_module_records(document: Dictionary) -> String:',
-        'ModuleStore.normalize_state(state_value as Dictionary)',
+        'ModuleStore.normalize_state(state_value as Dictionary, ModuleStore.state_budget(module_id))',
         'func _validate_board_module_dependencies(board: Dictionary, document: Dictionary) -> String:',
         'var records: Array = content.get("module_objects", []) as Array',
     ):
@@ -4434,7 +4443,7 @@ def main() -> int:
         fail("Stage 11.2 About project dialog is missing", failures)
     else:
         project_about_text = project_about_path.read_text(encoding="utf-8")
-        for required_term in ('"about.title"', '"about.body"', '"about.footer"'):
+        for required_term in ('"about.title"', '"about.body"', '&"NoteRichText"'):
             if required_term not in project_about_text:
                 fail(f"Stage 11.2 About project dialog contract is missing: {required_term}", failures)
 

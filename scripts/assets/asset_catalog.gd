@@ -100,7 +100,7 @@ func apply_import_batch(folder_records: Array[Dictionary], asset_records: Array[
 	for source_folder: Dictionary in folder_records:
 		next_folders.append(_normalize_folder(source_folder))
 	for source_asset: Dictionary in asset_records:
-		next_assets.append(_normalize_asset(source_asset))
+		next_assets.push_front(_normalize_asset(source_asset))
 	var validation_error: String = _validate_full_state(next_assets, next_folders)
 	if not validation_error.is_empty():
 		_fail(validation_error)

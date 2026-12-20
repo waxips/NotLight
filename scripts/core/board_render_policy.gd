@@ -41,6 +41,10 @@ var max_visible_note_portals: int = 2400
 var max_visible_stroke_segments: int = 160000
 # Drawing quality is intentionally independent from object count. It controls
 # how densely pointer samples are retained and how much spray detail is built.
+var stroke_lod_full_zoom: float = 0.96
+var stroke_lod_medium_zoom: float = 0.48
+var stroke_lod_low_zoom: float = 0.18
+var stroke_lod_detail: float = 1.0
 var stroke_smoothing_steps: int = 3
 var stroke_input_spacing_scale: float = 1.0
 var spray_density: float = 0.85
@@ -68,6 +72,10 @@ func lod_for_zoom(zoom: float) -> LodLevel:
 
 func lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
 	return _lod_for_thresholds_hysteretic(zoom, previous_lod, 0.70, 0.28, 0.10)
+
+
+func stroke_lod_for_zoom_hysteretic(zoom: float, previous_lod: int) -> LodLevel:
+	return _lod_for_thresholds_hysteretic(zoom, previous_lod, stroke_lod_full_zoom, stroke_lod_medium_zoom, stroke_lod_low_zoom)
 
 
 func text_lod_for_zoom(zoom: float) -> LodLevel:
@@ -153,6 +161,10 @@ func serialize() -> Dictionary:
 		"max_visible_formulas": max_visible_formulas,
 		"max_visible_note_portals": max_visible_note_portals,
 		"max_visible_stroke_segments": max_visible_stroke_segments,
+		"stroke_lod_full_zoom": stroke_lod_full_zoom,
+		"stroke_lod_medium_zoom": stroke_lod_medium_zoom,
+		"stroke_lod_low_zoom": stroke_lod_low_zoom,
+		"stroke_lod_detail": stroke_lod_detail,
 		"stroke_smoothing_steps": stroke_smoothing_steps,
 		"stroke_input_spacing_scale": stroke_input_spacing_scale,
 		"spray_density": spray_density,

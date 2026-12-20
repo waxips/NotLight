@@ -13,3 +13,8 @@ THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES/ in this distribution.
 Several large third-party runtime binaries are intentionally NOT included in the
 public NotLight Windows ZIP. START_NOTLIGHT.bat downloads pinned copies directly
 from their upstream providers and verifies their archives before installation.
+
+For a GitHub Actions build without a release tag, see source_commit in
+NOTLIGHT_RELEASE_MANIFEST.json and https://github.com/waxips/NotLight/commit/<source_commit>.
+A local-source-checkout build must be accompanied by the exact corresponding
+source if distributed publicly; prefer publishing from a matching Git tag.

@@ -14,6 +14,7 @@ var _request_serial: int = 0
 
 
 func _ready() -> void:
+	add_to_group("optional_seshat")
 	set_process(false)
 
 
@@ -22,7 +23,8 @@ func _exit_tree() -> void:
 
 
 func is_runtime_available() -> bool:
-	return _provider.is_runtime_available()
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	return (optional == null or not optional.busy("seshat")) and _provider.is_runtime_available()
 
 
 func runtime_root() -> String:
@@ -40,7 +42,7 @@ func set_runtime_root(path: String) -> bool:
 
 
 func request_expression(expression: InkExpression) -> String:
-	if not _active_request_id.is_empty() or expression == null or expression.is_empty():
+	if not is_runtime_available() or not _active_request_id.is_empty() or expression == null or expression.is_empty():
 		return ""
 	_request_serial += 1
 	var request_id: String = "ink_%d_%d" % [Time.get_ticks_msec(), _request_serial]
@@ -82,3 +84,13 @@ func _process(_delta: float) -> void:
 	result.provider_id = _provider.provider_id()
 	result.elapsed_msec = int(state.get("elapsed_msec", 0))
 	recognition_succeeded.emit(result)
+
+func prepare_optional_change() -> bool:
+	if not _active_request_id.is_empty(): return false
+	_provider.close()
+	return true
+
+func refresh_optional_runtime() -> void:
+	if not _active_request_id.is_empty(): return
+	_provider = SeshatHandwrittenMathProvider.new()
+	runtime_changed.emit(is_runtime_available(),runtime_root())

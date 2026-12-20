@@ -191,6 +191,21 @@ func get_cached_texture(record: Dictionary, desired_extent: float) -> Texture2D:
 	return _memory_texture(key) if not key.is_empty() else null
 
 
+func is_texture_request_pending(record: Dictionary, desired_extent: float) -> bool:
+	if not _ready_for_render:
+		return false
+	var normalized: Dictionary = normalize_record(record)
+	var tier: int = _tier_for_extent(desired_extent * float(normalized.get("font_scale", 1.0)))
+	var key: String = _cache_key(normalized, tier)
+	if _loading_keys.has(key) or _raster_requests.has(key):
+		return true
+	var waiters: Dictionary = _document_waiters.get(_document_key(normalized), {}) as Dictionary
+	if waiters.has(key):
+		return true
+	var identity: String = _small_sha256(JSON.stringify({"record": _record_key_data(normalized), "tier": tier}))
+	return _waiting_requests.has(identity)
+
+
 func get_failure_message(cache_key: String) -> String:
 	var failure: Dictionary = _failures.get(cache_key, {}) as Dictionary
 	return str(failure.get("message", ""))
@@ -648,6 +663,9 @@ func _poll_image_worker() -> void:
 				_remove_file_if_exists(loading_path)
 			_register_failure(key, NotLightL10n.text("formula.error.image_decode"), NotLightL10n.text("runtime.formula.technical.texture_create_failed"))
 			continue
+		texture.set_meta(&"notlight_ink_rect", result.get("ink_rect", Rect2i(Vector2i.ZERO, image.get_size())))
+		texture.set_meta(&"notlight_mipmaps", image.has_mipmaps())
+		texture.set_meta(&"notlight_logical_ink", result.get("logical_ink", Vector2.ZERO))
 		_store_texture(key, texture)
 		_failures.erase(key)
 		texture_ready.emit(key)
@@ -795,6 +813,8 @@ func _store_texture(key: String, texture: Texture2D) -> void:
 	_texture_bytes -= int(previous.get("bytes", 0))
 	var texture_size: Vector2 = texture.get_size()
 	var estimated_bytes: int = maxi(1, int(texture_size.x) * int(texture_size.y) * 4)
+	if bool(texture.get_meta(&"notlight_mipmaps", false)):
+		estimated_bytes = int(ceil(float(estimated_bytes) * 1.34))
 	_use_serial += 1
 	_texture_cache[key] = {"texture": texture, "bytes": estimated_bytes, "last_use": _use_serial}
 	_texture_bytes += estimated_bytes

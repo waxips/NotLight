@@ -21,6 +21,12 @@ REQUIRED = (
     "CORRESPONDING_SOURCE.md",
     "THIRD_PARTY_COMPONENTS.json",
     "PYTHON_COMPUTE_SOURCE_INFO.md",
+    "PADDLE_FORMULA_SOURCE_INFO.md",
+    "RELEASE_COMPLIANCE.md",
+    "tools/typst/packages/local/mitex/0.2.7/typst.toml",
+    "tools/typst/packages/local/mitex/0.2.7/mitex.wasm",
+    "tools/typst/packages/local/mitex/0.2.7/LICENSE",
+    "tools/typst/packages/local/mitex/0.2.7/.NOTLIGHT_MITEX_PACKAGE_INFO.json",
     "THIRD_PARTY_LICENSES/Godot-MIT.txt",
     "THIRD_PARTY_LICENSES/GODOT_COPYRIGHT.txt",
     "THIRD_PARTY_LICENSES/QPDF-Apache-2.0.txt",
@@ -44,14 +50,28 @@ REQUIRED = (
     "tools/python_compute/windows/CHECK_RUNTIME.ps1",
     "tools/python_compute/windows/COMPUTE_RUNTIME_LOCK.json",
     "tools/python_compute/windows/COMPUTE_RUNTIME_LOCK.txt",
-    "THIRD_PARTY_LICENSES/CC-BY-4.0.txt",
     "THIRD_PARTY_LICENSES/CC0-1.0.txt",
     "NOTLIGHT_RELEASE_MANIFEST.json",
+    "tools/optional_features_windows.ps1",
+    "tools/seshat/README.md",
+    "tools/seshat/install_windows.ps1",
+    "tools/seshat/ensure_windows.ps1",
+    "tools/seshat/runtime_windows.ps1",
+    "tools/seshat/run_windows.ps1",
 )
 
 FORBIDDEN_DIRS = (
+    "tools/runtimes/seshat",
+    "tools/toolchains",
+    "tools/.notlight-setup-temp",
+    "tools/seshat/install-latest.log",
     ".godot",
     ".git",
+    ".notlight-runtime-v6.json",
+    ".notlight-runtime-v7.json",
+    "release_out",
+    "tools/paddle_formula/windows/.NOTLIGHT_RUNTIME_READY.json",
+    "tools/python_compute/windows/.NOTLIGHT_COMPUTE_RUNTIME_READY.json",
     "dist",
     "addons/ffmpeg/win64",
     "addons/ffmpeg/linux64",
@@ -65,6 +85,7 @@ FORBIDDEN_DIRS = (
 )
 
 FORBIDDEN_NAMES = {
+    "seshat.exe",
     "ffmpeg.exe",
     "ffprobe.exe",
     "pdfinfo.exe",
@@ -113,6 +134,16 @@ def main() -> int:
         if not (root / rel).is_file():
             errors.append(f"missing required release file: {rel}")
 
+    inventory = root / "THIRD_PARTY_COMPONENTS.json"
+    if inventory.is_file():
+        try:
+            for item in json.loads(inventory.read_text(encoding="utf-8-sig"))["components"]:
+                for rel in item.get("license_files", []):
+                    if not (root / rel).is_file():
+                        errors.append(f"missing inventoried license: {rel}")
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f"invalid component inventory: {exc}")
+
     for rel in FORBIDDEN_DIRS:
         if (root / rel).exists():
             errors.append(f"forbidden generated/download-at-first-run path in public ZIP: {rel}")
@@ -146,18 +177,9 @@ def main() -> int:
                 )
         if FFMPEG_MIRROR not in text:
             errors.append("first-run setup does not use the pinned FFmpeg GitHub mirror")
-        for paddle_token in (
-            "tools\\paddle_formula\\windows\\python\\tools\\python.exe",
-            "PP-FormulaNet_plus-S",
-            "INSTALL_CPU_RUNTIME.ps1",
-            "CPython 3.10.11",
-            "PaddlePaddle 3.0.0 + PaddleX OCR 3.0.3",
-        ):
-            if paddle_token not in text:
-                errors.append(
-                    "first-run setup does not declare required Formula OCR bootstrap token: "
-                    + paddle_token
-                )
+        for token in ("INSTALL_CPU_RUNTIME.ps1", "ensure_windows.ps1", "Test-NotLightSeshatFiles", "PP-FormulaNet_plus-S"):
+            if token in text:
+                errors.append("optional recognition must not be required by bootstrap: " + token)
         for compute_token in (
             "tools\\python_compute\\windows\\python\\python.exe",
             ".NOTLIGHT_COMPUTE_RUNTIME_READY.json",
@@ -218,6 +240,8 @@ def main() -> int:
             data = json.loads(manifest.read_text(encoding="utf-8-sig"))
             if data.get("schema") != "notlight.public-windows-bootstrap":
                 errors.append("invalid public release manifest schema")
+            if data.get("schema_version") != 8 or any("Seshat" in item or "Paddle" in item for item in data.get("downloaded_on_first_run", [])) or not any("Seshat" in item for item in data.get("optional_on_demand", [])):
+                errors.append("manifest does not declare optional recognition correctly")
             if data.get("application") != "NotLight.exe":
                 errors.append("public release manifest application must be NotLight.exe")
             if data.get("starter") != "START_NOTLIGHT.bat":

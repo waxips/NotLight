@@ -55,7 +55,7 @@ def test_windows_export_runtime_packaging_contract() -> None:
 
     assert "NOTLIGHT_RUNTIME_MANIFEST.json" in package_script
     assert (ROOT / "tools/check_export_runtime_windows.ps1").is_file()
-    assert (ROOT / "tools/fixtures/export_runtime_smoke.pdf").is_file() or setup_script.is_file()
+    assert (ROOT / "tools/fixtures/export_runtime_smoke.pdf").is_file()
 
 
 def test_desktop_sidecar_resolvers_are_not_windows_only() -> None:

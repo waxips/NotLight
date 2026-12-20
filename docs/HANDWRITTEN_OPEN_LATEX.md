@@ -34,20 +34,20 @@ The removable feature slice is:
 ## Privacy / local-first contract
 
 - The NotLight application never downloads Seshat at runtime and never sends handwriting to the network.
-- A separate, explicitly launched Windows setup script may download the open-source Seshat source/toolchain inputs and build `seshat.exe` locally. Setup network activity is therefore visible user intent, not hidden application behavior.
+- The public START_NOTLIGHT.bat explicitly invokes a Windows setup script that can download the open-source Seshat source/toolchain inputs and build `seshat.exe` locally. Setup network activity is therefore visible user intent, not hidden application behavior.
 - NotLight discovers a healthy runtime only from deterministic local locations (saved root, executable-adjacent runtime folders, and the project-local installer target). The user can still explicitly choose another local root; no broad filesystem scan is performed.
-- Input is written as transient SCGINK under `user://notlight/cache/handwritten_seshat/`.
+- Input is written as transient SCGINK under the local cache or, for the Windows working-directory bridge, as an ASCII-named temporary file in the local runtime folder.
 - The adapter invokes only the selected local executable.
 - Request input/config files are removed after completion/cancel.
 - Recognition output remains a draft until the user reviews the editable LaTeX beside the source ink and explicitly inserts it. The normal Formula Editor remains available for later editing but is no longer a mandatory second screen.
 
 ## Seshat adapter contract
 
-The selected root must contain `seshat.exe` (Windows) or `seshat` and `Config/CONFIG` with the normal upstream `Config/` tree. The adapter creates a transient copy of `Config/CONFIG` whose `Config/...` resource references are rewritten to absolute paths, so Seshat does not depend on NotLight's current working directory.
+The selected root must contain `seshat.exe` (Windows) or `seshat` and `Config/CONFIG` with the normal upstream `Config/` tree. On Windows the local PowerShell bridge sets Seshat’s working directory and uses relative CONFIG tokens. The non-Windows adapter creates a transient absolute-path CONFIG copy.
 
 The handwriting workspace keeps editable ink, editable LaTeX and the existing local Formula preview visible together. It is a first-class global Pie surface: commit, recognize, focus LaTeX, open the compact reference, undo a stroke, clear, switch keep/replace, and cancel all use the same `Space` motor grammar as the rest of NotLight (`Ctrl+Space` while a text field owns input). The ordinary Pen is the sole math-capable drawing style, so there is no ambiguous parallel “math pen”; highlighter, pencil and spray strokes are deliberately excluded from recognition. Selecting Pen strokes and choosing formula recognition opens the workspace and starts Seshat immediately. Existing board strokes pass through an adapter without changing Stroke persistence; formula creation and optional source deletion (including attached connectors) are one history command, so one Undo restores the exact pre-conversion board state.
 
-Upstream Seshat parses CONFIG path tokens with whitespace-delimited `%s` fields. Because of that upstream format limitation, NotLight deliberately rejects a Seshat runtime root containing whitespace instead of launching a recognizer that will fail mysteriously. On Windows the provided installer defaults to the no-space project-local `tools/runtimes/seshat` path beside NotLight. This restriction belongs only to the optional Seshat adapter and does not affect Formula storage or the rest of NotLight.
+Upstream Seshat parses CONFIG path tokens with whitespace-delimited `%s` fields. The Windows bridge avoids this restriction by using relative CONFIG tokens and the runtime working directory. Without that bridge the legacy absolute path must not contain whitespace.
 
 
 ## Optional Windows setup boundary

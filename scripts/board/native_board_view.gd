@@ -18,6 +18,7 @@ signal module_open_requested(entity_id: int)
 signal note_open_requested(note_id: String, entity_id: int)
 signal interaction_activity
 signal drawing_started
+signal visual_interaction_changed
 
 const MIN_ZOOM: float = 0.08
 const MAX_ZOOM: float = 8.0
@@ -74,8 +75,6 @@ const MOTION_GUARD_PIXELS: float = 80.0
 const MOTION_FRAME_SLOW_SECONDS: float = 0.022
 const ZOOM_BUCKET_BASE: float = 1.32
 const ZOOM_BUCKET_HYSTERESIS: float = 0.08
-const STROKE_FULL_ENTER_ZOOM: float = 0.98
-const STROKE_FULL_LEAVE_ZOOM: float = 0.90
 
 const ACTION_NONE: int = 0
 const ACTION_MOVE: int = 1
@@ -108,7 +107,7 @@ var _has_interacted: bool = false
 var _view_dirty: bool = false
 var _view_render_dirty: bool = false
 var _interaction_idle_seconds: float = 0.0
-var _input_mode: AppSettingsStore.InputMode = AppSettingsStore.InputMode.TRACKPAD
+var _input_mode: AppSettingsStore.InputMode = AppSettingsStore.InputMode.MOUSE
 var _camera_sensitivity: float = 1.0
 var _zoom_sensitivity: float = 1.0
 var _camera_speed: float = 9.5
@@ -124,6 +123,7 @@ var _formula_renderer: FormulaBatchRenderer
 var _video_renderer: VideoBatchRenderer
 var _audio_renderer: AudioBatchRenderer
 var _note_portal_renderer: NotePortalBatchRenderer
+var _rich_cards_layer: Node2D
 var _stroke_renderer: StrokeBatchRenderer
 var _stroke_handoff_renderer: StrokeHandoffRenderer
 var _connector_renderer: ConnectorBatchRenderer
@@ -132,6 +132,32 @@ var _pdf_media: PdfMediaService
 var _formula_render: FormulaRenderService
 var _video_media: VideoMediaService
 var _audio_media: AudioMediaService
+const MAX_RICH_LAYOUTS: int = 48
+var _rich_layouts: Dictionary = {}
+var _rich_visible_pass: int = 0
+var _rich_build_budget: int = 2
+var _visual_build_budget: int = 2
+var _shape_draft: Dictionary = {}
+var _shape_dragging: bool = false
+var _shape_start: Vector2
+var _shape_end: Vector2
+var _shape_square: bool = false
+var _shape_center: bool = false
+var _last_shape_style: Dictionary = {}
+var _graph_active_id: int = 0
+var _graph_drag_id: int = 0
+var _graph_wheel_id: int = 0
+var _timeline_offsets: Dictionary = {}
+var _graph_wheel_idle: float = 0.0
+var _graph_draft: Dictionary = {}
+var _graph_before: Dictionary = {}
+var _geometry_cache: Dictionary = {}
+var _visual_paint_cards: Dictionary = {}
+var _visual_cache: Dictionary = {}
+var _shape_geometry_cache: Dictionary = {}
+var _rich_math_budget: int = 8
+var _rich_needs_tick: bool = false
+var _rich_retry_scheduled: bool = false
 var _module_registry: ModuleRegistry
 var _note_repository: NoteRepository
 var _telemetry: PerformanceTelemetryService
@@ -205,6 +231,7 @@ var _hover_entity_id: int = 0
 var _cursor_navigation: CursorSpatialNavigation = CursorSpatialNavigation.new()
 var _edge_pan: ViewportEdgePan = ViewportEdgePan.new()
 var _spatial_input_suspended: bool = false
+var _external_keyboard_input_owned: bool = false
 var _spatial_move_session_active: bool = false
 var _spatial_move_before_camera_position: Vector2 = Vector2.ZERO
 var _spatial_move_before_target_camera_position: Vector2 = Vector2.ZERO
@@ -214,7 +241,12 @@ var _pointer_start_world: Vector2 = Vector2.ZERO
 var _pointer_current_screen: Vector2 = Vector2.ZERO
 var _pointer_current_world: Vector2 = Vector2.ZERO
 var _action_started: bool = false
+var _alignment_enabled: bool = true
+var _alignment_drag_bounds: Rect2 = Rect2()
+var _alignment_excluded: Dictionary = {}
+var _alignment_lines: PackedVector2Array = PackedVector2Array()
 var _action_entity_ids: PackedInt64Array = PackedInt64Array()
+var _action_before_routes: Dictionary = {}
 var _action_before_bounds: Array[Rect2] = []
 var _action_before_rotations: PackedFloat32Array = PackedFloat32Array()
 var _action_before_text_records: Array[Dictionary] = []
@@ -304,6 +336,16 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	_rich_build_budget = 2
+	_visual_build_budget = 2
+	if _graph_wheel_id > 0:
+		_graph_wheel_idle += delta
+		if _graph_wheel_idle >= 0.20: _finish_graph_drag()
+	if _graph_drag_id > 0 and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_graph_drag()
+	if _shape_dragging and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		cancel_visual_interaction()
+	_rich_math_budget = 8
 	_recover_pointer_pan_release()
 	_interaction_idle_seconds += delta
 	_last_frame_delta = delta
@@ -321,6 +363,7 @@ func _process(delta: float) -> void:
 		and not _spatial_input_suspended
 		and _active_tool_id == BoardToolController.TOOL_SELECT
 		and _pointer_action == ACTION_NONE
+		and _shape_draft.is_empty() and _graph_active_id == 0
 		and _editing_entity_id == 0
 		and not _is_pointer_panning
 		and is_visible_in_tree()
@@ -382,6 +425,9 @@ func _process(delta: float) -> void:
 	# geometry. Keep it out of the camera hot path, without losing measurements.
 	if not render_interaction_active and _interaction_idle_seconds >= input_quiet_seconds:
 		_apply_formula_frame_measurements()
+	if _rich_needs_tick and not render_interaction_active:
+		_rich_needs_tick = false
+		queue_redraw()
 	_schedule_deferred_view_refresh_if_ready()
 	_flush_render_refresh_queue(render_interaction_active)
 	_poll_text_worker()
@@ -409,18 +455,25 @@ func _process(delta: float) -> void:
 		and not _text_plan_pending
 		and _render_pending_mask == 0
 		and _formula_frame_measurements.is_empty()
+		and not _rich_needs_tick
 		and not _cursor_navigation.is_input_active()
+		and not _shape_dragging and _graph_drag_id == 0 and _graph_wheel_id == 0
 	):
 		set_process(false)
 
 
 func configure_runtime(board_runtime: BoardRuntime) -> void:
+	cancel_visual_interaction()
+	_last_shape_style.clear()
 	if _runtime != null:
 		if _runtime.selection.selection_changed.is_connected(_on_selection_changed):
 			_runtime.selection.selection_changed.disconnect(_on_selection_changed)
 		if _runtime.runtime_changed.is_connected(_on_runtime_changed):
 			_runtime.runtime_changed.disconnect(_on_runtime_changed)
 	_runtime = board_runtime
+	_space_previews.clear()
+	_clear_rich_layouts()
+	_rich_needs_tick = false
 	_formula_frame_measurements.clear()
 	_render_coverage_rect = Rect2()
 	_render_model_revision = -1
@@ -577,12 +630,16 @@ func configure_pdf_media(pdf_media: PdfMediaService) -> void:
 
 func configure_formula_render(service: FormulaRenderService) -> void:
 	if _formula_render != null:
+		if _formula_render.backend_status_changed.is_connected(_on_rich_backend_changed):
+			_formula_render.backend_status_changed.disconnect(_on_rich_backend_changed)
 		if _formula_render.texture_ready.is_connected(_on_formula_texture_ready):
 			_formula_render.texture_ready.disconnect(_on_formula_texture_ready)
 		if _formula_render.render_failed.is_connected(_on_formula_render_failed):
 			_formula_render.render_failed.disconnect(_on_formula_render_failed)
 	_formula_render = service
+	_clear_rich_layouts()
 	if _formula_render != null:
+		_formula_render.backend_status_changed.connect(_on_rich_backend_changed)
 		if not _formula_render.texture_ready.is_connected(_on_formula_texture_ready):
 			_formula_render.texture_ready.connect(_on_formula_texture_ready)
 		if not _formula_render.render_failed.is_connected(_on_formula_render_failed):
@@ -735,7 +792,8 @@ func refresh_render_policy() -> void:
 
 
 func apply_settings(snapshot: Dictionary) -> void:
-	var mode_value: int = int(snapshot.get("input_mode", int(AppSettingsStore.InputMode.TRACKPAD)))
+	set_spatial_alignment_enabled(bool(snapshot.get("spatial_alignment_enabled", true)))
+	var mode_value: int = int(snapshot.get("input_mode", int(AppSettingsStore.InputMode.MOUSE)))
 	_input_mode = AppSettingsStore.InputMode.TRACKPAD if mode_value == int(AppSettingsStore.InputMode.TRACKPAD) else AppSettingsStore.InputMode.MOUSE
 	_camera_sensitivity = clampf(float(snapshot.get("camera_sensitivity", 1.0)), 0.25, 3.0)
 	_zoom_sensitivity = clampf(float(snapshot.get("zoom_sensitivity", 1.0)), 0.25, 3.0)
@@ -779,11 +837,16 @@ func set_spatial_input_suspended(suspended: bool) -> void:
 	_spatial_input_suspended = suspended
 	_cursor_navigation.set_input_suspended(suspended)
 	if suspended:
+		cancel_visual_interaction()
 		_hover_entity_id = 0
 		queue_redraw()
 	elif _cursor_navigation.enabled:
 		_update_hover(get_local_mouse_position())
 	set_process(_render_pending_mask != 0 or _view_render_dirty or not _formula_frame_measurements.is_empty() or _cursor_navigation.is_input_active() or not camera_position.is_equal_approx(_target_camera_position) or not is_equal_approx(zoom, _target_zoom))
+
+
+func set_external_keyboard_input_owned(owned: bool) -> void:
+	_external_keyboard_input_owned = owned
 
 
 func is_spatial_input_suspended() -> bool:
@@ -803,6 +866,7 @@ func hovered_entity_id() -> int:
 
 
 func set_active_tool(tool_id: StringName) -> void:
+	cancel_visual_interaction()
 	_active_tool_id = tool_id
 	if not _is_pointer_panning:
 		mouse_default_cursor_shape = _default_cursor()
@@ -861,6 +925,7 @@ func get_visible_world_rect() -> Rect2:
 
 func commit_active_editor() -> void:
 	_commit_text_editor()
+	if _graph_wheel_id > 0 or _graph_drag_id > 0: _finish_graph_drag()
 
 
 func edit_primary_text(select_all: bool = false) -> void:
@@ -1369,7 +1434,46 @@ func focus_entity(entity_id: int, select_entity: bool = true) -> bool:
 	return true
 
 
+# Generic view navigation for temporary geometry (e.g. an uncommitted AI plan).
+# Does not touch selection or the model and uses the existing camera scheduler.
+func focus_world_rect(bounds: Rect2, safe_screen: Rect2) -> bool:
+	if not bounds.has_area() or not bounds.position.is_finite() or not bounds.size.is_finite():
+		return false
+	var available: Vector2 = safe_screen.size.max(Vector2(120.0, 120.0))
+	var padded: Vector2 = bounds.size.max(Vector2(24.0, 24.0)) * 1.18
+	_target_zoom = clampf(minf(available.x / padded.x, available.y / padded.y), MIN_ZOOM, MAX_ZOOM)
+	_target_camera_position = bounds.get_center() - (safe_screen.get_center() - size * 0.5) / _target_zoom
+	_set_context_ui_suppressed(true)
+	_mark_interaction()
+	_mark_view_dirty()
+	set_process(true)
+	return true
+
+
+var _navigation_only: bool = false
+var _embedded_input_blocked: bool = false
+var _space_previews: Dictionary = {}
+
+func set_navigation_only(enabled: bool) -> void:
+	if _navigation_only == enabled:
+		return
+	_navigation_only = enabled
+	if enabled:
+		_cancel_pointer_action()
+
+func set_embedded_input_blocked(enabled: bool) -> void:
+	_embedded_input_blocked = enabled
+
 func _gui_input(event: InputEvent) -> void:
+	if _embedded_input_blocked:
+		accept_event()
+		return
+	if _navigation_only and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and _active_tool_id != BoardToolController.TOOL_HAND:
+		accept_event()
+		return
+	if not _navigation_only and not _spatial_input_suspended and _handle_visual_input(event):
+		accept_event()
+		return
 	if event is InputEventMagnifyGesture:
 		var magnify_event: InputEventMagnifyGesture = event as InputEventMagnifyGesture
 		var factor: float = maxf(magnify_event.factor, 0.01)
@@ -1427,6 +1531,8 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if _external_keyboard_input_owned:
+		return
 	if event is not InputEventKey:
 		return
 	var key_event: InputEventKey = event as InputEventKey
@@ -1477,7 +1583,11 @@ func _pointer_pan_input_held() -> bool:
 	return _active_tool_id == BoardToolController.TOOL_HAND
 
 
+var _group_drill_id: int = 0
+
+
 func _handle_left_press(event: InputEventMouseButton) -> void:
+	_group_drill_id = 0
 	interaction_activity.emit()
 	grab_focus()
 	_mark_interaction()
@@ -1536,6 +1646,33 @@ func _handle_left_press(event: InputEventMouseButton) -> void:
 		return
 	var hit: BoardHitResult = _hit_test_selectable(event.position)
 	if hit.is_valid():
+		var group_id: int = _runtime.groups.group_of(hit.entity_id)
+		if group_id > 0:
+			var members: PackedInt64Array = _runtime.groups.members(group_id)
+			var already_group: bool = _runtime.groups.selected_group(_runtime.selection.get_selected_ids()) == group_id
+			var child_selected: bool = _runtime.selection.size() == 1 and _runtime.selection.contains(hit.entity_id)
+			if event.shift_pressed:
+				var selected: PackedInt64Array = _runtime.selection.get_selected_ids()
+				var remove_all: bool = true
+				for member: int in members:
+					if not selected.has(member):
+						remove_all = false
+				for member: int in members:
+					var member_index: int = selected.find(member)
+					if remove_all and member_index >= 0:
+						selected.remove_at(member_index)
+					elif not remove_all and member_index < 0:
+						selected.append(member)
+				_runtime.selection.set_many(selected, hit.entity_id)
+				return
+			if already_group:
+				_group_drill_id = hit.entity_id
+				_start_move()
+				return
+			if not child_selected and not _runtime.selection.contains(hit.entity_id):
+				_runtime.selection.set_many(members, hit.entity_id)
+				_start_move()
+				return
 		if hit.type_id == BoardEntityTypes.CONNECTOR:
 			_runtime.selection.set_single(hit.entity_id)
 			if event.double_click:
@@ -1588,6 +1725,9 @@ func _handle_left_press(event: InputEventMouseButton) -> void:
 
 
 func _handle_left_release(_event: InputEventMouseButton) -> void:
+	if _group_drill_id > 0 and not _action_started and _runtime != null:
+		_runtime.selection.set_single(_group_drill_id)
+	_group_drill_id = 0
 	match _pointer_action:
 		ACTION_MOVE, ACTION_RESIZE, ACTION_ROTATE:
 			_finish_transform_action()
@@ -2121,12 +2261,21 @@ func _router_points_to_records(points: PackedVector2Array) -> Array[Dictionary]:
 
 
 func _capture_action_transforms() -> void:
+	_alignment_lines.clear()
+	_alignment_excluded.clear()
+	_action_before_routes.clear()
 	_action_before_bounds.clear()
 	_action_before_text_records.clear()
 	_action_before_rotations = PackedFloat32Array()
 	_action_before_rotations.resize(_action_entity_ids.size())
 	if _runtime == null:
 		return
+	if _pointer_action == ACTION_MOVE:
+		_alignment_drag_bounds = BoardSpatialAlignment.bounds_for(_runtime, _action_entity_ids)
+		for id: int in _action_entity_ids:
+			_alignment_excluded[id] = true
+	if _pointer_action == ACTION_MOVE and _action_entity_ids.size() > 1:
+		_action_before_routes = BoardGroupStore.capture_routes(_runtime, _action_entity_ids)
 	for index: int in range(_action_entity_ids.size()):
 		var entity_id: int = int(_action_entity_ids[index])
 		_action_before_bounds.append(_runtime.model.get_entity_bounds(entity_id))
@@ -2184,10 +2333,17 @@ func _apply_move_preview() -> void:
 	if _runtime == null:
 		return
 	var delta: Vector2 = _pointer_current_world - _pointer_start_world
+	_alignment_lines.clear()
+	if _alignment_enabled and not Input.is_key_pressed(KEY_ALT) and not _alignment_excluded.is_empty():
+		var snapped: Dictionary = BoardSpatialAlignment.snap(_runtime, Rect2(_alignment_drag_bounds.position + delta, _alignment_drag_bounds.size), _alignment_excluded, zoom)
+		var correction: Vector2 = snapped["delta"]
+		delta += correction
+		_alignment_lines = snapped["lines"]
 	for index: int in range(_action_entity_ids.size()):
 		var entity_id: int = int(_action_entity_ids[index])
 		var before: Rect2 = _action_before_bounds[index]
 		_runtime.set_entity_transform(entity_id, Rect2(before.position + delta, before.size), float(_action_before_rotations[index]))
+	BoardGroupStore.apply_routes(_runtime, BoardGroupStore.translated_routes(_action_before_routes, delta))
 	queue_redraw()
 
 
@@ -2311,7 +2467,13 @@ func _apply_note_workspace_resize_preview(entity_id: int, before: Rect2, rotatio
 func _apply_media_resize_preview(entity_id: int, before: Rect2, rotation: float) -> void:
 	if _runtime == null:
 		return
-	var resized: Rect2 = _corner_resize_bounds(before, rotation, _resize_handle, MIN_IMAGE_SIZE, true)
+	var lock_aspect: bool = true
+	if _runtime.model.modules.get_module_id(entity_id) == NotLightVisualObjects.SHAPE_ID:
+		lock_aspect = Input.is_key_pressed(KEY_SHIFT) or str(_runtime.model.modules.get_state(entity_id).get("kind", "")) in ["circle", "square"]
+	if _runtime.model.modules.get_module_id(entity_id) == NotLightBoardSpaceContent.EMBEDDED_ID:
+		lock_aspect = str(_runtime.model.modules.get_state(entity_id).get("resize_mode", "fit")) == "ratio"
+	var minimum: Vector2 = Vector2(16, 16) if _runtime.model.modules.get_module_id(entity_id) == NotLightVisualObjects.SHAPE_ID else MIN_IMAGE_SIZE
+	var resized: Rect2 = _corner_resize_bounds(before, rotation, _resize_handle, minimum, lock_aspect)
 	_runtime.set_entity_transform(entity_id, resized, rotation)
 	queue_redraw()
 
@@ -2428,6 +2590,9 @@ func _finish_transform_action() -> void:
 				_action_before_rotations,
 				after_rotations
 			)
+			command.before_routes = _action_before_routes.duplicate(true)
+			if not _action_before_routes.is_empty():
+				command.after_routes = BoardGroupStore.capture_routes(_runtime, _action_entity_ids)
 			if _pointer_action == ACTION_ROTATE:
 				command.label = NotLightL10n.text("board.rotation.command")
 			elif _pointer_action == ACTION_RESIZE:
@@ -2489,6 +2654,7 @@ func _finish_marquee() -> void:
 		if world_rect.intersects(bounds, true) and not selected_lookup.has(entity_id):
 			selected.append(entity_id)
 			selected_lookup[entity_id] = true
+	selected = _runtime.groups.expand(selected)
 	_runtime.selection.set_many(selected, int(selected[selected.size() - 1]) if not selected.is_empty() else 0)
 
 
@@ -2540,6 +2706,7 @@ func _update_connection_target() -> void:
 
 
 func _cancel_pointer_action() -> void:
+	_group_drill_id = 0
 	if _pointer_action == ACTION_DRAW_STROKE:
 		_active_stroke_points = PackedVector2Array()
 		_active_stroke_preview = PackedVector2Array()
@@ -2554,6 +2721,7 @@ func _cancel_pointer_action() -> void:
 			_runtime.set_entity_transform(entity_id, _action_before_bounds[index], float(_action_before_rotations[index]))
 			if index < _action_before_text_records.size() and not _action_before_text_records[index].is_empty():
 				_runtime.model.text_blocks.apply_record(entity_id, _action_before_text_records[index])
+		BoardGroupStore.apply_routes(_runtime, _action_before_routes)
 		if _action_change_batch_open:
 			_runtime.end_change_batch()
 			_action_change_batch_open = false
@@ -2651,6 +2819,8 @@ func _nudge_selection(event: InputEventKey) -> void:
 		after.append(Rect2(bounds.position + delta, bounds.size))
 		rotations[index] = _runtime.model.transforms.get_rotation(entity_id)
 	var command: TransformEntitiesCommand = TransformEntitiesCommand.new(ids, before, after, rotations, rotations)
+	command.before_routes = BoardGroupStore.capture_routes(_runtime, ids)
+	command.after_routes = BoardGroupStore.translated_routes(command.before_routes, delta)
 	command.label = NotLightL10n.text("runtime.core.transform_entities_command.59a923c4e2")
 	_runtime.commands.execute(command, _runtime)
 
@@ -3225,7 +3395,9 @@ func _draw_editor_selection_overlay() -> void:
 	var raw_lines: Variant = layout.get("lines", [])
 	if raw_lines is not Array:
 		return
-	var selection_color: Color = Color(NotLightTheme.semantic_color("accent"), 0.20)
+	var background: Color = NotLightTheme.semantic_color("board_background").blend(_runtime.model.text_blocks.get_background_color(_editing_entity_id))
+	var selection: Array[Color] = NotLightTheme.selection_palette(background, base_color)
+	var selection_color: Color = selection[0]
 	for raw_line: Variant in raw_lines as Array:
 		if raw_line is not Dictionary:
 			continue
@@ -3267,6 +3439,9 @@ func _draw_editor_selection_overlay() -> void:
 		var line_height: float = TextLayoutUtils.line_height(screen_font_size)
 		var top_y: float = baseline_y - screen_font_size * 0.90
 		draw_rect(Rect2(Vector2(x, top_y), Vector2(width, line_height)), selection_color, true)
+		for span: Dictionary in selected_spans:
+			span["color"] = selection[1]
+		_draw_rich_spans(selected_spans, family, font_size, Vector2(x, baseline_y))
 
 
 func _draw_editor_caret_overlay() -> void:
@@ -3397,13 +3572,18 @@ func _pan_by_screen_delta(screen_delta: Vector2) -> void:
 
 func _draw() -> void:
 	_draw_module_cards()
+	if _rich_cards_layer != null:
+		_rich_cards_layer.queue_redraw()
 	_draw_hover_overlay()
 	_draw_transient_connectors()
 	_draw_commit_handoff_overlays()
-	_draw_editor_selection_overlay()
 	_draw_selection_overlay()
+	_draw_editor_selection_overlay()
 	_draw_editor_caret_overlay()
 	_draw_pointer_preview()
+	if _pointer_action == ACTION_MOVE and _action_started and _alignment_enabled:
+		for index: int in range(0, _alignment_lines.size(), 2):
+			draw_line(world_to_screen(_alignment_lines[index]), world_to_screen(_alignment_lines[index + 1]), Color(NotLightTheme.semantic_color("accent"), 0.85), 1.5, true)
 
 
 func _draw_commit_handoff_overlays() -> void:
@@ -3443,6 +3623,7 @@ func _draw_selection_overlay() -> void:
 	if _runtime == null:
 		return
 	var selected_ids: PackedInt64Array = _runtime.selection.get_selected_ids()
+	var whole_group: bool = _runtime.groups.selected_group(selected_ids) > 0
 	var outline_color: Color = Color(NotLightTheme.semantic_color("accent"), 0.96)
 	for entity_id: int in selected_ids:
 		if not _runtime.model.contains(entity_id):
@@ -3456,9 +3637,18 @@ func _draw_selection_overlay() -> void:
 		var world_bounds: Rect2 = _editing_preview_bounds if entity_id == _editing_entity_id else _runtime.model.get_entity_bounds(entity_id)
 		var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
 		var screen_rect: Rect2 = Rect2(world_to_screen(world_bounds.position), world_bounds.size * zoom)
-		_draw_rotated_outline(_entity_screen_corners(world_bounds, rotation), outline_color, 1.7)
+		if not whole_group:
+			_draw_rotated_outline(_entity_screen_corners(world_bounds, rotation), outline_color, 1.7)
 		if _runtime.model.get_entity_type(entity_id) == BoardEntityTypes.TEXT and entity_id != _editing_entity_id:
 			_draw_empty_text_hint(entity_id, screen_rect)
+	if whole_group:
+		var group_bounds: Rect2 = Rect2()
+		var first: bool = true
+		for entity_id: int in selected_ids:
+			var enclosing: Rect2 = BoardTransformGeometry.enclosing_aabb(_runtime.model.get_entity_bounds(entity_id), _runtime.model.transforms.get_rotation(entity_id))
+			group_bounds = enclosing if first else group_bounds.merge(enclosing)
+			first = false
+		draw_rect(Rect2(world_to_screen(group_bounds.position), group_bounds.size * zoom).grow(5.0), outline_color, false, 1.5)
 	if selected_ids.size() == 1 and _editing_entity_id == 0:
 		var primary_id: int = _runtime.selection.primary_id
 		if primary_id > 0 and _runtime.model.contains(primary_id):
@@ -3543,13 +3733,26 @@ func _draw_connection_handles(entity_id: int, _screen_rect: Rect2, target_state:
 
 
 func _draw_pointer_preview() -> void:
+	if _shape_dragging and not _shape_draft.is_empty():
+		var bounds: Rect2 = NotLightVisualObjects.shape_drag(_shape_start, _shape_end, _shape_draft, _shape_square, _shape_center)
+		var state: Dictionary = _shape_drag_state()
+		var preview: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
+		NotLightVisualRenderer.draw_shape(self, preview, state, NotLightVisualRenderer.shape_vertices(state, bounds.size), zoom)
+		_draw_dashed_rect(preview, NotLightTheme.semantic_color("accent"), 5, 3, 1.0)
 	if _pointer_action == ACTION_DRAW_STROKE and not _active_stroke_preview.is_empty():
 		var preview_limit: int = _runtime.render_policy.spray_preview_particles if _runtime != null else 80
 		var source_points: PackedVector2Array = _active_stroke_preview
 		if _drawing_style_id == StrokeStore.STYLE_SPRAY:
 			source_points = _sample_stroke_preview_points(source_points, maxi(24, int(preview_limit / 2)))
-		var screen_points: PackedVector2Array = StrokeGeometry.project_points_to_screen(source_points, camera_position, zoom, size)
-		StrokeBatchRenderer.draw_stroke(self, screen_points, _drawing_style_id, _drawing_color, _drawing_width * zoom, 0, _drawing_spray_spread, preview_limit)
+		if _drawing_style_id == StrokeStore.STYLE_HIGHLIGHTER or _drawing_style_id == StrokeStore.STYLE_PENCIL:
+			var anchor: Vector2 = source_points[0]
+			var local_points: PackedVector2Array = Transform2D(0.0, -anchor) * source_points
+			draw_set_transform(world_to_screen(anchor), 0.0, Vector2.ONE * zoom)
+			StrokeBatchRenderer.draw_stroke(self, local_points, _drawing_style_id, _drawing_color, _drawing_width, 0, _drawing_spray_spread, preview_limit)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		else:
+			var screen_points: PackedVector2Array = StrokeGeometry.project_points_to_screen(source_points, camera_position, zoom, size)
+			StrokeBatchRenderer.draw_stroke(self, screen_points, _drawing_style_id, _drawing_color, _drawing_width * zoom, 0, _drawing_spray_spread, preview_limit)
 	elif _active_tool_id == BoardToolController.TOOL_DRAW and _drawing_eraser_enabled:
 		draw_circle(_pointer_current_screen, _drawing_eraser_radius * zoom, Color(NotLightTheme.semantic_color("accent"), 0.08), true, -1.0, true)
 		draw_circle(_pointer_current_screen, _drawing_eraser_radius * zoom, Color(NotLightTheme.semantic_color("accent"), 0.85), false, 1.4, true)
@@ -3607,7 +3810,7 @@ func _draw_transient_entity(entity_id: int) -> void:
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-func _begin_entity_screen_rotation(entity_id: int) -> bool:
+func _begin_entity_screen_rotation(entity_id: int, painter: CanvasItem = null) -> bool:
 	if _runtime == null or not _runtime.model.contains(entity_id):
 		return false
 	var rotation: float = _runtime.model.transforms.get_rotation(entity_id)
@@ -3617,7 +3820,8 @@ func _begin_entity_screen_rotation(entity_id: int) -> bool:
 	# Existing transient painters use absolute screen coordinates. This transform
 	# rotates that screen-space drawing around the entity center without forcing
 	# every painter to duplicate local-rect geometry.
-	draw_set_transform(center - center.rotated(rotation), rotation, Vector2.ONE)
+	var actual_painter: CanvasItem = painter if painter != null else self
+	actual_painter.draw_set_transform(center - center.rotated(rotation), rotation, Vector2.ONE)
 	return true
 
 
@@ -3644,13 +3848,75 @@ func _draw_transient_note_portal(entity_id: int) -> void:
 	draw_string(ThemeDB.fallback_font, Vector2(left, screen_rect.position.y + maxf(25.0, 34.0 * zoom)), title, HORIZONTAL_ALIGNMENT_LEFT, maxf(1.0, screen_rect.end.x - left - 12.0), font_size, NotLightTheme.semantic_color("text"))
 
 
-func _draw_module_cards() -> void:
+func _clear_rich_layouts() -> void:
+	for entry: Variant in _rich_layouts.values():
+		var card: NotLightRichRetainedCard = entry.get("card") as NotLightRichRetainedCard
+		if is_instance_valid(card):
+			card.hide()
+			card.queue_free()
+	_rich_layouts.clear()
+	_visual_cache.clear()
+	_shape_geometry_cache.clear()
+	for entry: Dictionary in _geometry_cache.values():
+		var geometry_card: NotLightGeometryRetainedCard = entry.get("card") as NotLightGeometryRetainedCard
+		if is_instance_valid(geometry_card):
+			geometry_card.hide()
+			geometry_card.queue_free()
+	_geometry_cache.clear()
+	for paint_card: NotLightVisualPaintCard in _visual_paint_cards.values():
+		if is_instance_valid(paint_card):
+			paint_card.hide()
+			paint_card.queue_free()
+	_visual_paint_cards.clear()
+	_timeline_offsets.clear()
+
+
+func _hide_unused_rich_cards() -> void:
+	for entry: Variant in _rich_layouts.values():
+		var card: NotLightRichRetainedCard = entry.get("card") as NotLightRichRetainedCard
+		if is_instance_valid(card) and card.visible_pass != _rich_visible_pass:
+			card.hide()
+
+
+func _hide_unused_geometry_cards() -> void:
+	for entity_id: Variant in _geometry_cache.keys():
+		var card: NotLightGeometryRetainedCard = _geometry_cache[entity_id].get("card") as NotLightGeometryRetainedCard
+		if _runtime == null or not _runtime.model.modules.contains(int(entity_id)) or _runtime.model.modules.get_module_id(int(entity_id)) != NotLightVisualObjects.GEOMETRY_ID:
+			if is_instance_valid(card):
+				card.hide()
+				card.queue_free()
+			_geometry_cache.erase(entity_id)
+		elif is_instance_valid(card) and card.visible_pass != _rich_visible_pass:
+			card.hide()
+
+
+func _hide_unused_visual_paint_cards() -> void:
+	for entity_id: Variant in _visual_paint_cards.keys():
+		var paint_card: NotLightVisualPaintCard = _visual_paint_cards[entity_id] as NotLightVisualPaintCard
+		if not is_instance_valid(paint_card):
+			_visual_paint_cards.erase(entity_id)
+		elif paint_card.visible_pass != _rich_visible_pass:
+			paint_card.hide()
+			if _rich_visible_pass - paint_card.visible_pass > 3 or _runtime == null or not _runtime.model.modules.contains(int(entity_id)):
+				paint_card.queue_free()
+				_visual_paint_cards.erase(entity_id)
+
+
+func _draw_module_cards(builtin_only: bool = false) -> void:
+	if builtin_only:
+		_rich_visible_pass += 1
 	if _runtime == null or _runtime.model.modules.size() <= 0:
+		if builtin_only:
+			_hide_unused_rich_cards()
+			_hide_unused_geometry_cards()
+			_hide_unused_visual_paint_cards()
 		return
 	var visible_world: Rect2 = _target_visible_world_rect().grow(160.0 / maxf(zoom, 0.001))
 	var ordered: Array[int] = []
 	for entity_id: int in _runtime.model.modules.entity_ids:
-		if not _runtime.model.contains(entity_id):
+		if not _runtime.model.contains(entity_id) or not _runtime.model.transforms.is_visible(entity_id):
+			continue
+		if NotLightVisualObjects.is_native(_runtime.model.modules.get_module_id(entity_id)) != builtin_only:
 			continue
 		var entity_bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
 		var entity_rotation: float = _runtime.model.transforms.get_rotation(entity_id)
@@ -3658,13 +3924,65 @@ func _draw_module_cards() -> void:
 			continue
 		ordered.append(entity_id)
 	ordered.sort_custom(_sort_by_z_order)
+	var draw_index: int = 0
 	for entity_id: int in ordered:
 		if _hidden_render_ids.has(entity_id) or _live_module_surface_ids.has(entity_id):
 			continue
-		var rotated: bool = _begin_entity_screen_rotation(entity_id)
-		_draw_module_card(entity_id, false)
-		if rotated:
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		var builtin: bool = builtin_only
+		if builtin:
+			var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+			var rotated: bool = _begin_entity_screen_rotation(entity_id, _rich_cards_layer)
+			var target: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
+			var module_id: String = _runtime.model.modules.get_module_id(entity_id)
+			if module_id == NotLightVisualObjects.GEOMETRY_ID:
+				_draw_visual_object(entity_id, target, _rich_cards_layer)
+			elif NotLightVisualObjects.is_visual(module_id):
+				var paint_card: NotLightVisualPaintCard = _visual_paint_cards.get(entity_id) as NotLightVisualPaintCard
+				if is_instance_valid(paint_card) and ((paint_card is NotLightChartRetainedCard) != (module_id == NotLightVisualObjects.CHART_ID) or (paint_card is NotLightTimelineRetainedCard) != (module_id == NotLightVisualObjects.TIMELINE_ID) or (paint_card is NotLightStereometryRetainedCard) != (module_id == NotLightVisualObjects.STEREOMETRY_ID)):
+					paint_card.hide()
+					paint_card.queue_free()
+					paint_card = null
+				if not is_instance_valid(paint_card):
+					paint_card = NotLightTimelineRetainedCard.new() if module_id == NotLightVisualObjects.TIMELINE_ID else (NotLightChartRetainedCard.new() if module_id == NotLightVisualObjects.CHART_ID else (NotLightStereometryRetainedCard.new() if module_id == NotLightVisualObjects.STEREOMETRY_ID else NotLightVisualPaintCard.new()))
+					_rich_cards_layer.add_child(paint_card)
+					_visual_paint_cards[entity_id] = paint_card
+				if paint_card is NotLightTimelineRetainedCard:
+					var timeline_index: int = _runtime.model.modules.get_index(entity_id)
+					(paint_card as NotLightTimelineRetainedCard).update_timeline(_runtime.model.modules.states[timeline_index],target,bounds.size,_runtime.model.transforms.get_rotation(entity_id),zoom,_camera_render_motion or _pointer_action != ACTION_NONE,_rich_visible_pass,float(_timeline_offsets.get(entity_id,0.0)))
+				elif paint_card is NotLightStereometryRetainedCard:
+					var stereo_index: int = _runtime.model.modules.get_index(entity_id)
+					(paint_card as NotLightStereometryRetainedCard).update_stereo(_runtime.model.modules.states[stereo_index],target,bounds.size,_runtime.model.transforms.get_rotation(entity_id),zoom,_camera_render_motion or _pointer_action != ACTION_NONE,_rich_visible_pass)
+				elif paint_card is NotLightChartRetainedCard:
+					var chart_index: int = _runtime.model.modules.get_index(entity_id)
+					(paint_card as NotLightChartRetainedCard).update_chart(_runtime.model.modules.states[chart_index],target,bounds.size,_runtime.model.transforms.get_rotation(entity_id),zoom,_camera_render_motion or _pointer_action != ACTION_NONE,_rich_visible_pass)
+				else:
+					paint_card.update_card(_draw_visual_object,entity_id,target,_runtime.model.transforms.get_rotation(entity_id),_rich_visible_pass)
+				if paint_card.get_index() != draw_index:
+					_rich_cards_layer.move_child(paint_card,draw_index)
+				draw_index += 1
+			else:
+				_draw_builtin_rich(entity_id, target, _rich_cards_layer)
+			if rotated:
+				_rich_cards_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			var card: NotLightRichRetainedCard = _rich_layouts.get(entity_id, {}).get("card") as NotLightRichRetainedCard
+			if is_instance_valid(card) and card.visible_pass == _rich_visible_pass:
+				if card.get_index() != draw_index:
+					_rich_cards_layer.move_child(card, draw_index)
+				draw_index += 1
+			var geometry_card: NotLightGeometryRetainedCard = _geometry_cache.get(entity_id,{}).get("card") as NotLightGeometryRetainedCard
+			if is_instance_valid(geometry_card) and geometry_card.visible_pass == _rich_visible_pass:
+				if geometry_card.get_index() != draw_index:
+					_rich_cards_layer.move_child(geometry_card,draw_index)
+				draw_index += 1
+		else:
+			var rotated: bool = _begin_entity_screen_rotation(entity_id)
+			_draw_module_card(entity_id, false)
+			if rotated:
+				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if builtin_only:
+		_hide_unused_rich_cards()
+		_hide_unused_geometry_cards()
+		_hide_unused_visual_paint_cards()
 
 
 func _draw_module_card(entity_id: int, transient: bool) -> void:
@@ -3677,6 +3995,15 @@ func _draw_module_card(entity_id: int, transient: bool) -> void:
 	if screen_rect.size.x < 3.0 or screen_rect.size.y < 3.0:
 		return
 	var module_id: String = _runtime.model.modules.get_module_id(entity_id)
+	if NotLightBoardSpaceContent.is_space(module_id):
+		_draw_space_card(entity_id, module_id, screen_rect)
+		return
+	if NotLightVisualObjects.is_visual(module_id):
+		_draw_visual_object(entity_id, screen_rect, self)
+		return
+	if NotLightRichContent.is_builtin(module_id):
+		_draw_builtin_rich(entity_id, screen_rect)
+		return
 	var installed: bool = _module_registry != null and _module_registry.is_module_active(module_id)
 	var manifest: Dictionary = _module_registry.get_active_manifest(module_id) if installed else {}
 	var title: String = _runtime.model.modules.get_instance_title(entity_id)
@@ -3703,6 +4030,221 @@ func _draw_module_card(entity_id: int, transient: bool) -> void:
 	draw_string(font, Vector2(left, top + maxf(18.0, 25.0 * zoom)), status, HORIZONTAL_ALIGNMENT_LEFT, available, body_size, NotLightTheme.semantic_color("text_muted") if installed else NotLightTheme.semantic_color("danger"))
 	if screen_rect.size.y >= 104.0:
 		draw_string(font, Vector2(left, top + maxf(36.0, 47.0 * zoom)), module_id, HORIZONTAL_ALIGNMENT_LEFT, available, maxi(9, body_size - 1), Color(NotLightTheme.semantic_color("text_muted"), 0.78))
+
+
+func _cached_shape_geometry(state: Dictionary, extent: Vector2) -> PackedVector2Array:
+	var kind: String = str(state.get("kind", "rectangle"))
+	var key: String = kind
+	if kind in ["line", "arrow"]: key += ":%s:%s:%.5f:%.5f" % [str(state.get("reverse_x", false)), str(state.get("reverse_y", false)), float(state.get("line_span_x", 1.0)), float(state.get("line_span_y", 1.0))]
+	if kind in ["polygon", "star"]: key += ":%d" % int(state.get("sides", 6))
+	if kind == "rounded": key += ":%.3f:%.3f" % [float(state.get("radius", 0.15)), extent.x / maxf(extent.y, 0.001)]
+	if _shape_geometry_cache.has(key): return _shape_geometry_cache[key]
+	if _shape_geometry_cache.size() >= 96: _shape_geometry_cache.erase(_shape_geometry_cache.keys()[0])
+	var points: PackedVector2Array = NotLightVisualRenderer.shape_vertices(state, extent)
+	_shape_geometry_cache[key] = points
+	return points
+
+func _draw_visual_object(entity_id: int, rect: Rect2, painter: CanvasItem) -> void:
+	if _runtime == null or not _runtime.model.contains(entity_id): return
+	if rect.size.x < 2.0 or rect.size.y < 2.0:
+		return
+	var store: ModuleStore = _runtime.model.modules
+	var index: int = store.get_index(entity_id)
+	if index < 0: return
+	var module_id: String = store.module_ids[index]
+	var live_graph: bool = entity_id == _graph_drag_id or entity_id == _graph_wheel_id
+	var state: Dictionary = _graph_draft if live_graph and not _graph_draft.is_empty() else store.states[index]
+	if module_id == NotLightVisualObjects.SHAPE_ID:
+		var points: PackedVector2Array = _cached_shape_geometry(state, _runtime.model.get_entity_bounds(entity_id).size)
+		NotLightVisualRenderer.draw_shape(painter, rect, state, points, zoom)
+		return
+	if module_id == NotLightVisualObjects.CHESS_ID:
+		NotLightChessRenderer.draw(painter,rect,state)
+		return
+	if module_id == NotLightVisualObjects.STEREOMETRY_ID:
+		NotLightStereometryRenderer.draw(painter,rect,state)
+		return
+	if module_id == NotLightVisualObjects.TIMELINE_ID:
+		NotLightTimelineRenderer.draw(painter,rect,state,float(_timeline_offsets.get(entity_id,0.0)))
+		return
+	if module_id == NotLightVisualObjects.CHART_ID:
+		NotLightChartRenderer.draw(painter,rect,state)
+		return
+	if module_id == NotLightVisualObjects.GEOMETRY_ID:
+		_draw_geometry_object(entity_id,rect,painter,state)
+		return
+	if rect.size.x < 54.0 or rect.size.y < 42.0:
+		NotLightVisualRenderer.draw_graph(painter, rect, state, null)
+		return
+	var entry: Dictionary = _visual_cache.get(entity_id, {})
+	var graph: NotLightFunctionGraph = entry.get("graph") as NotLightFunctionGraph
+	var math_state: Array = [state.get("expression"), state.get("x_min"), state.get("x_max"), state.get("y_min"), state.get("y_max"), live_graph]
+	if graph == null or entry.get("math_state", []) != math_state:
+		if _camera_render_motion or _pointer_action != ACTION_NONE or _visual_build_budget <= 0:
+			_rich_needs_tick = true
+			set_process(true)
+			NotLightVisualRenderer.draw_graph(painter, rect, state, null)
+			return
+		if _visual_cache.size() >= 48 and not _visual_cache.has(entity_id):
+			var visible_world: Rect2 = _target_visible_world_rect().grow(160.0 / maxf(zoom, 0.001))
+			for cached_id: Variant in _visual_cache.keys():
+				if not _runtime.model.contains(int(cached_id)) or not _runtime.model.get_entity_bounds(int(cached_id)).intersects(visible_world):
+					_visual_cache.erase(cached_id)
+					break
+			if _visual_cache.size() >= 48:
+				NotLightVisualRenderer.draw_graph(painter, rect, state, null)
+				return
+		_visual_build_budget -= 1
+		if graph == null: graph = NotLightFunctionGraph.new()
+		graph.build(state, live_graph)
+		_visual_cache[entity_id] = {"math_state": math_state, "graph": graph}
+	NotLightVisualRenderer.draw_graph(painter, rect, state, graph, _formula_render)
+
+
+# Unchanged figures retain their CanvasItem commands across pan/zoom. Cold
+# builds share the bounded visual budget; never evict a visible figure to build another.
+func _draw_geometry_object(entity_id: int, rect: Rect2, painter: CanvasItem, state: Dictionary) -> void:
+	if rect.size.x < 50.0 or rect.size.y < 40.0:
+		painter.draw_rect(rect,NotLightTheme.semantic_color("surface_alt"))
+		return
+	var moving: bool = _camera_render_motion or _pointer_action != ACTION_NONE
+	var geometry: Dictionary = _geometry_cache.get(entity_id,{})
+	if geometry.is_empty() or not is_same(geometry.get("state"),state):
+		if painter == _rich_cards_layer and (moving or _visual_build_budget <= 0):
+			_rich_needs_tick = true
+			set_process(true)
+			painter.draw_rect(rect,NotLightTheme.semantic_color("surface_alt"))
+			return
+		if geometry.is_empty() and _geometry_cache.size() >= 64:
+			var visible_world: Rect2 = _target_visible_world_rect().grow(160.0/maxf(zoom,0.001))
+			for cached_id: Variant in _geometry_cache.keys():
+				if not _runtime.model.contains(int(cached_id)) or not BoardTransformGeometry.enclosing_aabb(_runtime.model.get_entity_bounds(int(cached_id)),_runtime.model.transforms.get_rotation(int(cached_id))).intersects(visible_world,true):
+					var old_card: NotLightGeometryRetainedCard = _geometry_cache[cached_id].get("card") as NotLightGeometryRetainedCard
+					if is_instance_valid(old_card):
+						old_card.hide()
+						old_card.queue_free()
+					_geometry_cache.erase(cached_id)
+					break
+			if _geometry_cache.size() >= 64:
+				# Correct static fallback for unusually dense boards, lightweight during motion.
+				if moving:
+					painter.draw_rect(rect,NotLightTheme.semantic_color("surface_alt"))
+					_rich_needs_tick = true
+					set_process(true)
+				else:
+					var fallback_points: Dictionary = NotLightGeometryModel.resolve(state)
+					NotLightGeometryRenderer.draw(painter,rect,state,fallback_points,NotLightGeometryRenderer.bounds(state,fallback_points))
+				return
+		if painter == _rich_cards_layer: _visual_build_budget -= 1
+		var points: Dictionary = NotLightGeometryModel.resolve(state)
+		geometry["state"] = state
+		geometry["points"] = points
+		geometry["area"] = NotLightGeometryRenderer.bounds(state,points)
+		_geometry_cache[entity_id] = geometry
+	if painter != _rich_cards_layer:
+		NotLightGeometryRenderer.draw(painter,rect,state,geometry["points"],geometry["area"])
+		return
+	var card: NotLightGeometryRetainedCard = geometry.get("card") as NotLightGeometryRetainedCard
+	if not is_instance_valid(card):
+		card = NotLightGeometryRetainedCard.new()
+		_rich_cards_layer.add_child(card)
+		geometry["card"] = card
+	card.update_card(geometry["state"],geometry["points"],geometry["area"],rect,_runtime.model.get_entity_bounds(entity_id).size,_runtime.model.transforms.get_rotation(entity_id),zoom,moving,_rich_visible_pass)
+	if moving:
+		_rich_needs_tick = true
+		set_process(true)
+
+
+func _draw_builtin_rich(entity_id: int, screen_rect: Rect2, painter: CanvasItem = null) -> void:
+	if painter == null:
+		painter = self
+	if screen_rect.size.x < 3.0 or screen_rect.size.y < 3.0:
+		return
+	var store: ModuleStore = _runtime.model.modules
+	var index: int = store.get_index(entity_id)
+	if index < 0:
+		return
+	# The stored source is immutable by convention. Compare content as well as
+	# revision: restoring an old ID can reset its per-object revision.
+	var state: Dictionary = store.states[index]
+	var source: String = NotLightRichContent.source_from_state(state)
+	var entry: Dictionary = _rich_layouts.get(entity_id, {})
+	var layout: NotLightRichLayout = entry.get("layout") as NotLightRichLayout
+	# Skip tiny text before preparing expensive glyph commands. Existing
+	# cached cards stay available as soon as the user zooms back in.
+	if painter == _rich_cards_layer and (screen_rect.size.x < 90.0 or zoom < 0.23):
+		_draw_rich_placeholder(screen_rect, entity_id, painter)
+		return
+	if layout == null or entry.get("state", {}) != state:
+		if screen_rect.size.x < 100.0:
+			_draw_rich_placeholder(screen_rect, entity_id, painter)
+			return
+		if _camera_render_motion or _pointer_action != ACTION_NONE or _rich_build_budget <= 0:
+			_rich_needs_tick = true
+			set_process(true)
+			_draw_rich_placeholder(screen_rect, entity_id, painter)
+			return
+		# Do not evict another visible document (that would thrash each frame).
+		if _rich_layouts.size() >= MAX_RICH_LAYOUTS and not _rich_layouts.has(entity_id):
+			var visible_world: Rect2 = get_visible_world_rect().grow(80.0 / maxf(zoom, 0.001))
+			for cached_id: Variant in _rich_layouts.keys():
+				if not _runtime.model.contains(int(cached_id)) or not _runtime.model.get_entity_bounds(int(cached_id)).intersects(visible_world):
+					var old_card: NotLightRichRetainedCard = _rich_layouts[cached_id].get("card") as NotLightRichRetainedCard
+					if is_instance_valid(old_card):
+						old_card.hide()
+						old_card.queue_free()
+					_rich_layouts.erase(cached_id)
+					break
+			if _rich_layouts.size() >= MAX_RICH_LAYOUTS:
+				_draw_rich_placeholder(screen_rect, entity_id, painter)
+				return
+		_rich_build_budget -= 1
+		var doc: NotLightRichContent = NotLightRichContent.from_source(source)
+		if doc == null:
+			painter.draw_rect(screen_rect, NotLightTheme.semantic_color("surface"))
+			painter.draw_string(_overlay_font if _overlay_font != null else ThemeDB.fallback_font, screen_rect.position + Vector2(8, 24), NotLightL10n.text("rich.invalid"), HORIZONTAL_ALIGNMENT_LEFT, screen_rect.size.x - 16.0, 14, NotLightTheme.semantic_color("text"))
+			return
+		doc.apply_dimensions(state)
+		layout = NotLightRichLayout.new()
+		layout.build(doc)
+		entry["state"] = state.duplicate(true)
+		entry["layout"] = layout
+		_rich_layouts[entity_id] = entry
+	if zoom >= 0.18 and not _camera_render_motion and _pointer_action == ACTION_NONE:
+		if _image_cache != null and layout.has_unrequested_images():
+			layout.prepare_images(_image_cache, 2)
+			if layout.has_unrequested_images():
+				_rich_needs_tick = true
+				set_process(true)
+		layout.set_math_scale(minf(screen_rect.size.x / layout.extent.x, screen_rect.size.y / layout.extent.y))
+		if _rich_math_budget > 0:
+			_rich_math_budget -= layout.prepare_math(_formula_render, mini(4, _rich_math_budget))
+		if layout.has_unrequested_math(_formula_render):
+			_rich_needs_tick = true
+			set_process(true)
+		if layout.has_pending_math() and not _rich_retry_scheduled:
+			_rich_retry_scheduled = true
+			get_tree().create_timer(0.65).timeout.connect(_retry_visible_rich_math)
+	if painter == _rich_cards_layer:
+		var card: NotLightRichRetainedCard = entry.get("card") as NotLightRichRetainedCard
+		if not is_instance_valid(card):
+			card = NotLightRichRetainedCard.new()
+			_rich_cards_layer.add_child(card)
+			entry["card"] = card
+		var moving: bool = _camera_render_motion or _pointer_action != ACTION_NONE
+		card.update_card(layout, screen_rect, _runtime.model.get_entity_bounds(entity_id).size, _runtime.model.transforms.get_rotation(entity_id), zoom, moving, _rich_visible_pass)
+		if moving:
+			_rich_needs_tick = true
+			set_process(true)
+	else:
+		layout.draw_on(painter, screen_rect, Rect2(Vector2.ZERO, size))
+
+
+func _draw_rich_placeholder(rect: Rect2, entity_id: int, painter: CanvasItem) -> void:
+	NotLightVisualRenderer.rounded_card(painter, rect, NotLightTheme.semantic_color("surface"), NotLightTheme.semantic_color("border_strong"), minf(rect.size.x, rect.size.y) * 0.028)
+	if rect.size.x >= 90.0 and rect.size.y >= 28.0:
+		var key: String = "rich.table" if _runtime.model.modules.get_module_id(entity_id) == NotLightRichContent.TABLE_ID else "rich.document"
+		painter.draw_string(_overlay_font if _overlay_font != null else ThemeDB.fallback_font, rect.position + Vector2(8, 22), NotLightL10n.text(key), HORIZONTAL_ALIGNMENT_LEFT, rect.size.x - 16.0, 14, NotLightTheme.semantic_color("text"))
 
 
 func _draw_transient_formula(entity_id: int) -> void:
@@ -4609,6 +5151,8 @@ func _update_hover(screen_position: Vector2) -> void:
 		if (
 			_cursor_navigation.is_input_active()
 			and not _spatial_input_suspended
+			and _graph_active_id == 0
+			and _shape_draft.is_empty()
 			and next_hover > 0
 			and _runtime != null
 			and _runtime.model.contains(next_hover)
@@ -4689,6 +5233,11 @@ func _build_render_layers() -> void:
 	_note_portal_renderer = NotePortalBatchRenderer.new()
 	_note_portal_renderer.name = "NotePortalBatchRenderer"
 	_world_root.add_child(_note_portal_renderer)
+	_rich_cards_layer = Node2D.new()
+	_rich_cards_layer.name = "RichContentLayer"
+	_rich_cards_layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_world_root.add_child(_rich_cards_layer)
+	_rich_cards_layer.draw.connect(_draw_module_cards.bind(true))
 	_stroke_renderer = StrokeBatchRenderer.new()
 	_stroke_renderer.name = "StrokeBatchRenderer"
 	_stroke_renderer.handoff_entities_ready.connect(_on_stroke_renderer_handoff_ready)
@@ -4735,6 +5284,10 @@ func _sync_camera_visuals() -> void:
 	if _world_root != null:
 		_world_root.position = size * 0.5 - camera_position * zoom
 		_world_root.scale = Vector2.ONE * zoom
+		if _rich_cards_layer != null:
+			_rich_cards_layer.position = -_world_root.position / zoom
+			_rich_cards_layer.scale = Vector2.ONE / zoom
+			_rich_cards_layer.queue_redraw()
 	if _editing_entity_id > 0:
 		_update_text_editor_layout()
 	_emit_context_anchor()
@@ -4924,7 +5477,7 @@ func _motion_missing_coverage_mask() -> int:
 	var missing: int = 0
 	if not _render_coverage_rect.encloses(guard):
 		missing |= RENDER_REFRESH_TEXT
-	if not _stroke_coverage_rect.encloses(guard):
+	if not _stroke_coverage_rect.encloses(guard) or (_stroke_render_lod >= 0 and int(_runtime.render_policy.stroke_lod_for_zoom_hysteretic(zoom, _stroke_render_lod)) > _stroke_render_lod):
 		missing |= RENDER_REFRESH_STROKE
 	if not _connector_coverage_rect.encloses(guard):
 		missing |= RENDER_REFRESH_CONNECTOR
@@ -5327,8 +5880,8 @@ func _perform_stroke_refresh(force: bool) -> bool:
 	var zoom_bucket: int = _zoom_bucket_with_hysteresis(quality_zoom, _stroke_render_zoom_bucket)
 	var aa_scale: float = StrokeBatchRenderer.antialias_scale_for_bucket(zoom_bucket)
 	var extra_margin: float = maxf(
-		240.0 / maxf(render_zoom, 0.001),
-		maxf(visible_rect.size.x, visible_rect.size.y) * 0.22
+		(160.0 if lod >= BoardRenderPolicy.LodLevel.LOW else 240.0) / maxf(render_zoom, 0.001),
+		maxf(visible_rect.size.x, visible_rect.size.y) * (0.13 if lod >= BoardRenderPolicy.LodLevel.LOW else 0.22)
 	)
 	var coverage: Rect2 = visible_rect.grow(extra_margin * _runtime.render_policy.overscan_scale)
 	if (
@@ -5584,17 +6137,7 @@ func _current_stroke_lod_level(zoom_value: float = -1.0) -> BoardRenderPolicy.Lo
 	if _runtime == null:
 		return BoardRenderPolicy.LodLevel.FULL
 	var reference_zoom: float = zoom_value if zoom_value > 0.0 else _target_zoom
-	# Strokes are by far the most expensive retained primitive on dense boards.
-	# Keep their lightweight MEDIUM representation through the 70–90% range,
-	# while still restoring the exact brush rendering around normal 100% zoom.
-	if _stable_stroke_lod_level == int(BoardRenderPolicy.LodLevel.FULL) and reference_zoom >= STROKE_FULL_LEAVE_ZOOM:
-		return BoardRenderPolicy.LodLevel.FULL
-	var hysteresis_reference: int = _stable_stroke_lod_level
-	if hysteresis_reference == int(BoardRenderPolicy.LodLevel.FULL):
-		hysteresis_reference = int(BoardRenderPolicy.LodLevel.MEDIUM)
-	var lod: BoardRenderPolicy.LodLevel = _runtime.render_policy.lod_for_zoom_hysteretic(reference_zoom, hysteresis_reference)
-	if lod == BoardRenderPolicy.LodLevel.FULL and reference_zoom < STROKE_FULL_ENTER_ZOOM:
-		lod = BoardRenderPolicy.LodLevel.MEDIUM
+	var lod: BoardRenderPolicy.LodLevel = _runtime.render_policy.stroke_lod_for_zoom_hysteretic(reference_zoom, _stable_stroke_lod_level)
 	_stable_stroke_lod_level = int(lod)
 	return lod
 
@@ -5627,9 +6170,7 @@ func get_developer_diagnostics_snapshot() -> Dictionary:
 	if _runtime != null and (text_lod_level < int(BoardRenderPolicy.LodLevel.FULL) or text_lod_level > int(BoardRenderPolicy.LodLevel.PLACEHOLDER)):
 		text_lod_level = int(_runtime.render_policy.text_lod_for_zoom(_target_zoom))
 	if _runtime != null and (stroke_lod_level < int(BoardRenderPolicy.LodLevel.FULL) or stroke_lod_level > int(BoardRenderPolicy.LodLevel.PLACEHOLDER)):
-		stroke_lod_level = int(_runtime.render_policy.lod_for_zoom(_target_zoom))
-		if stroke_lod_level == int(BoardRenderPolicy.LodLevel.FULL) and _target_zoom < STROKE_FULL_ENTER_ZOOM:
-			stroke_lod_level = int(BoardRenderPolicy.LodLevel.MEDIUM)
+		stroke_lod_level = int(_runtime.render_policy.stroke_lod_for_zoom_hysteretic(_target_zoom, -1))
 	var visible_rect: Rect2 = _target_visible_world_rect()
 	var visible_area: float = maxf(visible_rect.get_area(), 1.0)
 	var camera_delta_screen: float = camera_position.distance_to(_target_camera_position) * maxf(zoom, 0.001)
@@ -5804,6 +6345,10 @@ func _poll_text_worker() -> void:
 
 
 func _on_image_texture_ready(asset_id: String) -> void:
+	for entry: Variant in _rich_layouts.values():
+		var rich_layout: NotLightRichLayout = entry.get("layout") as NotLightRichLayout
+		if rich_layout != null and rich_layout.accept_image(_image_cache, asset_id) and _rich_cards_layer != null:
+			_rich_cards_layer.queue_redraw()
 	if _image_renderer != null:
 		_image_renderer.notify_texture_ready(asset_id)
 	queue_redraw()
@@ -5861,7 +6406,50 @@ func _apply_formula_frame_measurements() -> void:
 		_update_hover(get_local_mouse_position())
 
 
+func _on_rich_backend_changed() -> void:
+	for entry: Variant in _rich_layouts.values():
+		var layout: NotLightRichLayout = entry.get("layout") as NotLightRichLayout
+		if layout != null:
+			layout.reset_pending()
+	for entry: Variant in _visual_cache.values():
+		var graph: NotLightFunctionGraph = entry.get("graph") as NotLightFunctionGraph
+		if graph != null: graph.reset_formula_texture()
+	if not _rich_layouts.is_empty() or not _visual_cache.is_empty():
+		queue_redraw()
+
+
+func _retry_visible_rich_math() -> void:
+	_rich_retry_scheduled = false
+	if not is_inside_tree() or not is_visible_in_tree() or _rich_cards_layer == null:
+		return
+	if _camera_render_motion or _pointer_action != ACTION_NONE:
+		_rich_retry_scheduled = true
+		get_tree().create_timer(0.65).timeout.connect(_retry_visible_rich_math)
+		return
+	var again: bool = false
+	var changed: bool = false
+	for entry: Variant in _rich_layouts.values():
+		var card: NotLightRichRetainedCard = entry.get("card") as NotLightRichRetainedCard
+		var layout: NotLightRichLayout = entry.get("layout") as NotLightRichLayout
+		if layout == null or not is_instance_valid(card) or not card.visible:
+			continue
+		changed = layout.poll_math() or changed
+		again = layout.has_pending_math() or again
+	if changed:
+		_rich_cards_layer.queue_redraw()
+		set_process(true)
+	if again and not _rich_retry_scheduled:
+		_rich_retry_scheduled = true
+		get_tree().create_timer(0.65).timeout.connect(_retry_visible_rich_math)
+
+
 func _on_formula_texture_ready(cache_key: String) -> void:
+	for entry: Variant in _rich_layouts.values():
+		var rich_layout: NotLightRichLayout = entry.get("layout") as NotLightRichLayout
+		if rich_layout != null and rich_layout.accept_texture(cache_key) and _rich_cards_layer != null:
+			_rich_cards_layer.queue_redraw()
+	if not _visual_cache.is_empty() and _rich_cards_layer != null:
+		_rich_cards_layer.queue_redraw()
 	if _formula_renderer != null:
 		_formula_renderer.notify_texture_ready(cache_key)
 	if _note_portal_renderer != null and _runtime != null and _runtime.model.note_portals.size() > 0:
@@ -5976,6 +6564,9 @@ func _on_note_repository_notes_changed() -> void:
 
 
 func _on_runtime_changed() -> void:
+	for key: Variant in _space_previews.keys():
+		if _runtime == null or not _runtime.model.modules.contains(int(key)):
+			_space_previews.erase(key)
 	_prune_commit_handoff_ids()
 	if _stroke_handoff_renderer != null and not _stroke_commit_handoff_ids.is_empty():
 		_stroke_handoff_renderer.queue_redraw()
@@ -6001,6 +6592,8 @@ func _on_runtime_changed() -> void:
 
 
 func _on_selection_changed(_selected_ids: PackedInt64Array, _primary_id: int) -> void:
+	if _graph_active_id > 0 and (_selected_ids.size() != 1 or _primary_id != _graph_active_id):
+		cancel_visual_interaction()
 	queue_redraw()
 	_emit_context_anchor()
 
@@ -6052,7 +6645,7 @@ func _emit_context_anchor(force: bool = false) -> void:
 	for entity_id: int in selected_ids:
 		if not _runtime.model.contains(entity_id):
 			continue
-		var bounds: Rect2 = _runtime.model.get_entity_bounds(entity_id)
+		var bounds: Rect2 = _runtime.spatial_index.get_bounds(entity_id)
 		var screen_rect: Rect2 = Rect2(world_to_screen(bounds.position), bounds.size * zoom)
 		combined = combined.merge(screen_rect) if has_rect else screen_rect
 		has_rect = true
@@ -6082,6 +6675,7 @@ func refresh_palette() -> void:
 
 
 func _default_cursor() -> Control.CursorShape:
+	if not _shape_draft.is_empty(): return Control.CURSOR_CROSS
 	match _active_tool_id:
 		BoardToolController.TOOL_HAND:
 			return Control.CURSOR_DRAG
@@ -6174,3 +6768,320 @@ func _emit_zoom_if_needed(force: bool) -> void:
 		return
 	_last_emitted_zoom_percent = zoom_percent
 	zoom_changed.emit(zoom)
+
+
+func _draw_space_card(entity_id: int, module_id: String, rect: Rect2) -> void:
+	var border: Color = NotLightTheme.semantic_color("border_strong")
+	var foreground: Color = NotLightTheme.semantic_color("text")
+	NotLightVisualRenderer.rounded_card(self, rect, NotLightTheme.semantic_color("surface"), border, minf(rect.size.x, rect.size.y) * 0.028)
+	if rect.size.x < 85.0 or rect.size.y < 48.0:
+		return
+	var font: Font = _overlay_font if _overlay_font != null else ThemeDB.fallback_font
+	var font_size: int = clampi(roundi(17.0 * zoom), 11, 24)
+	var header_height: float = minf(rect.size.y * 0.35, maxf(25.0, 35.0 * zoom))
+	var inset: float = maxf(6.0, 10.0 * zoom)
+	var title: String = _runtime.model.modules.get_instance_title(entity_id)
+	var title_text: String = title if not title.is_empty() else NotLightL10n.text("spaces.embedded" if module_id == NotLightBoardSpaceContent.EMBEDDED_ID else "spaces.reference_type")
+	var header_inset: float = minf(inset * 0.5, header_height * 0.15)
+	NotLightVisualRenderer.rounded_card(self, Rect2(rect.position + Vector2.ONE * header_inset, Vector2(rect.size.x - header_inset * 2.0, header_height - header_inset)), Color(NotLightTheme.semantic_color("accent"), 0.12), Color.TRANSPARENT, header_inset)
+	draw_string(font, rect.position + Vector2(inset, header_height * 0.68), title_text, HORIZONTAL_ALIGNMENT_LEFT, maxf(1.0, rect.size.x - inset * 2.0), font_size, foreground)
+	var body: Rect2 = Rect2(rect.position + Vector2(inset, header_height + inset), rect.size - Vector2(inset * 2.0, header_height + inset * 2.0))
+	if not body.has_area():
+		return
+	if module_id == NotLightBoardSpaceContent.REFERENCE_ID:
+		draw_string(font, body.position + Vector2(0, font_size), NotLightL10n.text("spaces.reference_hint"), HORIZONTAL_ALIGNMENT_LEFT, body.size.x, maxi(10, font_size - 2), NotLightTheme.semantic_color("accent"))
+		return
+	var revision: int = _runtime.model.modules.get_revision(entity_id)
+	var cached: Dictionary = _space_previews.get(entity_id, {}) as Dictionary
+	if int(cached.get("revision", -1)) != revision:
+		var state: Dictionary = _runtime.model.modules.get_state(entity_id)
+		var bytes: PackedByteArray = NotLightBoardSpaceContent.decode_bytes(state.get("preview", []), NotLightBoardSpaceContent.MAX_PREVIEW_BYTES)
+		var texture: Texture2D = null
+		if not bytes.is_empty():
+			var image: Image = Image.new()
+			if image.load_png_from_buffer(bytes) == OK and image.get_width() <= 640 and image.get_height() <= 420:
+				texture = ImageTexture.create_from_image(image)
+		cached = {"revision": revision, "texture": texture, "mode": str(state.get("resize_mode", "fit"))}
+		if _space_previews.size() >= 24:
+			_space_previews.erase(_space_previews.keys()[0])
+		_space_previews[entity_id] = cached
+	var preview: Texture2D = cached.get("texture") as Texture2D
+	if preview == null:
+		draw_string(font, body.position + Vector2(0, font_size), NotLightL10n.text("spaces.embedded_hint"), HORIZONTAL_ALIGNMENT_LEFT, body.size.x, maxi(10, font_size - 2), NotLightTheme.semantic_color("text_muted"))
+		return
+	var pixel_size: Vector2 = preview.get_size()
+	if str(cached.get("mode", "fit")) == "window":
+		var visible_size: Vector2 = Vector2(minf(body.size.x, pixel_size.x * zoom), minf(body.size.y, pixel_size.y * zoom))
+		draw_texture_rect_region(preview, Rect2(body.position, visible_size), Rect2(Vector2.ZERO, visible_size / maxf(zoom, 0.001)))
+	else:
+		var factor: float = minf(body.size.x / pixel_size.x, body.size.y / pixel_size.y)
+		var fitted: Vector2 = pixel_size * factor
+		draw_texture_rect(preview, Rect2(body.get_center() - fitted * 0.5, fitted), false)
+
+# Visual tools use the same commands as other spatial objects; no node per shape.
+func begin_shape_placement(kind: String) -> void:
+	if _runtime == null or not NotLightVisualObjects.SHAPES.has(kind): return
+	commit_active_editor()
+	_cancel_pointer_action()
+	cancel_visual_interaction()
+	_runtime.selection.clear()
+	_shape_draft = NotLightVisualObjects.default_shape(kind)
+	for key: String in ["fill", "stroke", "width", "opacity", "filled", "radius", "sides"]:
+		if _last_shape_style.has(key): _shape_draft[key] = _last_shape_style[key]
+	_shape_draft["kind"] = kind
+	grab_focus()
+	mouse_default_cursor_shape = Control.CURSOR_CROSS
+	visual_interaction_changed.emit()
+
+func cancel_visual_interaction() -> bool:
+	if _graph_wheel_id > 0: _finish_graph_drag()
+	var was_active: bool = not _shape_draft.is_empty() or _graph_active_id > 0 or _graph_drag_id > 0
+	_shape_draft.clear()
+	_shape_dragging = false
+	_graph_active_id = 0
+	_graph_drag_id = 0
+	_graph_wheel_id = 0
+	_graph_draft.clear()
+	_graph_before.clear()
+	if was_active:
+		mouse_default_cursor_shape = _default_cursor()
+		visual_interaction_changed.emit()
+		queue_redraw()
+	return was_active
+
+func is_shape_placement_active() -> bool:
+	return not _shape_draft.is_empty()
+
+func graph_is_interactive(id: int) -> bool:
+	return id > 0 and _graph_active_id == id
+
+func toggle_graph_interaction(id: int) -> void:
+	var was_active: bool = graph_is_interactive(id)
+	cancel_visual_interaction()
+	if not was_active and _runtime != null and _runtime.model.modules.get_module_id(id) == NotLightVisualObjects.GRAPH_ID and not _runtime.model.transforms.is_locked(id):
+		_graph_active_id = id
+		grab_focus()
+	visual_interaction_changed.emit()
+	queue_redraw()
+
+func visual_state(id: int) -> Dictionary:
+	return _runtime.model.modules.get_state(id).duplicate(true) if _runtime != null and _runtime.model.modules.contains(id) else {}
+
+func apply_visual_state(id: int, state: Dictionary) -> bool:
+	if _runtime == null or not _runtime.model.modules.contains(id) or _runtime.model.transforms.is_locked(id): return false
+	var module_id: String = _runtime.model.modules.get_module_id(id)
+	var clean: Dictionary = NotLightVisualObjects.normalized(module_id, state)
+	if clean.is_empty(): return false
+	var old: Dictionary = _runtime.model.modules.get_record(id)
+	if old.get("instance_state", {}) == clean: return true
+	var next: Dictionary = old.duplicate(true)
+	next["instance_state"] = clean
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(id)
+	var next_bounds: Rect2=bounds
+	if module_id==NotLightVisualObjects.TIMELINE_ID and NotLightTimelineModel.extent(clean)!=NotLightTimelineModel.extent(old.get("instance_state",{})): next_bounds.size=NotLightTimelineModel.extent(clean)
+	var command: NotLightRichEditCommand = NotLightRichEditCommand.new(id, old, next, bounds, next_bounds, _runtime.model.transforms.get_rotation(id))
+	var success: bool = _runtime.commands.execute(command, _runtime)
+	if success and module_id == NotLightVisualObjects.SHAPE_ID: _last_shape_style = clean.duplicate(true)
+	return success
+
+func commit_graph_interaction() -> void:
+	if _graph_wheel_id > 0 or _graph_drag_id > 0:
+		_finish_graph_drag()
+
+func center_graph(id: int) -> void:
+	if _graph_wheel_id > 0: _finish_graph_drag()
+	apply_visual_state(id, NotLightVisualObjects.centered_graph(visual_state(id)))
+
+func _shape_drag_state() -> Dictionary:
+	var state: Dictionary = _shape_draft.duplicate(true)
+	if str(state.get("kind", "")) in ["line", "arrow"]:
+		var delta: Vector2 = NotLightVisualObjects.shape_drag_delta(_shape_start, _shape_end, state, _shape_square)
+		var span: Vector2 = delta.abs() * (2.0 if _shape_center else 1.0)
+		var extent: Vector2 = span.max(Vector2(16, 16))
+		state["reverse_x"] = delta.x < 0.0
+		state["reverse_y"] = delta.y >= 0.0
+		state["line_span_x"] = span.x / extent.x
+		state["line_span_y"] = span.y / extent.y
+	return state
+
+func toggle_timeline_mode(id: int) -> void:
+	if _runtime==null or _runtime.model.modules.get_module_id(id)!=NotLightVisualObjects.TIMELINE_ID: return
+	var state: Dictionary=visual_state(id)
+	state["mode"]="fit" if state.get("mode")=="scroll" else "scroll"
+	if apply_visual_state(id,state):
+		_timeline_offsets.erase(id)
+		queue_redraw()
+
+func scroll_timeline(id: int,direction: int) -> bool:
+	if _runtime==null or _runtime.model.modules.get_module_id(id)!=NotLightVisualObjects.TIMELINE_ID: return false
+	var state: Dictionary=visual_state(id)
+	if state.get("mode")!="scroll": return false
+	var plan: Dictionary=NotLightTimelineModel.layout(state)
+	var maximum: float=maxf(0,float(plan["length"])-float(plan["window"]))
+	if maximum<=0: return false
+	var offset: float=clampf(float(_timeline_offsets.get(id,0.0)),0,maximum)
+	var target: float=maximum if direction>0 else 0.0
+	for item: Dictionary in plan["placements"]:
+		var anchor: float=clampf(float(item["main"]),0,maximum)
+		if direction>0 and anchor>offset+0.01: target=minf(target,anchor)
+		if direction<0 and anchor<offset-0.01: target=maxf(target,anchor)
+	_timeline_offsets[id]=target
+	queue_redraw()
+	return true
+
+func _handle_visual_input(event: InputEvent) -> bool:
+	if _runtime!=null and event is InputEventMouseButton and event.pressed and event.shift_pressed and not event.ctrl_pressed and not event.meta_pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN,MOUSE_BUTTON_WHEEL_LEFT,MOUSE_BUTTON_WHEEL_RIGHT]:
+		var selected: int=_runtime.selection.primary_id
+		if selected>0 and _hit_test_selectable(event.position).entity_id==selected and scroll_timeline(selected,1 if event.button_index in [MOUSE_BUTTON_WHEEL_DOWN,MOUSE_BUTTON_WHEEL_RIGHT] else -1): return true
+	if not _shape_draft.is_empty():
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				_shape_dragging = true
+				_shape_start = screen_to_world(event.position)
+				_shape_end = _shape_start
+				_shape_square = event.shift_pressed
+				_shape_center = event.alt_pressed
+				set_process(true)
+				queue_redraw()
+			else:
+				if not _shape_dragging: return true
+				_shape_end = screen_to_world(event.position)
+				_shape_square = event.shift_pressed
+				_shape_center = event.alt_pressed
+				var state: Dictionary = _shape_drag_state()
+				var bounds: Rect2 = NotLightVisualObjects.shape_drag(_shape_start, _shape_end, state, _shape_square, _shape_center)
+				if _shape_start.distance_to(_shape_end) * zoom < 5.0:
+					state = _shape_draft.duplicate(true)
+					var extent: Vector2 = NotLightVisualObjects.default_size(NotLightVisualObjects.SHAPE_ID, state)
+					bounds = Rect2(_shape_start - extent * 0.5, extent)
+				var command: CreateModuleCommand = CreateModuleCommand.new(bounds, NotLightVisualObjects.SHAPE_ID, 1, state, NotLightL10n.text("visual.shape"), PackedStringArray(), _runtime.model.get_max_z_order() + 1)
+				cancel_visual_interaction()
+				if _runtime.commands.execute(command, _runtime): _runtime.selection.set_single(command.created_entity_id)
+			queue_redraw()
+			return true
+		if event is InputEventMouseMotion and not _shape_dragging:
+			mouse_default_cursor_shape = Control.CURSOR_CROSS
+			return true
+		if event is InputEventMouseMotion and _shape_dragging:
+			if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+				cancel_visual_interaction()
+				return true
+			_shape_end = screen_to_world(event.position)
+			_shape_square = event.shift_pressed
+			_shape_center = event.alt_pressed
+			queue_redraw()
+			return true
+		return false
+	if _graph_active_id <= 0 or _runtime == null: return false
+	var id: int = _graph_active_id
+	if not _runtime.model.modules.contains(id) or _runtime.model.transforms.is_locked(id):
+		cancel_visual_interaction()
+		return false
+	if not event is InputEventMouse and not event is InputEventGesture: return false
+	var bounds: Rect2 = _runtime.model.get_entity_bounds(id)
+	var rotation: float = _runtime.model.transforms.get_rotation(id)
+	var point: Vector2 = screen_to_world((event as InputEventMouse).position if event is InputEventMouse else (event as InputEventGesture).position)
+	point = bounds.get_center() + (point - bounds.get_center()).rotated(-rotation)
+	var area: Rect2 = NotLightVisualRenderer.graph_plot_rect(bounds, _graph_draft if not _graph_draft.is_empty() else _runtime.model.modules.get_state(id))
+	if not area.has_area(): return false
+	if event is InputEventMouseMotion and _graph_drag_id == id:
+		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_finish_graph_drag()
+			return true
+		var delta: Vector2 = event.relative.rotated(-rotation) / maxf(zoom, 0.001)
+		_graph_draft = _pan_graph(_graph_draft, area, delta)
+		queue_redraw()
+		return true
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and _graph_drag_id == id:
+		_finish_graph_drag()
+		return true
+	if _graph_drag_id > 0: return true
+	if not area.has_point(point):
+		if _graph_wheel_id > 0: _finish_graph_drag()
+		return false
+	var pointer: Vector2 = (event as InputEventMouse).position if event is InputEventMouse else (event as InputEventGesture).position
+	if _hit_test_selectable(pointer).entity_id != id: return false
+	if event is InputEventMouseButton:
+		if not event.pressed: return false
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if _graph_wheel_id > 0: _finish_graph_drag()
+			_graph_drag_id = id
+			_graph_before = _runtime.model.modules.get_record(id)
+			_graph_draft = visual_state(id)
+			set_process(true)
+			grab_focus()
+			return true
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+			var amount: float = maxf(absf(event.factor), 0.1)
+			var vertical: bool = event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
+			if vertical and (_input_mode == AppSettingsStore.InputMode.MOUSE or event.ctrl_pressed or event.meta_pressed):
+				_zoom_graph(id, area, point, pow(0.82, amount if event.button_index == MOUSE_BUTTON_WHEEL_UP else -amount))
+			else:
+				var direction: Vector2 = Vector2.ZERO
+				match event.button_index:
+					MOUSE_BUTTON_WHEEL_UP: direction.y = 1.0
+					MOUSE_BUTTON_WHEEL_DOWN: direction.y = -1.0
+					MOUSE_BUTTON_WHEEL_LEFT: direction.x = 1.0
+					MOUSE_BUTTON_WHEEL_RIGHT: direction.x = -1.0
+				_update_graph_gesture(id, _pan_graph(_gesture_graph_state(id), area, direction.rotated(-rotation) * TRACKPAD_WHEEL_PAN_PIXELS * amount / maxf(zoom, 0.001)))
+			return true
+	if event is InputEventMagnifyGesture:
+		_zoom_graph(id, area, point, 1.0 / maxf(event.factor, 0.01))
+		return true
+	if event is InputEventPanGesture:
+		_update_graph_gesture(id, _pan_graph(_gesture_graph_state(id), area, event.delta.rotated(-rotation) * GESTURE_PAN_MULTIPLIER / maxf(zoom, 0.001)))
+		return true
+	return false
+
+func _pan_graph(state: Dictionary, area: Rect2, delta: Vector2) -> Dictionary:
+	var limits: Rect2 = NotLightVisualObjects.graph_limits(state)
+	var shift: Vector2 = Vector2(-delta.x, delta.y) / area.size * limits.size
+	var next: Dictionary = NotLightVisualObjects.with_limits(state, Rect2(limits.position + shift, limits.size))
+	return state if next.is_empty() else next
+
+func _zoom_graph(id: int, area: Rect2, point: Vector2, factor: float) -> void:
+	var state: Dictionary = _gesture_graph_state(id)
+	var limits: Rect2 = NotLightVisualObjects.graph_limits(state)
+	var unit: Vector2 = (point - area.position) / area.size
+	unit.y = 1.0 - unit.y
+	var extent: Vector2 = limits.size * clampf(factor, 0.2, 5.0)
+	var next: Dictionary = NotLightVisualObjects.with_limits(state, Rect2(limits.position + unit * (limits.size - extent), extent))
+	if not next.is_empty(): _update_graph_gesture(id, next)
+
+func _gesture_graph_state(id: int) -> Dictionary:
+	return _graph_draft if _graph_wheel_id == id and not _graph_draft.is_empty() else visual_state(id)
+
+func _update_graph_gesture(id: int, next: Dictionary) -> void:
+	if next.is_empty(): return
+	if _graph_wheel_id != id:
+		if _graph_wheel_id > 0: _finish_graph_drag()
+		_graph_wheel_id = id
+		_graph_before = _runtime.model.modules.get_record(id)
+	_graph_draft = next
+	_graph_wheel_idle = 0.0
+	set_process(true)
+	queue_redraw()
+
+func _finish_graph_drag() -> void:
+	var id: int = _graph_drag_id if _graph_drag_id > 0 else _graph_wheel_id
+	var next: Dictionary = _graph_draft.duplicate(true)
+	var before: Dictionary = _graph_before.duplicate(true)
+	_graph_drag_id = 0
+	_graph_wheel_id = 0
+	_graph_draft.clear()
+	_graph_before.clear()
+	if _runtime != null and _runtime.model.modules.contains(id) and _runtime.model.modules.get_record(id) == before:
+		apply_visual_state(id, next)
+	queue_redraw()
+
+
+func set_spatial_alignment_enabled(enabled: bool) -> void:
+	if _alignment_enabled == enabled: return
+	_alignment_enabled = enabled
+	_alignment_lines.clear()
+	queue_redraw()
+
+func align_selection(mode: int) -> bool:
+	if _runtime == null or _pointer_action != ACTION_NONE: return false
+	commit_active_editor()
+	return BoardSpatialAlignment.execute(_runtime, mode)

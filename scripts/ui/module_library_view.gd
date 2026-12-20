@@ -33,6 +33,7 @@ var _selected_module_id: String = ""
 var _empty_panel: PanelContainer
 var _empty_title: Label
 var _empty_body: Label
+var _empty_action: Button
 var _load_more_button: Button
 var _visible_limit: int = PAGE_SIZE
 var _artwork_cache: Dictionary = {}
@@ -251,6 +252,11 @@ func _build_ui() -> void:
 	_empty_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	empty_box.add_child(_empty_body)
+	_empty_action = Button.new()
+	_empty_action.theme_type_variation = &"PrimaryButton"
+	_empty_action.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_empty_action.pressed.connect(_on_empty_action)
+	empty_box.add_child(_empty_action)
 
 	_load_more_button = Button.new()
 	_load_more_button.theme_type_variation = "GhostButton"
@@ -327,9 +333,11 @@ func _refresh() -> void:
 		if modules.is_empty():
 			NotLightL10n.bind_text(_empty_title, "modules.library.empty_title")
 			NotLightL10n.bind_text(_empty_body, "modules.library.empty_body")
+			NotLightL10n.bind_text(_empty_action, "hub.empty.import_modules")
 		else:
 			NotLightL10n.bind_text(_empty_title, "common.nothing_found")
 			NotLightL10n.bind_text(_empty_body, "modules.library.no_results")
+			NotLightL10n.bind_text(_empty_action, "hub.filters.clear")
 	var shown: int = mini(_visible_limit, matching.size())
 	for index: int in range(shown):
 		var info: Dictionary = matching[index]
@@ -459,6 +467,16 @@ func _queue_search_refresh(_value: String) -> void:
 		_reset_filter_and_refresh()
 		return
 	_search_debounce.start()
+
+
+func _on_empty_action() -> void:
+	if registry == null or registry.list_modules().is_empty():
+		open_import_dialog()
+		return
+	_search_edit.text = ""
+	_status_filter.select(0)
+	_search_debounce.stop()
+	_reset_filter_and_refresh()
 
 
 func _on_filter_changed(_value: String) -> void:

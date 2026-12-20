@@ -9,7 +9,7 @@ const DEFAULT_LOCALE: String = "ru"
 const CORE_LOCALIZATION_DIR: String = "res://localization/core"
 const DEFAULT_MODULE_ROOT: String = "user://notlight/modules"
 const SUPPORTED_LOCALES: Array[String] = ["ru", "be", "en", "uk"]
-var current_locale: String = DEFAULT_LOCALE
+var current_locale: String = "en"
 var _core_bundles: Dictionary = {}
 var _module_paths: Dictionary = {}
 var _module_bundles: Dictionary = {}
@@ -22,6 +22,7 @@ func _enter_tree() -> void:
 	# locale-change signals are available to Hub/Board UI immediately. Core UI
 	# translations themselves also have a parser-safe JSON fallback in NotLightL10n.
 	reload_core()
+	TranslationServer.set_locale(current_locale)
 
 
 func _ready() -> void:

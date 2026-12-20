@@ -1,0 +1,21 @@
+# v40_80 — Native geometry development preview
+
+Base reconstructed from the v40_74 full source and patches v40_75 through v40_79. Godot 4.4.1; no new dependencies. Project version remains 0.3.0-rc1. Concept screenshots are design references, not screenshots of this build.
+
+## Use
+
+- Create object → Geometry, in the main or embedded board. Double-click to edit. The initial example is a triangle with a dependent midpoint and angles. Select / drag moves free points; dependent points are calculated. Point adds a free point; other tools select points in construction order. Finish polygon closes a multi-point polygon. Select a point to delete it and its dependents. Clear starts an empty construction. Example resets the draft. Apply commits a native object or one normal undoable edit; Cancel discards the draft.
+- Color, fill, dashed lines, measurements, labels and equality marks are options for newly created elements. Select a point to rename it or edit its exact coordinates; the element selector lets you edit styling or remove individual primitives. Fit construction reframes the editor after changes. Use Source for full declarative control, including custom fill colors. Source is a bounded JSON definition, not executable code. For midpoint select two points; projection select point then line endpoints; intersection select the two endpoint pairs; bisector foot select endpoint, vertex, endpoint. Add a segment to connect the computed point. Arc and sector use the minor arc with radius from start point. No general constraint solver, arbitrary major arcs, automatic label collision resolution or full CAD editor.
+- Rich table: select a cell → Insert / edit geometry. This opens the same editor; it replaces the first geometry in the cell or appends a copy. Existing Graph tool remains available. Paste copied visual accepts both native graph and geometry tokens; Remove geometry removes the first geometry in a cell.
+- Rich document: Insert / edit graph or geometry inserts at the source caret. To edit an existing embed, select its complete Markdown token in Source before using the corresponding button. Paste copied visual accepts full standalone graph/geometry tokens. Existing text is preserved except when replacing the selected token. Rich embeds are not interactive directly in reading mode and are not linked to the original board object.
+- In a standalone geometry card use the contextual triangle copy button to copy an embed token; for graph use the existing graph copy button. The new data format is described in the root AI generation guide.
+
+## Implementation
+
+`geometry_model.gd`: normalized bounded wire state, dependency evaluation and hex transport. `geometry_renderer.gd`: shared native CanvasItem renderer and isotropic Cartesian transform. `geometry_editor.gd`: draft UI and pointer input. Native module registration reuses existing ModuleStore, creation and edit commands, storage and portable package paths. No external package or executable math code. Native board caches up to 48 resolved geometry states; rich layout up to eight distinct geometry definitions. Cyclic/degenerate derived points are omitted, not fabricated. Unchanged board state does not rerun dependency evaluation while cache entries remain. No measured performance claim.
+
+## Validation and limitations
+
+Python static contracts, project and localization validation are run during authoring. `tools/visual_objects_smoke_test.gd` now includes geometry resolution, cycles, token and mixed rich layouts, module creation, document load, undo and redo. The existing Windows build gate runs that test. Godot is not installed in the authoring environment, so compilation, smoke test execution, actual portable import, interactive UX and both themes are **not verified**. Do not treat this as a release-tested build. The demo package was generated externally and structurally checked (header, digest, IDs, direct dependency list and embedded tokens). It requires v40_80 or later.
+
+Four locale bundles and Russian fallback were updated, including removal of “optional” from the Seshat credit. The user's unprovided custom examples/screenshots were not reconstructed: the archive includes the supplied mockups and a new demo board only.

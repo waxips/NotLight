@@ -42,7 +42,7 @@ func _ready() -> void:
 	theme_type_variation = "FloatingPanel"
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	z_index = 161
+	z_index = 220
 	_build_ui()
 
 

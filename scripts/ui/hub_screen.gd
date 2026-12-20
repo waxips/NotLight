@@ -8,7 +8,8 @@ signal exit_requested
 const SECTION_BOARDS: int = 0
 const SECTION_LIBRARY: int = 1
 const SECTION_MODULES: int = 2
-const BOARD_PAGE_SIZE: int = 120
+const BOARD_PAGE_SIZE: int = 24
+const ALL_FOLDERS: String = "*"
 
 var repository: BoardRepository
 var asset_library: AssetLibraryService
@@ -36,14 +37,42 @@ var _empty_description: Label
 var _empty_create_button: Button
 var _count_label: Label
 var _boards_load_more_button: Button
-var _visible_board_limit: int = BOARD_PAGE_SIZE
+var _board_page_index: int = 0
+var _boards_previous_button: Button
+var _boards_page_label: Label
+var _boards_pager: PanelContainer
+var _boards_scroll: ScrollContainer
+var _boards_scroll_margin: MarginContainer
+var _search_timer: Timer
+var _folder_filter: OptionButton
+var _favorite_filter: Button
+var _sort_filter: OptionButton
+var _sort_mode: int = 0
+var _favorites_only: bool = false
+var _empty_reset_button: Button
+var _folder_menu: MenuButton
+var _folder_dialog: NameDialog
+var _folder_delete_dialog: ConfirmActionDialog
+var _move_folder_menu: PopupMenu
+var _move_folder_ids: PackedStringArray = PackedStringArray()
+var _move_board_id: String = ""
+var _folder_data: Dictionary = {}
+var _selected_folder: String = ALL_FOLDERS
+var _folder_edit_id: String = ""
 var _create_dialog: NameDialog
 var _rename_dialog: NameDialog
 var _delete_dialog: ConfirmActionDialog
 var _settings_dialog: SettingsDialog
 var _credits_dialog: CreditsDialog
 var _about_dialog: ProjectAboutDialog
+const DEMO_BOARD_DIR: String = "res://demo_boards"
+var _demo_menu: MenuButton
+var _demo_paths: PackedStringArray = PackedStringArray()
+var _pending_import_demo: bool = false
 var _board_import_dialog: FileDialog
+var _board_import_preflight: AssetImportPreflightDialog
+var _pending_import_path: String = ""
+var _pending_import_token: String = ""
 var _board_export_dialog: FileDialog
 var _board_export_options_dialog: BoardExportOptionsDialog
 var _asset_view: AssetLibraryView
@@ -99,6 +128,7 @@ func configure(
 	asset_library = library_service
 	settings = app_settings
 	portable_packages = package_service
+	_refresh_demo_menu()
 	pdf_media = pdf_service
 	pdf_optimizer = pdf_optimization_service
 	self.video_extract = video_extract
@@ -150,7 +180,7 @@ func prepare_for_activation() -> void:
 	# Hub is retained between board visits. Hidden views only mark themselves dirty;
 	# materialization is deferred until the Hub is actually visible again. This keeps
 	# board saves/imports from rebuilding hundreds of hidden cards.
-	if _boards_refresh_pending:
+	if _boards_refresh_pending and _section == SECTION_BOARDS:
 		_reload_boards()
 	if _section == SECTION_LIBRARY and _asset_view != null:
 		_asset_view.resume_deferred_refresh()
@@ -206,11 +236,17 @@ func is_global_interaction_available() -> bool:
 		return false
 	# Settings has its own contextual Pie and therefore remains a valid global
 	# interaction surface. Other modal workflows still block the global Pie.
+	if (_folder_dialog != null and _folder_dialog.visible) or (_folder_delete_dialog != null and _folder_delete_dialog.visible) or (_move_folder_menu != null and _move_folder_menu.visible):
+		return false
+	if (_about_dialog != null and _about_dialog.visible) or (_credits_dialog != null and _credits_dialog.visible):
+		return false
 	if _create_dialog != null and _create_dialog.visible:
 		return false
 	if _rename_dialog != null and _rename_dialog.visible:
 		return false
 	if _delete_dialog != null and _delete_dialog.visible:
+		return false
+	if _board_import_preflight != null and _board_import_preflight.visible:
 		return false
 	if _board_export_options_dialog != null and _board_export_options_dialog.visible:
 		return false
@@ -785,6 +821,8 @@ func show_action_message(localized_message_key: String, values: Dictionary = {},
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if (_about_dialog != null and _about_dialog.visible) or (_credits_dialog != null and _credits_dialog.visible) or (_folder_dialog != null and _folder_dialog.visible) or (_folder_delete_dialog != null and _folder_delete_dialog.visible) or (_move_folder_menu != null and _move_folder_menu.visible):
+		return
 	if (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible) or (_spatial_library != null and _spatial_library.is_open()) or (_board_export_options_dialog != null and _board_export_options_dialog.visible):
 		return
 	if event is not InputEventKey:
@@ -961,8 +999,16 @@ func _build_boards_page(parent: Control) -> void:
 	NotLightL10n.bind_placeholder_text(_search_edit, "hub.boards.search")
 	_search_edit.clear_button_enabled = true
 	_search_edit.right_icon = load("res://assets/icons/search.svg") as Texture2D
-	_search_edit.custom_minimum_size = Vector2(350.0, 44.0)
-	_search_edit.text_changed.connect(func(_text: String) -> void: _reset_board_paging_and_render())
+	_search_edit.custom_minimum_size = Vector2(240.0, 44.0)
+	_search_timer = Timer.new()
+	_search_timer.one_shot = true
+	_search_timer.wait_time = 0.18
+	_search_timer.timeout.connect(_reset_board_paging_and_render)
+	add_child(_search_timer)
+	_search_edit.text_changed.connect(func(_text: String) -> void: _search_timer.start())
+	_search_edit.text_submitted.connect(func(_text: String) -> void:
+		_search_timer.stop()
+		_reset_board_paging_and_render())
 	board_actions.add_child(_search_edit)
 	var list_header: HBoxContainer = HBoxContainer.new()
 	page.add_child(list_header)
@@ -970,15 +1016,61 @@ func _build_boards_page(parent: Control) -> void:
 	_count_label.theme_type_variation = "SectionLabel"
 	_count_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list_header.add_child(_count_label)
-	var privacy: Label = Label.new()
-	NotLightL10n.bind_text(privacy, "hub.boards.local")
-	privacy.theme_type_variation = "CaptionLabel"
-	list_header.add_child(privacy)
+	_demo_menu = MenuButton.new()
+	_demo_menu.theme_type_variation = &"GhostButton"
+	NotLightL10n.bind_text(_demo_menu, "hub.examples.title")
+	NotLightL10n.bind_tooltip(_demo_menu, "hub.examples.help")
+	_demo_menu.get_popup().id_pressed.connect(_on_demo_selected)
+	list_header.add_child(_demo_menu)
+	NotLightTheme.style_borderless_window(_demo_menu.get_popup())
+	_demo_menu.hide()
+	_folder_filter = OptionButton.new()
+	_folder_filter.fit_to_longest_item = false
+	_folder_filter.custom_minimum_size = Vector2(210, 40)
+	_folder_filter.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_folder_filter.theme_type_variation = &"SettingsOptionButton"
+	_folder_filter.item_selected.connect(_on_folder_selected)
+	list_header.add_child(_folder_filter)
+	_folder_menu = MenuButton.new()
+	_folder_menu.icon = preload("res://assets/icons/folder.svg")
+	_folder_menu.theme_type_variation = &"GhostButton"
+	NotLightL10n.bind_text(_folder_menu, "hub.folders.manage")
+	_folder_menu.get_popup().about_to_popup.connect(_prepare_folder_menu)
+	_folder_menu.get_popup().id_pressed.connect(_on_folder_action)
+	list_header.add_child(_folder_menu)
+	_favorite_filter = Button.new()
+	_favorite_filter.theme_type_variation = &"GhostButton"
+	_favorite_filter.toggle_mode = true
+	_favorite_filter.icon = preload("res://assets/icons/board_star.svg")
+	NotLightL10n.bind_text(_favorite_filter, "hub.favorite.filter")
+	_favorite_filter.toggled.connect(func(enabled: bool) -> void:
+		_favorites_only = enabled
+		_reset_board_paging_and_render())
+	list_header.add_child(_favorite_filter)
+	_sort_filter = OptionButton.new()
+	_sort_filter.theme_type_variation = &"SettingsOptionButton"
+	_sort_filter.fit_to_longest_item = false
+	_sort_filter.custom_minimum_size = Vector2(190, 40)
+	_sort_filter.item_selected.connect(func(index: int) -> void:
+		_sort_mode = index
+		_reset_board_paging_and_render())
+	list_header.add_child(_sort_filter)
+	_refresh_sort_filter()
+	NotLightTheme.style_borderless_window(_folder_menu.get_popup())
+	# The scroll viewport owns all available height; the pager is an overlay,
+	# not a row in the VBox that cuts off the board cards.
+	var board_viewport: Control = Control.new()
+	board_viewport.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	board_viewport.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	board_viewport.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	page.add_child(board_viewport)
 	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	board_viewport.add_child(scroll)
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page.add_child(scroll)
+	_boards_scroll = scroll
 	var margin: MarginContainer = MarginContainer.new()
+	_boards_scroll_margin = margin
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	margin.add_theme_constant_override("margin_right", 10)
 	margin.add_theme_constant_override("margin_bottom", 12)
@@ -992,14 +1084,40 @@ func _build_boards_page(parent: Control) -> void:
 	_grid.add_theme_constant_override("h_separation", 18)
 	_grid.add_theme_constant_override("v_separation", 18)
 	stack.add_child(_grid)
+	_boards_pager = PanelContainer.new()
+	_boards_pager.theme_type_variation = &"HubPagerPanel"
+	_boards_pager.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_boards_pager.mouse_filter = Control.MOUSE_FILTER_STOP
+	board_viewport.add_child(_boards_pager)
+	_boards_pager.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_boards_pager.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_boards_pager.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_boards_pager.hide()
+	board_viewport.resized.connect(_position_boards_pager)
+	_boards_pager.minimum_size_changed.connect(_position_boards_pager)
+	var pager: HBoxContainer = HBoxContainer.new()
+	pager.alignment = BoxContainer.ALIGNMENT_CENTER
+	pager.add_theme_constant_override("separation",10)
+	_boards_pager.add_child(pager)
+	_boards_previous_button = Button.new()
+	_boards_previous_button.theme_type_variation = &"HubNavButton"
+	_boards_previous_button.text = "‹"
+	_boards_previous_button.custom_minimum_size=Vector2(44,38)
+	NotLightL10n.bind_tooltip(_boards_previous_button,"hub.folders.previous")
+	_boards_previous_button.pressed.connect(_previous_board_page)
+	pager.add_child(_boards_previous_button)
+	_boards_page_label = Label.new()
+	_boards_page_label.theme_type_variation = &"CaptionStrongLabel"
+	_boards_page_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boards_page_label.custom_minimum_size = Vector2(92, 22)
+	pager.add_child(_boards_page_label)
 	_boards_load_more_button = Button.new()
-	NotLightL10n.bind_text(_boards_load_more_button, "common.show_more")
-	NotLightL10n.bind_tooltip(_boards_load_more_button, "hub.boards.more_help")
-	_boards_load_more_button.theme_type_variation = "GhostButton"
-	_boards_load_more_button.custom_minimum_size = Vector2(0.0, 42.0)
-	_boards_load_more_button.visible = false
+	_boards_load_more_button.theme_type_variation = &"HubNavButton"
+	_boards_load_more_button.text = "›"
+	_boards_load_more_button.custom_minimum_size=Vector2(44,38)
+	NotLightL10n.bind_tooltip(_boards_load_more_button,"hub.folders.next")
 	_boards_load_more_button.pressed.connect(_load_more_boards)
-	stack.add_child(_boards_load_more_button)
+	pager.add_child(_boards_load_more_button)
 	_empty_panel = PanelContainer.new()
 	_empty_panel.theme_type_variation = "CardPanel"
 	_empty_panel.custom_minimum_size = Vector2(0.0, 300.0)
@@ -1099,6 +1217,13 @@ func _build_empty_state(panel: PanelContainer) -> void:
 	_empty_create_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_empty_create_button.pressed.connect(_open_create_dialog)
 	content.add_child(_empty_create_button)
+	_empty_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_reset_button = Button.new()
+	_empty_reset_button.theme_type_variation = &"GhostButton"
+	_empty_reset_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	NotLightL10n.bind_text(_empty_reset_button, "hub.filters.clear")
+	_empty_reset_button.pressed.connect(_clear_board_filters)
+	content.add_child(_empty_reset_button)
 
 
 func _build_resource_rename_controller() -> void:
@@ -1109,6 +1234,16 @@ func _build_resource_rename_controller() -> void:
 
 
 func _build_dialogs() -> void:
+	_folder_dialog = NameDialog.new()
+	_folder_dialog.submitted.connect(_save_folder_name)
+	add_child(_folder_dialog)
+	_folder_delete_dialog = ConfirmActionDialog.new()
+	_folder_delete_dialog.confirmed.connect(_delete_folder)
+	add_child(_folder_delete_dialog)
+	_move_folder_menu = PopupMenu.new()
+	_move_folder_menu.id_pressed.connect(_move_board_to_folder)
+	add_child(_move_folder_menu)
+	NotLightTheme.style_borderless_window(_move_folder_menu)
 	_create_dialog = NameDialog.new()
 	_create_dialog.submitted.connect(_create_board)
 	add_child(_create_dialog)
@@ -1131,6 +1266,13 @@ func _build_dialogs() -> void:
 	_board_import_dialog.filters = PackedStringArray(["*.notlight-board;%s;application/octet-stream" % NotLightL10n.text("file_filter.board_package")])
 	_board_import_dialog.file_selected.connect(_on_board_package_selected)
 	add_child(_board_import_dialog)
+	_board_import_preflight = AssetImportPreflightDialog.new()
+	_board_import_preflight.board_import_requested.connect(_on_board_import_approved)
+	_board_import_preflight.cancel_requested.connect(func() -> void:
+		_pending_import_path = ""
+		_pending_import_token = ""
+		_pending_import_demo = false)
+	add_child(_board_import_preflight)
 	_board_export_dialog = FileDialog.new()
 	_board_export_dialog.access = FileDialog.ACCESS_FILESYSTEM
 	_board_export_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
@@ -1274,12 +1416,14 @@ func _set_section(section: int) -> void:
 		_asset_view.resume_deferred_refresh()
 	elif _section == SECTION_MODULES and _module_view != null:
 		_module_view.resume_deferred_refresh()
+	if _section == SECTION_BOARDS and _boards_refresh_pending:
+		_reload_boards()
 	_sync_spatial_input_ownership()
 	call_deferred("_focus_section_context")
 
 
 func _on_boards_changed() -> void:
-	if not is_visible_in_tree():
+	if not is_visible_in_tree() or _section != SECTION_BOARDS:
 		_boards_refresh_pending = true
 		return
 	_reload_boards()
@@ -1290,19 +1434,183 @@ func _reload_boards() -> void:
 		return
 	_boards_refresh_pending = false
 	_all_boards = repository.list_boards()
-	_visible_board_limit = _board_page_size()
+	_folder_data = repository.get_board_folders()
+	_refresh_folder_filter()
 	_render_boards()
 
 
+func _folder_names() -> Dictionary:
+	return _folder_data.get("folders", {}) as Dictionary
+
+
+func _folder_ids() -> Array[String]:
+	var names: Dictionary = _folder_names()
+	var ids: Array[String] = []
+	for id: Variant in names:
+		ids.append(str(id))
+	ids.sort_custom(func(a: String, b: String) -> bool: return str(names[a]).nocasecmp_to(str(names[b])) < 0)
+	return ids
+
+
+func _board_folder(board_id: String) -> String:
+	var membership: Dictionary = _folder_data.get("membership", {}) as Dictionary
+	var id: String = str(membership.get(board_id, ""))
+	return id if _folder_names().has(id) else ""
+
+
+func _refresh_folder_filter() -> void:
+	if _folder_filter == null:
+		return
+	if _selected_folder != ALL_FOLDERS and not _selected_folder.is_empty() and not _folder_names().has(_selected_folder):
+		_selected_folder = ALL_FOLDERS
+	_folder_filter.clear()
+	_folder_filter.add_item(NotLightL10n.text("hub.folders.all"))
+	_folder_filter.set_item_metadata(0, ALL_FOLDERS)
+	_folder_filter.add_item(NotLightL10n.text("hub.folders.unfiled"))
+	_folder_filter.set_item_metadata(1, "")
+	for id: String in _folder_ids():
+		_folder_filter.add_icon_item(preload("res://assets/icons/folder.svg"), str(_folder_names()[id]))
+		_folder_filter.set_item_metadata(_folder_filter.item_count - 1, id)
+	for index: int in range(_folder_filter.item_count):
+		if str(_folder_filter.get_item_metadata(index)) == _selected_folder:
+			_folder_filter.select(index)
+			break
+	_folder_menu.disabled = _folder_data.is_empty()
+
+
+func _on_folder_selected(index: int) -> void:
+	_selected_folder = str(_folder_filter.get_item_metadata(index))
+	_reset_board_paging_and_render()
+
+
+func _prepare_folder_menu() -> void:
+	var popup: PopupMenu = _folder_menu.get_popup()
+	popup.clear()
+	popup.add_item(NotLightL10n.text("hub.folders.new"), 0)
+	popup.add_item(NotLightL10n.text("common.rename"), 1)
+	popup.add_item(NotLightL10n.text("common.delete"), 2)
+	var named: bool = _folder_names().has(_selected_folder)
+	popup.set_item_disabled(1, not named)
+	popup.set_item_disabled(2, not named)
+
+
+func _on_folder_action(action: int) -> void:
+	_folder_edit_id = _selected_folder if action != 0 else ""
+	if action == 2:
+		_folder_delete_dialog.open_dialog(NotLightL10n.text("hub.folders.delete_title"), NotLightL10n.text("hub.folders.delete_help"), NotLightL10n.text("common.delete"), true)
+	else:
+		_folder_dialog.open_dialog(NotLightL10n.text("hub.folders.new" if action == 0 else "common.rename"), NotLightL10n.text("hub.folders.name_help"), str(_folder_names().get(_folder_edit_id, "")), NotLightL10n.text("common.save"))
+
+
+func _save_folder_name(value: String) -> void:
+	if _folder_edit_id.is_empty():
+		var id: String = repository.create_board_folder(value)
+		if id.is_empty():
+			_show_error(NotLightL10n.text("hub.folders.error"))
+			return
+		_selected_folder = id
+	elif not repository.rename_board_folder(_folder_edit_id, value):
+		_show_error(NotLightL10n.text("hub.folders.error"))
+		return
+	_board_page_index = 0
+	_reload_boards()
+
+
+func _delete_folder() -> void:
+	if not repository.delete_board_folder(_folder_edit_id):
+		_show_error(NotLightL10n.text("hub.folders.error"))
+		return
+	_selected_folder = ALL_FOLDERS
+	_board_page_index = 0
+	_reload_boards()
+
+
+func _open_move_folder_menu(board_id: String) -> void:
+	if _folder_data.is_empty():
+		_show_error(NotLightL10n.text("hub.folders.error"))
+		return
+	_move_board_id = board_id
+	_move_folder_menu.clear()
+	_move_folder_ids = PackedStringArray([""])
+	_move_folder_ids.append_array(PackedStringArray(_folder_ids()))
+	for index: int in range(_move_folder_ids.size()):
+		var id: String = _move_folder_ids[index]
+		_move_folder_menu.add_radio_check_item(NotLightL10n.text("hub.folders.unfiled") if id.is_empty() else str(_folder_names()[id]), index)
+		_move_folder_menu.set_item_checked(index, id == _board_folder(board_id))
+	_move_folder_menu.popup_centered(Vector2i(300, 0))
+
+
+func _move_board_to_folder(index: int) -> void:
+	if index < 0 or index >= _move_folder_ids.size():
+		return
+	if not repository.move_board_to_folder(_move_board_id, _move_folder_ids[index]):
+		_show_error(NotLightL10n.text("hub.folders.error"))
+		return
+	_reload_boards()
+
+
+func _assign_created_board_folder(board_id: String, folder_id: String) -> void:
+	if not folder_id.is_empty() and folder_id != ALL_FOLDERS:
+		if not repository.move_board_to_folder(board_id, folder_id):
+			_show_error(NotLightL10n.text("hub.folders.error"))
+		_reload_boards()
+
+
+func _refresh_sort_filter() -> void:
+	if _sort_filter == null:
+		return
+	_sort_filter.clear()
+	for key: String in ["hub.sort.updated", "hub.sort.created", "hub.sort.name_asc", "hub.sort.name_desc"]:
+		_sort_filter.add_item(NotLightL10n.text(key))
+	_sort_filter.select(_sort_mode)
+
+
+func _is_favorite(board_id: String) -> bool:
+	var favorites: Variant = _folder_data.get("favorites", {})
+	return bool((favorites as Dictionary).get(board_id, false)) if favorites is Dictionary else false
+
+
+func _set_favorite(board_id: String, enabled: bool) -> void:
+	if not repository.set_board_favorite(board_id, enabled):
+		_show_error(NotLightL10n.text("hub.favorite.error"))
+		return
+	_folder_data = repository.get_board_folders()
+	if _favorites_only:
+		_render_boards()
+	else:
+		for child: Node in _grid.get_children():
+			if child is BoardCard and str((child as BoardCard).metadata.get("id", "")) == board_id:
+				(child as BoardCard).set_favorite(enabled)
+				break
+
+
+func _clear_board_filters() -> void:
+	_search_timer.stop()
+	_search_edit.text = ""
+	_selected_folder = ALL_FOLDERS
+	_favorites_only = false
+	_favorite_filter.set_pressed_no_signal(false)
+	_refresh_folder_filter()
+	_reset_board_paging_and_render()
+
+
+func _sort_boards(left: Dictionary, right: Dictionary) -> bool:
+	if _sort_mode == 2 or _sort_mode == 3:
+		var order: int = str(left.get("name", "")).naturalnocasecmp_to(str(right.get("name", "")))
+		if order != 0:
+			return order < 0 if _sort_mode == 2 else order > 0
+	else:
+		var key: String = "created_at_unix" if _sort_mode == 1 else "updated_at_unix"
+		var a: int = int(left.get(key, 0))
+		var b: int = int(right.get(key, 0))
+		if a != b:
+			return a > b
+	return str(left.get("id", "")) < str(right.get("id", ""))
+
+
 func _board_page_size() -> int:
-	if settings == null:
-		return BOARD_PAGE_SIZE
-	var budget: Dictionary = settings.get_performance_budget()
-	return clampi(
-		int(budget.get("materialized_ui_budget", BOARD_PAGE_SIZE)),
-		40,
-		AppSettingsStore.MAX_MATERIALIZED_UI_BUDGET
-	)
+	# A hard cap prevents "show more" from accumulating hundreds of live Controls.
+	return BOARD_PAGE_SIZE
 
 
 func _render_boards() -> void:
@@ -1311,42 +1619,55 @@ func _render_boards() -> void:
 	for child: Node in _grid.get_children():
 		_grid.remove_child(child)
 		child.queue_free()
-	var query: String = _search_edit.text.strip_edges().to_lower() if _search_edit != null else ""
+	var query: String = _search_edit.text.strip_edges().to_lower()
 	var matching: Array[Dictionary] = []
 	for board_metadata: Dictionary in _all_boards:
+		if _favorites_only and not _is_favorite(str(board_metadata.get("id", ""))):
+			continue
+		var folder_id: String = _board_folder(str(board_metadata.get("id", "")))
+		if _selected_folder != ALL_FOLDERS and folder_id != _selected_folder:
+			continue
 		if not query.is_empty() and not str(board_metadata.get("name", "")).to_lower().contains(query):
 			continue
 		matching.append(board_metadata)
-	var shown: int = mini(matching.size(), _visible_board_limit)
-	for index: int in range(shown):
-		var visible_metadata: Dictionary = matching[index]
+	matching.sort_custom(_sort_boards)
+	var total_matching: int = matching.size()
+	var page_size: int = _board_page_size()
+	var page_count: int = maxi(1, ceili(float(total_matching) / float(page_size)))
+	_board_page_index = clampi(_board_page_index, 0, page_count - 1)
+	var first: int = _board_page_index * page_size
+	for index: int in range(first, mini(first + page_size, total_matching)):
 		var card: BoardCard = BoardCard.new()
 		card.open_requested.connect(func(board_id: String) -> void: board_open_requested.emit(board_id))
 		card.rename_requested.connect(_open_rename_dialog)
 		card.duplicate_requested.connect(_duplicate_board)
 		card.export_requested.connect(_open_board_export_dialog)
 		card.delete_requested.connect(_open_delete_dialog)
+		card.move_folder_requested.connect(_open_move_folder_menu)
 		_grid.add_child(card)
-		card.configure(visible_metadata)
-	var total_matching: int = matching.size()
-	if query.is_empty():
-		_count_label.text = (
-			NotLightL10n.text("hub.boards.count", {"count": _all_boards.size()})
-			if not _all_boards.is_empty()
-			else NotLightL10n.text("hub.boards.none")
-		)
-	else:
-		_count_label.text = NotLightL10n.text("hub.boards.found", {"count": total_matching})
-	if _boards_load_more_button != null:
-		_boards_load_more_button.visible = shown < total_matching
-		_boards_load_more_button.text = NotLightL10n.text("common.show_more_remaining", {"count": maxi(0, total_matching - shown)})
+		card.configure(matching[index])
+		card.set_favorite(_is_favorite(str(matching[index].get("id", ""))))
+		card.favorite_requested.connect(_set_favorite)
+		card.set_folder_name(str(_folder_names().get(_board_folder(str(matching[index].get("id", ""))), "")))
+	_count_label.text = NotLightL10n.text("hub.boards.count" if query.is_empty() else "hub.boards.found", {"count": total_matching})
+	_boards_previous_button.disabled = _board_page_index == 0
+	_boards_load_more_button.disabled = _board_page_index + 1 >= page_count
+	_boards_page_label.text = "%d / %d" % [_board_page_index + 1, page_count]
+	_boards_page_label.tooltip_text = NotLightL10n.text("hub.pager.page",{"page":_board_page_index+1,"total":page_count})
+	_boards_pager.visible = page_count > 1
+	_position_boards_pager()
 	var show_empty: bool = total_matching == 0
 	_empty_panel.visible = show_empty
 	_grid.visible = not show_empty
 	if show_empty:
-		if _all_boards.is_empty():
-			NotLightL10n.bind_text(_empty_title, "hub.boards.empty_title")
-			NotLightL10n.bind_text(_empty_description, "hub.boards.empty_description")
+		_empty_reset_button.visible = _favorites_only or not query.is_empty() or _selected_folder != ALL_FOLDERS
+		if _favorites_only and query.is_empty():
+			NotLightL10n.bind_text(_empty_title, "hub.favorite.empty")
+			NotLightL10n.bind_text(_empty_description, "hub.favorite.empty_help")
+			_empty_create_button.visible = false
+		elif query.is_empty():
+			NotLightL10n.bind_text(_empty_title, "hub.boards.empty_title" if _all_boards.is_empty() else "hub.folders.empty")
+			NotLightL10n.bind_text(_empty_description, "hub.boards.empty_description" if _all_boards.is_empty() else "hub.folders.empty_help")
 			_empty_create_button.visible = true
 		else:
 			NotLightL10n.bind_text(_empty_title, "common.nothing_found")
@@ -1355,14 +1676,39 @@ func _render_boards() -> void:
 	_update_grid_columns()
 
 
+func _position_boards_pager() -> void:
+	if not is_instance_valid(_boards_pager) or not is_instance_valid(_boards_scroll_margin):
+		return
+	var extent: Vector2 = _boards_pager.get_combined_minimum_size()
+	# Padding is scrollable: the last card can move clear of the overlay.
+	# Outside the actual pill the viewport stays fully visible and clickable.
+	var bottom_gap: float = 12.0
+	_boards_pager.offset_left = -extent.x * 0.5
+	_boards_pager.offset_right = extent.x * 0.5
+	_boards_pager.offset_top = -extent.y - bottom_gap
+	_boards_pager.offset_bottom = -bottom_gap
+	_boards_scroll_margin.add_theme_constant_override("margin_bottom", ceili(extent.y + bottom_gap * 2.0) if _boards_pager.visible else 12)
+
+
 func _reset_board_paging_and_render() -> void:
-	_visible_board_limit = _board_page_size()
+	_board_page_index = 0
+	if not is_visible_in_tree() or _section != SECTION_BOARDS:
+		_boards_refresh_pending = true
+		return
 	_render_boards()
+	_boards_scroll.scroll_vertical = 0
 
 
 func _load_more_boards() -> void:
-	_visible_board_limit += _board_page_size()
+	_board_page_index += 1
 	_render_boards()
+	_boards_scroll.scroll_vertical = 0
+
+
+func _previous_board_page() -> void:
+	_board_page_index -= 1
+	_render_boards()
+	_boards_scroll.scroll_vertical = 0
 
 
 func _update_grid_columns() -> void:
@@ -1380,18 +1726,81 @@ func _open_board_import_dialog() -> void:
 	_board_import_dialog.popup_centered_ratio(0.72)
 
 
+func _refresh_demo_menu() -> void:
+	if _demo_menu == null:
+		return
+	_demo_paths.clear()
+	var popup: PopupMenu = _demo_menu.get_popup()
+	popup.clear()
+	# Only the dedicated release directory is scanned. Existing developer/test
+	# examples are deliberately not shipped as user-facing templates.
+	if portable_packages != null and DirAccess.dir_exists_absolute(DEMO_BOARD_DIR):
+		var names: PackedStringArray = DirAccess.get_files_at(DEMO_BOARD_DIR)
+		names.sort()
+		for filename: String in names:
+			if filename.get_extension().to_lower() != "notlight-board":
+				continue
+			var path: String = DEMO_BOARD_DIR.path_join(filename)
+			if not FileAccess.file_exists(path):
+				continue
+			popup.add_item(filename.get_basename().replace("_", " "), _demo_paths.size())
+			_demo_paths.append(path)
+	_demo_menu.visible = not _demo_paths.is_empty()
+
+
+func _on_demo_selected(id: int) -> void:
+	if id >= 0 and id < _demo_paths.size():
+		_begin_board_import(_demo_paths[id], true)
+
+
 func _on_board_package_selected(path: String) -> void:
+	_begin_board_import(path, false)
+
+
+func _begin_board_import(path: String, is_demo: bool) -> void:
+	_pending_import_path = ""
+	_pending_import_token = ""
+	_pending_import_demo = false
 	if portable_packages == null:
 		return
-	var result: Dictionary = portable_packages.import_board(path)
+	var plan: Dictionary = portable_packages.get_board_import_plan(path)
+	if not bool(plan.get("ok", false)):
+		_show_error(str(plan.get("error", portable_packages.get_last_error())))
+		return
+	_pending_import_path = path
+	_pending_import_demo = is_demo
+	_pending_import_token = str(plan.get("manifest_token", ""))
+	if not (plan.get("assets", []) as Array).is_empty():
+		_board_import_preflight.open_board_plan(plan)
+		return
+	_on_board_import_approved(PackedStringArray(), false)
+
+
+func _on_board_import_approved(ids: PackedStringArray, board_only: bool) -> void:
+	if portable_packages == null or _pending_import_path.is_empty(): return
+	var path: String = _pending_import_path
+	var is_demo: bool = _pending_import_demo
+	var token: String = _pending_import_token
+	_pending_import_path = ""
+	_pending_import_token = ""
+	_pending_import_demo = false
+	var result: Dictionary = portable_packages.import_board(path, ids, token, board_only)
 	if not bool(result.get("ok", false)):
 		_show_error(str(result.get("error", portable_packages.get_last_error())))
 		return
-	_show_error(NotLightL10n.text("exchange.board.import_done", {
+	_assign_created_board_folder(str(result.get("board_id", "")), _selected_folder)
+	var message: String = NotLightL10n.text("exchange.board.import_done", {
 		"name": str(result.get("board_name", NotLightL10n.text("hub.board.untitled"))),
 		"added": int(result.get("assets_added", 0)),
 		"reused": int(result.get("assets_reused", 0)),
-	}), false)
+	})
+	if int(result.get("assets_omitted", 0)) > 0:
+		message += " · " + NotLightL10n.text("exchange.board.import_omitted_count", {"count": int(result["assets_omitted"])})
+	_show_error(message, false)
+	if is_demo:
+		var board_id: String = str(result.get("board_id", ""))
+		if not board_id.is_empty():
+			board_open_requested.emit(board_id)
 
 
 func _open_board_export_dialog(board_id: String, board_name: String) -> void:
@@ -1465,6 +1874,7 @@ func _create_board(board_name: String) -> void:
 	if metadata.is_empty():
 		_show_error(repository.get_last_error())
 		return
+	_assign_created_board_folder(str(metadata.get("id", "")), _selected_folder)
 	board_open_requested.emit(str(metadata.get("id", "")))
 
 
@@ -1476,6 +1886,7 @@ func _duplicate_board(board_id: String, current_name: String) -> void:
 	if result.is_empty():
 		_show_error(repository.get_last_error())
 		return
+	_assign_created_board_folder(str(result.get("id", "")), _board_folder(board_id))
 	_show_info(NotLightL10n.text("hub.board.duplicate_done", {"name": str(result.get("name", copy_name))}))
 
 
@@ -1513,7 +1924,12 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 
 func _on_locale_changed(_locale: String) -> void:
 	NotLightL10n.refresh_tree(self)
-	_render_boards()
+	_refresh_sort_filter()
+	_refresh_folder_filter()
+	if is_visible_in_tree() and _section == SECTION_BOARDS:
+		_render_boards()
+	else:
+		_boards_refresh_pending = true
 
 
 func _show_info(message: String) -> void:

@@ -3,6 +3,7 @@ class_name BoardEntitySnapshot
 extends RefCounted
 
 var entity_id: int = 0
+var group_id: int = 0
 var type_id: StringName = StringName()
 var bounds: Rect2 = Rect2()
 var rotation: float = 0.0
@@ -16,6 +17,7 @@ static func capture(runtime: BoardRuntime, source_entity_id: int) -> BoardEntity
 	if runtime == null or not runtime.model.contains(source_entity_id):
 		return snapshot
 	snapshot.entity_id = source_entity_id
+	snapshot.group_id = runtime.groups.raw_group(source_entity_id)
 	snapshot.type_id = runtime.model.get_entity_type(source_entity_id)
 	snapshot.bounds = runtime.model.get_entity_bounds(source_entity_id)
 	snapshot.rotation = runtime.model.transforms.get_rotation(source_entity_id)
@@ -28,6 +30,7 @@ static func capture(runtime: BoardRuntime, source_entity_id: int) -> BoardEntity
 func duplicate_snapshot() -> BoardEntitySnapshot:
 	var result: BoardEntitySnapshot = BoardEntitySnapshot.new()
 	result.entity_id = entity_id
+	result.group_id = group_id
 	result.type_id = type_id
 	result.bounds = bounds
 	result.rotation = rotation
@@ -47,6 +50,8 @@ func restore(runtime: BoardRuntime) -> bool:
 	if not runtime.restore_entity(entity_id, type_id, bounds, rotation, z_order, flags):
 		return false
 	if runtime.model.stores.restore_entity_payload(data_payload):
+		if group_id > 0:
+			runtime.groups.set_member(entity_id, group_id)
 		return true
 	runtime.remove_entity(entity_id)
 	return false

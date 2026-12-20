@@ -130,9 +130,9 @@ def test_export_and_bootstrap_include_setup_but_exclude_heavy_runtime() -> None:
     assert "tools/paddle_formula/windows/*" in preset
     assert "INSTALL_FORMULA_OCR.bat" in packager
     assert "INSTALL_CPU_RUNTIME.ps1" in packager
-    assert "tools\\paddle_formula\\windows\\python\\tools\\python.exe" in release
+    assert "tools\\paddle_formula\\windows\\python\\tools\\python.exe" not in release
     assert "tools\\paddle_formula\\windows\\python" in maker
-    assert "PP-FormulaNet_plus-S" in release
+    assert "PP-FormulaNet_plus-S" not in release
 
 
 def test_sidecar_uses_direct_public_paddlex_formula_predictor_and_blocks_network() -> None:
@@ -202,7 +202,8 @@ def test_public_release_validator_rejects_heavy_ocr_runtime() -> None:
     assert '"tools/paddle_formula/windows/model"' in validator
     assert '"tools/paddle_formula/windows/cache"' in validator
     assert '"tools/paddle_formula/sidecar/notlight_formula_ocr_sidecar.py"' in validator
-    assert "PaddlePaddle 3.0.0 + PaddleX OCR 3.0.3" in validator
+    assert "optional_on_demand" in validator
+    assert "downloaded_on_first_run" in validator
 
 
 
@@ -276,10 +277,11 @@ def test_v40_2_paddlex_font_download_is_prevented_before_import() -> None:
 def test_v40_2_public_bootstrap_marker_forces_dependency_contract_upgrade() -> None:
     release_setup = read("tools/release/SETUP_WINDOWS_DEPENDENCIES.ps1")
     maker = read("tools/make_windows_bootstrap_release.ps1")
-    assert '.notlight-runtime-v6.json' in release_setup
-    assert "schema_version = 6" in release_setup
-    assert "schema_version = 6" in maker
-    assert "PaddlePaddle 3.0.0 + PaddleX OCR 3.0.3" in release_setup
+    assert '.notlight-runtime-v8.json' in release_setup
+    assert "schema_version = 8" in release_setup
+    assert "schema_version = 8" in maker
+    assert "INSTALL_CPU_RUNTIME.ps1" not in release_setup
+    assert "optional_on_demand" in maker
 
 
 def test_paddleocr_is_documented_as_upstream_reference_not_runtime_component() -> None:

@@ -4,7 +4,8 @@ param(
     [string]$Revision = "84c677cf3b916646ea122003236b5ca96039ff2a",
     [switch]$Force,
     [switch]$AcceptToolchainInstall,
-    [switch]$KeepToolchain
+    [switch]$KeepToolchain,
+    [switch]$Offline
 )
 
 $ErrorActionPreference = "Stop"
@@ -366,6 +367,7 @@ function Resolve-Msys2BootstrapAsset([hashtable]$Headers) {
                 AssetName = $assetName
                 AssetUrl = [string]$asset.browser_download_url
                 Sha256Url = $sha256Url
+                AssetDigest = if ($asset.PSObject.Properties['digest']) { [string]$asset.digest } else { "" }
                 Source = "github-stable-release"
             }
         }
@@ -514,6 +516,10 @@ function Install-ProjectLocalMsys2([string]$Root, [bool]$AutoAccept) {
             }
             $verification = "published-sha256-verified"
         }
+        elseif ($resolvedAsset.PSObject.Properties['AssetDigest'] -and $resolvedAsset.AssetDigest -match '^sha256:([0-9a-fA-F]{64})$') {
+            if ($Matches[1] -ne $assetSha256) { throw 'MSYS2 GitHub asset digest mismatch.' }
+            $verification = 'github-asset-sha256-verified'
+        }
         else {
             # Current stable MSYS2 SFX releases are Authenticode-signed. Treat a
             # valid signature as extra assurance when a detached SHA asset was
@@ -534,6 +540,9 @@ function Install-ProjectLocalMsys2([string]$Root, [bool]$AutoAccept) {
                 }
                 Write-Warning "Could not validate the optional MSYS2 Authenticode signature: $($_.Exception.Message)"
             }
+        }
+        if ($AutoAccept -and $verification -eq "local-sha256-recorded") {
+            throw "Automatic setup refused an MSYS2 archive without a verified provider hash or valid Authenticode signature. Retry when the official release provider is available."
         }
         Write-Host "MSYS2 archive SHA-256: $assetSha256"
         Write-Host "MSYS2 verification:   $verification"
@@ -743,8 +752,18 @@ New-Item -ItemType Directory -Force -Path $installParent | Out-Null
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ToolchainRoot) | Out-Null
 
 if ((Test-Path -LiteralPath $InstallRoot) -and -not $Force) {
-    throw "Seshat runtime already exists at $InstallRoot. Re-run with -Force only if you intentionally want to replace it."
+    $marker = Join-Path $InstallRoot '.NOTLIGHT_SESHAT_RUNTIME.json'
+    if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $InstallRoot 'seshat.exe') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $InstallRoot 'Config\CONFIG') -PathType Leaf)) {
+        $info = Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        if ($info.schema -eq 'notlight.seshat-local-runtime' -and $info.schema_version -eq 2 -and $info.requested_revision -eq $Revision) {
+            Write-Host "Reusing existing Seshat runtime at $InstallRoot."
+            return
+        }
+    }
+    throw "Existing Seshat runtime is incomplete or incompatible at $InstallRoot. Use -Force to repair it deliberately."
 }
+
+if ($Offline) { throw "Offline: Seshat requires installation or repair." }
 
 $freeBytes = Get-FreeSpaceBytes $ProjectRoot
 $recommendedPeakBytes = [Int64](3GB)
@@ -1073,7 +1092,7 @@ rm -f .notlight_seshat_smoke.txt
         }
         Write-Host "Upstream commit: $resolvedRevision"
         Write-Host ""
-        Write-Host "In NotLight: Board -> Create -> Handwritten formula -> Choose Seshat, then select:"
+        Write-Host "NotLight automatically discovers this runtime in tools/runtimes/seshat. For a custom location, select:"
         Write-Host "  $InstallRoot"
     }
     finally {

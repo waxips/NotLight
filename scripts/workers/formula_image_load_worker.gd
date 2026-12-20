@@ -142,6 +142,10 @@ func _load_svg(job: Dictionary) -> Dictionary:
 	# Trim only transparent pixels, then keep a small bounded safety pad for
 	# antialiasing/accents. Canonical LaTeX and the cached SVG stay untouched.
 	var used: Rect2i = image.get_used_rect()
+	var ink_region: Rect2i = used
+	var logical_ink: Vector2 = Vector2.ZERO
+	if logical_size.x > 0.0 and logical_size.y > 0.0 and used.has_area():
+		logical_ink = Vector2(used.size) * logical_size / Vector2(width, height)
 	if used.size.x > 0 and used.size.y > 0:
 		var padding: int = clampi(int(round(float(target_extent) * ALPHA_TRIM_PADDING_RATIO)), ALPHA_TRIM_PADDING_MIN, ALPHA_TRIM_PADDING_MAX)
 		var left: int = maxi(0, used.position.x - padding)
@@ -153,9 +157,14 @@ func _load_svg(job: Dictionary) -> Dictionary:
 			var cropped: Image = image.get_region(region)
 			if not cropped.is_empty():
 				image = cropped
+				ink_region.position -= region.position
 				width = image.get_width()
 				height = image.get_height()
-	return {"cache_key": key, "image": image, "error": ""}
+	# Mip levels are generated off the UI thread; ordinary formula consumers keep
+	# their existing sampler. Rich consumers opt in when minifying small glyphs.
+	if width * height <= 1024 * 1024:
+		image.generate_mipmaps()
+	return {"cache_key": key, "image": image, "error": "", "ink_rect": ink_region, "logical_ink": logical_ink}
 
 
 func _svg_logical_size(svg_text: String) -> Vector2:

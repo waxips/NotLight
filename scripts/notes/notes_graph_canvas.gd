@@ -1061,7 +1061,7 @@ func _handle_wheel(event: InputEventMouseButton) -> bool:
 	var factor: float = absf(event.factor)
 	if factor <= 0.0001:
 		factor = 1.0
-	var mode: int = int(app_settings.input_mode) if app_settings != null else int(AppSettingsStore.InputMode.TRACKPAD)
+	var mode: int = int(app_settings.input_mode) if app_settings != null else int(AppSettingsStore.InputMode.MOUSE)
 	var modifier_zoom: bool = event.ctrl_pressed or event.meta_pressed
 	if mode == int(AppSettingsStore.InputMode.MOUSE) or modifier_zoom:
 		if not is_vertical:

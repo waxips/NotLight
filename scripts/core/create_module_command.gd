@@ -22,7 +22,8 @@ func _init(
 	new_z_order: int = 0
 ) -> void:
 	label = NotLightL10n.text("command.module.create")
-	bounds = Rect2(new_bounds.position, Vector2(maxf(240.0, new_bounds.size.x), maxf(180.0, new_bounds.size.y)))
+	var minimum: Vector2 = Vector2(16.0, 16.0) if new_module_id == NotLightVisualObjects.SHAPE_ID else Vector2(240.0, 180.0)
+	bounds = Rect2(new_bounds.position, new_bounds.size.max(minimum))
 	module_id = new_module_id.strip_edges().to_lower()
 	state_schema_version = maxi(1, new_state_schema_version)
 	instance_state = new_instance_state.duplicate(true)
@@ -33,6 +34,8 @@ func _init(
 
 func execute(runtime: BoardRuntime) -> bool:
 	if runtime == null or not ModuleManifest.is_valid_module_id(module_id):
+		return false
+	if runtime.is_embedded and not NotLightVisualObjects.is_native(module_id):
 		return false
 	runtime.begin_change_batch()
 	if created_entity_id > 0:

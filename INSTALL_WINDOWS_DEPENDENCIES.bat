@@ -5,7 +5,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\setup_window
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
   echo NotLight setup failed: %RC%
-  pause
 ) else (
   echo NotLight setup completed successfully.
 )

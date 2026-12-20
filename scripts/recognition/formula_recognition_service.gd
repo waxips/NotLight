@@ -29,6 +29,7 @@ var _last_status_key: String = ""
 
 
 func _ready() -> void:
+	add_to_group("optional_ocr")
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_ROOT))
 	_cache.setup()
 	set_process(false)
@@ -62,7 +63,8 @@ func _process(delta: float) -> void:
 
 
 func runtime_installed() -> bool:
-	return _provider.runtime_available()
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	return (optional == null or not optional.busy("ocr")) and _provider.runtime_available()
 
 
 func backend_status_text() -> String:
@@ -149,7 +151,8 @@ func _emit_cached_result(request_id: String, result: FormulaRecognitionResult) -
 
 
 func _emit_missing_runtime(request_id: String) -> void:
-	recognition_failed.emit(request_id, PaddleFormulaTools.missing_component_key(), "")
+	var key: String = PaddleFormulaTools.missing_component_key()
+	recognition_failed.emit(request_id, "optional.need_ocr" if key.is_empty() else key, "")
 
 
 func _set_status(request_id: String, status_key: String) -> void:
@@ -237,3 +240,12 @@ func _cleanup_active_request() -> void:
 	_active_started_msec = 0
 	_submitted = false
 	_idle_poll_accumulator = 0.0
+
+func prepare_optional_change() -> bool:
+	if _active_request != null: return false
+	_provider.shutdown()
+	set_process(false)
+	return true
+
+func refresh_optional_runtime() -> void:
+	backend_status_changed.emit()

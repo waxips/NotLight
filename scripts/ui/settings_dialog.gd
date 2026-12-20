@@ -2,6 +2,9 @@
 class_name SettingsDialog
 extends Control
 
+signal hub_requested
+var allow_hub_exit: bool = false
+
 const PAGE_CONTROLS: int = 0
 const PAGE_INTERFACE: int = 1
 const PAGE_AUDIO: int = 2
@@ -9,6 +12,17 @@ const PAGE_FEEL: int = 3
 const PAGE_PERFORMANCE: int = 4
 const PAGE_STORAGE: int = 5
 const PAGE_DEVELOPER: int = 6
+# Keep existing page IDs stable for action handlers and external callers.
+const PAGE_LANGUAGE: int = 7
+const PAGE_OPTIONAL: int = 8
+const PAGE_COUNT: int = 9
+
+const LOCALE_FLAGS: Dictionary = {
+	"ru": preload("res://assets/icons/settings/flag_ru.svg"),
+	"en": preload("res://assets/icons/settings/flag_en.svg"),
+	"uk": preload("res://assets/icons/settings/flag_uk.svg"),
+	"be": preload("res://assets/icons/settings/flag_be.svg"),
+}
 const STORAGE_TARGET_BOARDS: int = 0
 const STORAGE_TARGET_LIBRARY: int = 1
 const STORAGE_TARGET_MODULES: int = 2
@@ -21,6 +35,9 @@ var module_registry: ModuleRegistry
 var app_audio: AppAudioService
 var allow_performance_edit: bool = true
 
+var _optional_cards: Dictionary = {}
+var _optional_notice: Label
+var _reset_section_button: Button
 var _modal_panel: PanelContainer
 var _nav_buttons: Array[Button] = []
 var _pages: Array[VBoxContainer] = []
@@ -139,6 +156,9 @@ func _ready() -> void:
 	z_as_relative = false
 	z_index = 1000
 	_build_all()
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	if optional != null and not optional.changed.is_connected(_refresh_optional_page):
+		optional.changed.connect(_refresh_optional_page)
 	resized.connect(_on_dialog_resized)
 	NotLightL10n.connect_locale_changed(_on_locale_changed)
 	# Seed the modal bounds before the first presentation.
@@ -181,7 +201,7 @@ func open_dialog(page: int = PAGE_CONTROLS) -> void:
 		app_audio.refresh_bundled_tracks()
 	if settings != null:
 		_refresh(settings.get_snapshot())
-	_show_page(clampi(page, PAGE_CONTROLS, PAGE_DEVELOPER))
+	_show_page(clampi(page, PAGE_CONTROLS, PAGE_COUNT - 1))
 	_begin_dialog_layout_warmup()
 
 
@@ -231,7 +251,7 @@ func get_current_page() -> int:
 
 
 func action_show_page(page: int) -> bool:
-	if page < PAGE_CONTROLS or page > PAGE_DEVELOPER:
+	if page < PAGE_CONTROLS or page >= PAGE_COUNT:
 		return false
 	_show_page(page)
 	# Pie/keyboard navigation is a real UI navigation event, not merely a logical
@@ -270,6 +290,7 @@ func _clear_ui() -> void:
 	for child: Node in get_children():
 		remove_child(child)
 		child.queue_free()
+	_optional_cards.clear()
 	_nav_buttons.clear()
 	_pages.clear()
 	_page_scroll = null
@@ -333,13 +354,16 @@ func _build_header(parent: VBoxContainer) -> void:
 	mark.theme_type_variation = "SettingsMarkPanel"
 	mark.custom_minimum_size = Vector2(44.0, 44.0)
 	header.add_child(mark)
-	var mark_label: Label = Label.new()
-	mark_label.text = "⚙"
-	mark_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mark_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	mark_label.add_theme_font_size_override("font_size", 20)
-	mark_label.add_theme_color_override("font_color", NotLightTheme.semantic_color("accent"))
-	mark.add_child(mark_label)
+	var mark_icon: TextureRect = TextureRect.new()
+	mark_icon.texture = preload("res://assets/icons/settings/gear.svg")
+	mark_icon.custom_minimum_size = Vector2(24.0, 24.0)
+	mark_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	mark_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	mark_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	mark_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mark_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mark_icon.self_modulate = NotLightTheme.semantic_color("accent")
+	mark.add_child(mark_icon)
 	var title_box: VBoxContainer = VBoxContainer.new()
 	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_box.add_theme_constant_override("separation", 2)
@@ -353,11 +377,12 @@ func _build_header(parent: VBoxContainer) -> void:
 	subtitle.theme_type_variation = "BodyMutedLabel"
 	title_box.add_child(subtitle)
 	var close_button: Button = Button.new()
-	close_button.text = "×"
+	close_button.icon = preload("res://assets/icons/settings/close.svg")
+	close_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	close_button.add_theme_constant_override("icon_max_width", 18)
 	close_button.tooltip_text = NotLightL10n.text("ui.format.close_escape") % NotLightL10n.text("common.close")
 	close_button.theme_type_variation = "IconButton"
 	close_button.custom_minimum_size = Vector2(42.0, 42.0)
-	close_button.add_theme_font_size_override("font_size", 22)
 	close_button.pressed.connect(close_dialog)
 	header.add_child(close_button)
 	var separator: HSeparator = HSeparator.new()
@@ -378,17 +403,27 @@ func _build_navigation(parent: HBoxContainer) -> void:
 	NotLightL10n.bind_text(caption, "settings.sections")
 	caption.theme_type_variation = "EyebrowLabel"
 	nav_box.add_child(caption)
+	# A scrollable nav list keeps the language entry reachable at small window sizes.
+	var nav_scroll: ScrollContainer = ScrollContainer.new()
+	nav_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	nav_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	nav_scroll.follow_focus = true
+	nav_box.add_child(nav_scroll)
+	var nav_items: VBoxContainer = VBoxContainer.new()
+	nav_items.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nav_items.add_theme_constant_override("separation", 5)
+	nav_scroll.add_child(nav_items)
 	var group: ButtonGroup = ButtonGroup.new()
-	_add_nav_button(nav_box, group, PAGE_CONTROLS, "⌁", NotLightL10n.text("settings.nav.controls"))
-	_add_nav_button(nav_box, group, PAGE_INTERFACE, "◫", NotLightL10n.text("settings.nav.interface"))
-	_add_nav_button(nav_box, group, PAGE_AUDIO, "♪", NotLightL10n.text("settings.nav.audio"))
-	_add_nav_button(nav_box, group, PAGE_FEEL, "✦", NotLightL10n.text("settings.nav.feel"))
-	_add_nav_button(nav_box, group, PAGE_PERFORMANCE, "⌁", NotLightL10n.text("settings.nav.performance"))
-	_add_nav_button(nav_box, group, PAGE_STORAGE, "▣", NotLightL10n.text("settings.nav.storage"))
-	_add_nav_button(nav_box, group, PAGE_DEVELOPER, "</>", NotLightL10n.text("settings.nav.developer"))
-	var spacer: Control = Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	nav_box.add_child(spacer)
+	_nav_buttons.resize(PAGE_COUNT)
+	_add_nav_button(nav_items, group, PAGE_LANGUAGE, preload("res://assets/icons/settings/globe.svg"), NotLightL10n.text("settings.language.title"))
+	_add_nav_button(nav_items, group, PAGE_CONTROLS, preload("res://assets/icons/settings/controls.svg"), NotLightL10n.text("settings.nav.controls"))
+	_add_nav_button(nav_items, group, PAGE_INTERFACE, preload("res://assets/icons/settings/interface.svg"), NotLightL10n.text("settings.nav.interface"))
+	_add_nav_button(nav_items, group, PAGE_AUDIO, preload("res://assets/icons/settings/audio.svg"), NotLightL10n.text("settings.nav.audio"))
+	_add_nav_button(nav_items, group, PAGE_FEEL, preload("res://assets/icons/settings/feel.svg"), NotLightL10n.text("settings.nav.feel"))
+	_add_nav_button(nav_items, group, PAGE_PERFORMANCE, preload("res://assets/icons/settings/performance.svg"), NotLightL10n.text("settings.nav.performance"))
+	_add_nav_button(nav_items, group, PAGE_STORAGE, preload("res://assets/icons/settings/storage.svg"), NotLightL10n.text("settings.nav.storage"))
+	_add_nav_button(nav_items, group, PAGE_OPTIONAL, preload("res://assets/icons/plus.svg"), NotLightL10n.text("optional.title"))
+	_add_nav_button(nav_items, group, PAGE_DEVELOPER, preload("res://assets/icons/settings/developer.svg"), NotLightL10n.text("settings.nav.developer"))
 	var local_note: Label = Label.new()
 	NotLightL10n.bind_text(local_note, "settings.local_note")
 	local_note.theme_type_variation = "CaptionLabel"
@@ -396,9 +431,13 @@ func _build_navigation(parent: HBoxContainer) -> void:
 	nav_box.add_child(local_note)
 
 
-func _add_nav_button(parent: VBoxContainer, group: ButtonGroup, page: int, icon_text: String, label_text: String) -> void:
+func _add_nav_button(parent: VBoxContainer, group: ButtonGroup, page: int, icon_texture: Texture2D, label_text: String) -> void:
 	var button: Button = Button.new()
-	button.text = NotLightL10n.text("ui.format.nav_icon_label") % [icon_text, label_text]
+	button.text = label_text
+	button.icon = icon_texture
+	button.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.add_theme_constant_override("icon_max_width", 18)
+	button.add_theme_constant_override("h_separation", 10)
 	button.theme_type_variation = "SettingsNavButton"
 	button.toggle_mode = true
 	button.button_group = group
@@ -406,7 +445,7 @@ func _add_nav_button(parent: VBoxContainer, group: ButtonGroup, page: int, icon_
 	button.custom_minimum_size = Vector2(0.0, 44.0)
 	button.pressed.connect(func() -> void: _show_page(page))
 	parent.add_child(button)
-	_nav_buttons.append(button)
+	_nav_buttons[page] = button
 
 
 func _build_pages(parent: HBoxContainer) -> void:
@@ -424,7 +463,7 @@ func _build_pages(parent: HBoxContainer) -> void:
 	var page_stack: VBoxContainer = VBoxContainer.new()
 	page_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page_margin.add_child(page_stack)
-	for page_index: int in range(7):
+	for page_index: int in range(PAGE_COUNT):
 		var page: VBoxContainer = VBoxContainer.new()
 		page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		page.add_theme_constant_override("separation", 12)
@@ -437,6 +476,8 @@ func _build_pages(parent: HBoxContainer) -> void:
 	_build_performance_page(_pages[PAGE_PERFORMANCE])
 	_build_storage_page(_pages[PAGE_STORAGE])
 	_build_developer_page(_pages[PAGE_DEVELOPER])
+	_build_language_page(_pages[PAGE_LANGUAGE])
+	_build_optional_page(_pages[PAGE_OPTIONAL])
 
 
 func _build_controls_page(parent: VBoxContainer) -> void:
@@ -472,14 +513,30 @@ func _build_controls_page(parent: VBoxContainer) -> void:
 	_speed_slider.value_changed.connect(_on_camera_speed_changed)
 
 
-func _build_interface_page(parent: VBoxContainer) -> void:
-	_add_page_heading(parent, NotLightL10n.text("settings.interface.title"), NotLightL10n.text("settings.interface.description"))
-	var language_section: VBoxContainer = _make_section(parent, NotLightL10n.text("settings.language.title"), NotLightL10n.text("settings.language.description"))
+func _build_language_page(parent: VBoxContainer) -> void:
+	_add_page_heading(parent, NotLightL10n.text("settings.language.title"), NotLightL10n.text("settings.language.page_description"))
+	var language_section: VBoxContainer = _make_section(parent, NotLightL10n.text("settings.language.available"), NotLightL10n.text("settings.language.description"))
 	_locale_option = _add_option_row(language_section, NotLightL10n.text("settings.language.current"), "")
+	_locale_option.custom_minimum_size = Vector2(190.0, 42.0)
+	_locale_option.add_theme_constant_override("icon_max_width", 28)
+	_locale_option.add_theme_constant_override("h_separation", 10)
+	# Unlike the monochrome navigation icons, flags must keep their own colors.
+	for color_key: String in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_focus_color", "icon_hover_pressed_color", "icon_disabled_color"]:
+		_locale_option.add_theme_color_override(color_key, Color.WHITE)
 	for locale_code: String in NotLightL10n.available_locales():
-		_locale_option.add_item(NotLightL10n.locale_label(locale_code))
+		var flag: Texture2D = LOCALE_FLAGS.get(locale_code) as Texture2D
+		_locale_option.add_icon_item(flag, NotLightL10n.locale_label(locale_code))
 		_locale_option.set_item_metadata(_locale_option.item_count - 1, locale_code)
 	_locale_option.item_selected.connect(_on_locale_selected)
+	var hint: Label = Label.new()
+	hint.text = NotLightL10n.text("settings.language.apply_hint")
+	hint.theme_type_variation = "BodyMutedLabel"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(hint)
+
+
+func _build_interface_page(parent: VBoxContainer) -> void:
+	_add_page_heading(parent, NotLightL10n.text("settings.interface.title"), NotLightL10n.text("settings.interface.description"))
 	var window_section: VBoxContainer = _make_section(parent, NotLightL10n.text("settings.window.title"), NotLightL10n.text("settings.window.description"))
 	_window_option = _add_option_row(window_section, NotLightL10n.text("settings.window.mode"), "")
 	_window_option.add_item(NotLightL10n.text("settings.window.windowed"), int(AppSettingsStore.WindowModePreference.WINDOWED))
@@ -1022,8 +1079,19 @@ func _build_footer(parent: VBoxContainer) -> void:
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	footer.add_child(status)
+	if allow_hub_exit:
+		var hub_button: Button = Button.new()
+		NotLightL10n.bind_text(hub_button, "transform.to_hub")
+		hub_button.theme_type_variation = &"Button"
+		hub_button.icon = preload("res://assets/icons/arrow_left.svg")
+		hub_button.pressed.connect(func() -> void:
+			close_dialog()
+			hub_requested.emit())
+		footer.add_child(hub_button)
 	var reset_button: Button = Button.new()
-	NotLightL10n.bind_text(reset_button, "common.reset")
+	_reset_section_button = reset_button
+	NotLightL10n.bind_text(reset_button, "settings.reset_section")
+	NotLightL10n.bind_tooltip(reset_button, "settings.reset_section_help")
 	reset_button.theme_type_variation = "GhostButton"
 	reset_button.custom_minimum_size = Vector2(104.0, 42.0)
 	reset_button.pressed.connect(_on_reset_pressed)
@@ -1241,7 +1309,7 @@ func _fit_modal_to_viewport() -> void:
 		return
 	var safe_width: float = maxf(560.0, size.x - 36.0)
 	var safe_height: float = maxf(480.0, size.y - 36.0)
-	_modal_panel.custom_minimum_size = Vector2(minf(920.0, safe_width), minf(650.0, safe_height))
+	_modal_panel.custom_minimum_size = Vector2(minf(1080.0, safe_width), minf(760.0, safe_height))
 
 func _rebuild_palette_options(selected_id: String) -> void:
 	if _palette_option == null:
@@ -1264,7 +1332,9 @@ func _rebuild_palette_options(selected_id: String) -> void:
 
 
 func _show_page(page: int) -> void:
-	_current_page = clampi(page, PAGE_CONTROLS, PAGE_DEVELOPER)
+	_current_page = clampi(page, PAGE_CONTROLS, PAGE_COUNT - 1)
+	if is_instance_valid(_reset_section_button): _reset_section_button.visible = _current_page != PAGE_OPTIONAL
+	if _current_page == PAGE_OPTIONAL: _refresh_optional_page(true)
 	for index: int in range(_pages.size()):
 		var is_current: bool = index == _current_page
 		_pages[index].visible = is_current
@@ -1283,7 +1353,7 @@ func _refresh(snapshot: Dictionary) -> void:
 	if _input_mode == null:
 		return
 	_syncing = true
-	var input_mode_value: int = int(snapshot.get("input_mode", int(AppSettingsStore.InputMode.TRACKPAD)))
+	var input_mode_value: int = int(snapshot.get("input_mode", int(AppSettingsStore.InputMode.MOUSE)))
 	_select_item_by_id(_input_mode, input_mode_value)
 	_mode_help.text = NotLightL10n.text("settings.input.trackpad_help") if input_mode_value == int(AppSettingsStore.InputMode.TRACKPAD) else NotLightL10n.text("settings.input.mouse_help")
 	_camera_slider.value = float(snapshot.get("camera_sensitivity", 1.0))
@@ -2152,9 +2222,88 @@ func _prepare_module_storage(path: String) -> void:
 
 
 func _on_reset_pressed() -> void:
+	if _current_page == PAGE_OPTIONAL: return
 	if settings != null:
-		settings.reset_defaults(true, not allow_performance_edit)
+		var sections: PackedStringArray = PackedStringArray(["controls", "interface", "audio", "feel", "performance", "storage", "developer", "language"])
+		settings.reset_section(sections[_current_page], allow_performance_edit)
 
 
 func _on_settings_changed(snapshot: Dictionary) -> void:
 	_refresh(snapshot)
+
+
+func _build_optional_page(parent: VBoxContainer) -> void:
+	_add_page_heading(parent,NotLightL10n.text("optional.title"),NotLightL10n.text("optional.description"))
+	_optional_notice = Label.new()
+	_optional_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_optional_notice.theme_type_variation = "CaptionLabel"
+	parent.add_child(_optional_notice)
+	for id: String in NotLightOptionalFeatures.IDS:
+		var section: VBoxContainer = _make_section(parent,NotLightL10n.text("optional.ocr" if id == "ocr" else "optional.seshat"),NotLightL10n.text("optional.ocr_desc" if id == "ocr" else "optional.seshat_desc"))
+		var state: Label = Label.new()
+		state.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		section.add_child(state)
+		var progress: ProgressBar = ProgressBar.new()
+		progress.custom_minimum_size.y = 8
+		progress.show_percentage = false
+		progress.indeterminate = true
+		progress.hide()
+		section.add_child(progress)
+		var detail: Label = Label.new()
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		detail.theme_type_variation = "CaptionLabel"
+		section.add_child(detail)
+		var actions: HBoxContainer = HBoxContainer.new()
+		section.add_child(actions)
+		var install: Button = Button.new()
+		install.text = NotLightL10n.text("optional.install")
+		install.theme_type_variation = "PrimaryButton"
+		install.pressed.connect(_optional_action.bind(id,"install"))
+		actions.add_child(install)
+		var remove: Button = Button.new()
+		remove.text = NotLightL10n.text("optional.remove")
+		remove.pressed.connect(_optional_action.bind(id,"remove"))
+		actions.add_child(remove)
+		var log_button: Button = Button.new()
+		log_button.text = NotLightL10n.text("optional.log")
+		log_button.pressed.connect(_optional_open_log.bind(id))
+		actions.add_child(log_button)
+		_optional_cards[id] = {"state":state,"progress":progress,"detail":detail,"install":install,"remove":remove,"log":log_button}
+	_refresh_optional_page(true)
+
+func _optional_action(id: String, operation: String) -> void:
+	_optional_notice.text = ""
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	if optional == null or not optional.start(id,operation):
+		_optional_notice.text = NotLightL10n.text("optional.busy_recognition") + " / " + NotLightL10n.text("optional.failed")
+	_refresh_optional_page(true)
+
+func _optional_open_log(id: String) -> void:
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	if optional == null: return
+	var path: String = optional.job_path(id,".log")
+	if FileAccess.file_exists(path): OS.shell_open(path)
+
+func _refresh_optional_page(force: bool = false) -> void:
+	if not force and (not visible or _current_page != PAGE_OPTIONAL): return
+	var optional: NotLightOptionalFeatures = NotLightOptionalFeatures.runtime()
+	var supported: bool = OS.has_feature("windows") and optional != null
+	for id: String in _optional_cards:
+		var card: Dictionary = _optional_cards[id]
+		var running: bool = optional != null and optional.busy(id)
+		var ready: bool = optional != null and optional.available(id)
+		var local: bool = optional != null and optional.local_files(id)
+		var result: String = optional.status(id) if optional != null else ""
+		var key: String = "optional.working" if running else ("optional.ready" if ready else "optional.missing")
+		if ready and not local: key = "optional.external"
+		card.state.text = NotLightL10n.text(key)
+		card.progress.visible = running
+		var detail: String = ""
+		if not supported: detail = NotLightL10n.text("optional.unsupported")
+		elif running: detail = optional.log_tail(id)
+		elif result == "failed": detail = NotLightL10n.text("optional.failed") + "\n" + optional.log_tail(id)
+		elif result == "done": detail = NotLightL10n.text("optional.done")
+		card.detail.text = detail
+		card.install.disabled = not supported or running or ready
+		card.remove.disabled = not supported or running or not local
+		card.log.disabled = optional == null or not FileAccess.file_exists(optional.job_path(id,".log"))

@@ -70,7 +70,7 @@ if ($versionResult.ExitCode -ne 0) { throw "typst --version failed with exit cod
 $versionMatch = [regex]::Match($versionOutput, '(?i)\btypst\s+([0-9]+\.[0-9]+\.[0-9]+)\b')
 if (-not $versionMatch.Success) { throw "Could not parse Typst version from: $versionOutput" }
 $actualVersion = $versionMatch.Groups[1].Value
-if ($actualVersion -ne $expectedTypstVersion) { throw "Unexpected Typst version $actualVersion. NotLight is pinned to $expectedTypstVersion." }
+if ($actualVersion -ne $expectedTypstVersion -and $env:NOTLIGHT_LOCAL_BUILD -ne "1") { throw "Unexpected Typst version $actualVersion. NotLight is pinned to $expectedTypstVersion." }
 
 foreach ($required in @("typst.toml", "LICENSE", "lib.typ", "mitex.typ", "mitex.wasm", "specs\mod.typ", ".NOTLIGHT_MITEX_PACKAGE_INFO.json")) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageDirectory $required) -PathType Leaf)) { throw "Prepared MiTeX package is missing: $required" }

@@ -9,6 +9,7 @@ var _failure_count: int = 0
 func _initialize() -> void:
 	_test_spatial_query()
 	_test_ink_projection()
+	_test_retained_lod()
 	_test_camera_scheduler()
 	if _failure_count == 0:
 		print("NotLight v40_53 camera/ink runtime smoke test passed.")
@@ -55,6 +56,46 @@ func _test_ink_projection() -> void:
 		var screen_feather: float = 1.25 * current_zoom / factor
 		_check(screen_feather > 0.9 and screen_feather < 1.6, "AA feather is not close to pixel scale")
 	_check(is_equal_approx(StrokeBatchRenderer.antialias_scale_for_zoom(0.1), 1.0), "far zoom unexpectedly changed the existing LOD AA path")
+
+
+func _test_retained_lod() -> void:
+	var points: PackedVector2Array = PackedVector2Array()
+	for i: int in range(321):
+		points.append(Vector2(float(i), 0.0 if i < 160 else float(i - 160)))
+	var simplified: PackedVector2Array = StrokeGeometry.simplify_render_polyline(points, 0.5, 96)
+	_check(simplified.size() < 32, "Chord LOD did not remove straight samples")
+	_check(simplified[0] == points[0] and simplified[-1] == points[-1], "LOD changed endpoints")
+	_check(simplified.has(points[160]), "LOD erased a significant corner")
+	var runtime: BoardRuntime = BoardRuntime.new()
+	var command: CreateStrokeCommand = CreateStrokeCommand.new(points, StrokeStore.STYLE_PEN, Color.PURPLE, 3.0)
+	_check(runtime.commands.execute(command, runtime), "Cannot create LOD test stroke")
+	var id: int = command.created_entity_id
+	var bounds: Rect2 = runtime.model.get_entity_bounds(id)
+	var source: PackedVector2Array = runtime.model.strokes.get_local_points(id)
+	var renderer: StrokeBatchRenderer = StrokeBatchRenderer.new()
+	renderer.configure(runtime)
+	renderer.rebuild(PackedInt64Array([id]), 1.0, int(BoardRenderPolicy.LodLevel.FULL))
+	var full: PackedVector2Array = renderer._render_points(id, bounds)
+	_check(full == runtime.model.strokes.get_world_points(id, bounds), "FULL must retain exact pen path")
+	renderer.rebuild(PackedInt64Array([id]), 0.35, int(BoardRenderPolicy.LodLevel.LOW))
+	var far: PackedVector2Array = renderer._render_points(id, bounds)
+	_check(far.size() < full.size(), "LOW retained path not reduced")
+	_check(far[0].is_equal_approx(full[0]) and far[-1].is_equal_approx(full[-1]), "LOW changed stroke endpoints")
+	var moved: PackedVector2Array = renderer._render_points(id, Rect2(bounds.position + Vector2(100, 50), bounds.size))
+	_check(moved.size() == far.size() and moved[0].is_equal_approx(far[0] + Vector2(100, 50)), "LOD local cache did not translate")
+	_check(runtime.model.strokes.get_local_points(id) == source, "LOD mutated canonical stroke")
+	renderer.free()
+	var view: NativeBoardView = NativeBoardView.new()
+	view._runtime = runtime
+	view.size = Vector2(1440, 900)
+	view.zoom = 0.35
+	view._camera_render_motion = true
+	view._stroke_render_lod = int(BoardRenderPolicy.LodLevel.FULL)
+	view._stroke_coverage_rect = Rect2(-10000, -10000, 20000, 20000)
+	_check((view._motion_missing_coverage_mask() & NativeBoardView.RENDER_REFRESH_STROKE) != 0, "Zoom-out LOD must refresh even with retained coverage")
+	view._stroke_render_lod = int(BoardRenderPolicy.LodLevel.LOW)
+	_check((view._motion_missing_coverage_mask() & NativeBoardView.RENDER_REFRESH_STROKE) == 0, "Stable LOD unexpectedly requests refresh")
+	view.free()
 
 
 func _test_camera_scheduler() -> void:

@@ -117,7 +117,6 @@ The second file is the matching Godot third-party copyright/license inventory re
 
 ## Creative assets
 
-- Kevin MacLeod tracks are documented in `THIRD_PARTY_NOTICES.md` and licensed CC BY 4.0.
 - `localization/ambient/phrases.json` is a CC0-1.0 author/reference catalog; its legal code is retained in `THIRD_PARTY_LICENSES/CC0-1.0.txt`.
 
 ## If the packaging model changes

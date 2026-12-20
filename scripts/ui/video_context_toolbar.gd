@@ -20,7 +20,7 @@ var _anchor_should_show: bool = false
 func _ready() -> void:
 	theme_type_variation = "FloatingPanel"
 	visible = false
-	z_index = 225
+	z_index = 220
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build_ui()
 

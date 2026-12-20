@@ -1,0 +1,23 @@
+# v40_62 — Board Spaces & Groups (developer preview)
+
+Base: v40_61.1. No new external dependencies. Old text/formula/pen algorithms remain in place. The archive is an overlay with the original project directory name.
+
+## Groups
+
+`BoardGroupStore` keeps membership separately from entity transforms and payload stores. Group, merge, ungroup and detach are undoable commands. Ctrl+G / Ctrl+Shift+G, marquee/Shift selection, group-first selection and a second non-drag click to select a member; a separate compact group toolbar accompanies the normal member toolbar. Group duplication and paste remap identifiers, preserving internal connections, arrow direction and manual routes. Moving selected members translates manual routes only where both endpoints move. Group membership is stored in `feature_data.object_groups`; older files without it load as before. Groups are flat, not nested; group-wide scale and rotation handles are not implemented. Connectors are derived relationships rather than group members. A single remaining member is no longer treated as a group.
+
+## Board spaces and navigation
+
+`NotLightBoardNavigatorPanel` uses the existing repository; search, create, open, back history and reference placement. A reference is a reserved built-in module record containing target board ID and a title snapshot, not another board's data. Direct self-references are blocked by creation and native paste. Missing targets do not navigate. Renaming a target does not yet update existing card labels. Cards have no live thumbnail for external boards, and portable exports do not automatically bundle linked boards. Save and flush the active camera before navigation. Back history is session-local.
+
+`NotLightEmbeddedBoardEditor` instantiates one native board view and local runtime on demand in a bounded SubViewport. It supports selection, hand, text, drawing styles and erasing, LaTeX creation/edit, connectors via native handles, grouping, and local history. Clipboard service is shared with the parent, but incoming snapshots are restricted to text, formula, stroke and connector. Media, modules, rich documents/tables and recursive embedded boards are intentionally deferred. The editor is positioned near the selected object with a minimum working size and can overlap surrounding content; it is not a permanently live editor drawn inside the object's exact bounds. While inactive it uses a cached image and does not keep a runtime alive. Fit, window and proportional resize modes are experimental. A completed editing session commits a single parent command; local undo history lasts only until that session ends. Explicit Cancel discards the session. Esc commits, unless closing the formula input. Bounds: 220,000 bytes for the stroke binary, 64,000 bytes for a preview, 512 KiB total module state. If a thumbnail exceeds its cap it is omitted; if content exceeds the storage budget, committing is refused rather than silently truncating. Source snapshots may be raster and do not guarantee crispness at extreme zoom. Living documents/Markdown notes were not changed.
+
+## Workspace UI
+
+One left-rail workspace menu, with floating and docked options for AI, module library, resource library and board navigator. Ctrl+J/K/L/semicolon opens at pointer; Shift+same opens at right. Key routing uses physical keys (semicolon position on non-US layouts). Panels use shared width and viewport clamping; AI retains its existing presentation code. Special paste's overlay root no longer captures all pointer input: pan and zoom outside the panel work in navigation-only mode, with mutation of the parent board blocked until apply/cancel.
+
+## Checks and limitations
+
+503 Python tests passed, one skipped. Project and 4 locale validators passed (2993 keys each). These are not Godot compilation or interactive results. Godot 4.4.1 could not be run in the build environment. `tools/board_spaces_smoke_test.gd` is included in the Windows build test sequence and covers grouping, route motion, detach/undo, serialization, group clipboard remapping and embedded roundtrip. It has not been executed here. First-opening layout, input focus, GPU performance, appearance and regressions must be verified in the target engine.
+
+Suggested manual cases: group mixed text/formula/stroke, connect both members and add a route bend, drag then undo, click again to select a child, detach and undo, duplicate/reopen board; open each of four panels in both modes; create/reference/navigate/back and check camera; enter an embedded board, draw and create math, copy to/from the parent, finish and undo the parent commit; reopen, change resize mode and verify passive rendering; pan/zoom while special paste is pending. Keep a backup of the v40_61.1 project and boards.

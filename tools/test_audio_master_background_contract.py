@@ -203,3 +203,19 @@ def test_audio_feature_files_keep_gplv3_or_later_headers() -> None:
     for relative, header in expected_headers.items():
         lines = read(relative).splitlines()[:3]
         assert header in lines, f"GPLv3+ SPDX header missing near top of {relative}"
+
+
+def test_release_has_no_bundled_background_audio() -> None:
+    background = ROOT / "assets/audio/background"
+    assert not any(p.is_file() and (p.suffix.lower() in {".mp3", ".ogg", ".wav", ".flac", ".aac", ".m4a"} or p.name.endswith((".mp3.import", ".ogg.import", ".wav.import"))) for p in background.rglob("*"))
+    inventory = json.loads(read("THIRD_PARTY_COMPONENTS.json"))
+    assert not any(str(path).startswith("assets/audio/background/") for component in inventory["components"] for path in component.get("local_files", []))
+
+
+def test_removed_background_selection_is_sanitized_without_autoplay() -> None:
+    settings = read("scripts/settings/app_settings_store.gd")
+    assert 'if not ResourceLoader.exists(clean, "AudioStream"):' in settings
+    assert 'elif not requested_track.is_empty() and background_music_track.is_empty():' in settings
+    assert 'background_music_enabled = false\n\tinteraction_feel' in settings
+    assert 'loaded_version < SETTINGS_SCHEMA_VERSION or stale_track' in settings
+    assert 'if DirAccess.dir_exists_absolute(BACKGROUND_MUSIC_DIR):' in read("scripts/media/app_audio_service.gd")

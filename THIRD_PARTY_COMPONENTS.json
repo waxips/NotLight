@@ -239,7 +239,9 @@
       "role": "first symbolic-mathematics backend for NotLight Math Contract v1",
       "license_expression": "BSD-3-Clause",
       "upstream": "https://github.com/sympy/sympy",
-      "license_files": [],
+      "license_files": [
+        "THIRD_PARTY_LICENSES/SymPy-BSD-3-Clause.txt"
+      ],
       "provenance_file": "tools/python_compute/SOURCE_INFO.md",
       "status": "optional-runtime-not-bundled",
       "release_action": "Install only the pinned wheel into the private Compute Runtime after SHA-256 verification; do not bundle the installed package in the public bootstrap ZIP.",
@@ -254,7 +256,9 @@
       "role": "pinned numerical dependency of SymPy in the private Compute Runtime",
       "license_expression": "BSD-3-Clause",
       "upstream": "https://github.com/mpmath/mpmath",
-      "license_files": [],
+      "license_files": [
+        "THIRD_PARTY_LICENSES/mpmath-BSD-3-Clause.txt"
+      ],
       "provenance_file": "tools/python_compute/SOURCE_INFO.md",
       "status": "optional-runtime-not-bundled",
       "release_action": "Install only the pinned wheel into the private Compute Runtime after SHA-256 verification; do not bundle the installed package in the public bootstrap ZIP.",
@@ -265,8 +269,8 @@
     {
       "id": "seshat",
       "name": "Seshat handwritten mathematical expression recognizer",
-      "version": "optional local runtime built from an explicitly resolved upstream revision",
-      "role": "optional local stroke-to-LaTeX provider for experimental Handwritten Open LaTeX",
+      "version": "local runtime built from pinned upstream revision 84c677cf3b916646ea122003236b5ca96039ff2a",
+      "role": "local stroke-to-LaTeX provider for experimental Handwritten Open LaTeX",
       "license_expression": "GPL-3.0-only",
       "upstream": "https://github.com/falvaro/seshat",
       "license_files": [
@@ -274,7 +278,7 @@
       ],
       "provenance_file": "tools/seshat/README.md",
       "status": "optional-runtime-not-bundled",
-      "release_action": "Do not bundle Seshat in the public NotLight package. The application only invokes a user-selected local runtime. The optional INSTALL_SESHAT_WINDOWS.bat/tools/seshat/install_windows.ps1 setup path explicitly downloads pinned upstream source by default, applies a documented fail-closed Windows/UCRT64 compatibility patchset, builds locally with MSYS2, smoke-tests it, and records source + patch provenance."
+      "release_action": "Do not bundle Seshat in the public NotLight package. The application auto-discovers a compatible local runtime. The public first-run bootstrap invokes tools/seshat/ensure_windows.ps1, which uses install_windows.ps1 to download pinned upstream source, applies a documented fail-closed Windows/UCRT64 compatibility patchset, builds locally with MSYS2, smoke-tests it, and records source + patch provenance."
     },
     {
       "id": "paddlepaddle",
@@ -319,46 +323,6 @@
       "release_action": "Download only the pinned revision and verify inference.pdiparams SHA-256 before use."
     },
     {
-      "id": "music-hypnothis",
-      "name": "Hypnothis",
-      "version": "ISRC USUAN1100634",
-      "creator": "Kevin MacLeod",
-      "role": "background music",
-      "license_expression": "CC-BY-4.0",
-      "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100634",
-      "local_files": [
-        "assets/audio/background/Hypnothis.mp3"
-      ],
-      "license_files": [
-        "THIRD_PARTY_LICENSES/CC-BY-4.0.txt"
-      ],
-      "status": "ready-if-change-statement-accurate",
-      "release_action": "Keep attribution/source/license and update the change statement if the audio is intentionally modified.",
-      "sha256": {
-        "assets/audio/background/Hypnothis.mp3": "bb69aaa5abf6bcea0cf312f15e73388ef34c1d3ca9a72a3799ef5ebab94b5ef4"
-      }
-    },
-    {
-      "id": "music-night-cave",
-      "name": "Night Cave",
-      "version": "ISRC USUAN1100446",
-      "creator": "Kevin MacLeod",
-      "role": "background music",
-      "license_expression": "CC-BY-4.0",
-      "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100446",
-      "local_files": [
-        "assets/audio/background/Night_20Cave.mp3"
-      ],
-      "license_files": [
-        "THIRD_PARTY_LICENSES/CC-BY-4.0.txt"
-      ],
-      "status": "ready-if-change-statement-accurate",
-      "release_action": "Keep attribution/source/license and update the change statement if the audio is intentionally modified.",
-      "sha256": {
-        "assets/audio/background/Night_20Cave.mp3": "b8a80bbf0fc66db1758acdec416a219c10d7546ec4e2ac33c5f78c35f7a77534"
-      }
-    },
-    {
       "id": "ambient-phrase-reference-catalog",
       "name": "NotLight ambient phrase reference catalog",
       "version": "schema v2",
@@ -372,6 +336,61 @@
       ],
       "status": "ready",
       "release_action": "Keep the CC0 declaration/license text when redistributing the reference catalog."
+    },
+    {
+      "id": "pip-formula-ocr",
+      "name": "pip",
+      "version": "25.3",
+      "role": "private Formula OCR installer input",
+      "license_expression": "MIT",
+      "upstream": "https://github.com/pypa/pip",
+      "license_files": [],
+      "status": "optional-runtime-not-bundled",
+      "release_action": "Verify pinned wheel hash; retain upstream installed wheel license metadata; do not redistribute installed OCR runtime."
+    },
+    {
+      "id": "ocr-python-dependency-lock",
+      "name": "Formula OCR Python dependencies",
+      "version": "FORMULA_RUNTIME_LOCK.txt + resolved transitive dependencies",
+      "role": "downloaded application-local OCR packages",
+      "license_expression": "Multiple licenses; inspect installed wheel metadata",
+      "upstream": "https://pypi.org/",
+      "license_files": [],
+      "status": "optional-runtime-not-bundled",
+      "release_action": "Retain wheel metadata, licenses and installed-packages.txt locally. Do not bundle the installed runtime. Lock lists pinned primary dependencies, not all transitive artifact hashes."
+    },
+    {
+      "id": "boost-seshat-build-input",
+      "name": "Boost headers",
+      "version": "1.54.0",
+      "role": "source build input for Seshat",
+      "license_expression": "BSL-1.0",
+      "upstream": "https://www.boost.org/",
+      "license_files": [],
+      "status": "optional-runtime-not-bundled",
+      "release_action": "Build input only; preserve upstream license in source build; not redistributed in public bootstrap."
+    },
+    {
+      "id": "msys2-seshat-build-input",
+      "name": "MSYS2 UCRT64 toolchain",
+      "version": "resolved by first-run source installer",
+      "role": "temporary Seshat build toolchain",
+      "license_expression": "Multiple package licenses",
+      "upstream": "https://www.msys2.org/",
+      "license_files": [],
+      "status": "optional-runtime-not-bundled",
+      "release_action": "Not shipped in public bootstrap; inspect package metadata if ever redistributing."
+    },
+    {
+      "id": "msvc-system-prerequisite",
+      "name": "Microsoft Visual C++ Redistributable x64",
+      "version": "v14 supported runtime",
+      "role": "system prerequisite for native Windows tools",
+      "license_expression": "Microsoft license terms",
+      "upstream": "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",
+      "license_files": [],
+      "status": "system-prerequisite-not-bundled",
+      "release_action": "User obtains official installer if required; do not copy DLLs into release."
     }
   ]
 }

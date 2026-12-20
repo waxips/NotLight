@@ -21,6 +21,7 @@ var _initial_color: Color = Color.WHITE
 var _viewport_size: Vector2 = Vector2.ZERO
 var _anchor_rect: Rect2 = Rect2()
 var _swatch_signature: String = ""
+var _show_color_modes: bool = true
 
 
 func _ready() -> void:
@@ -38,8 +39,10 @@ func show_for(
 	current_color: Color,
 	allow_alpha: bool,
 	title: String,
-	presets: Array[Dictionary]
+	presets: Array[Dictionary],
+	show_color_modes: bool = true
 ) -> void:
+	_show_color_modes = show_color_modes
 	_anchor_rect = anchor_rect
 	_viewport_size = viewport_size
 	_initial_color = current_color
@@ -177,7 +180,7 @@ func _toggle_advanced_controls() -> void:
 func _set_advanced_controls(enabled: bool) -> void:
 	if _picker == null:
 		return
-	NotLightColorPickerStyle.configure_picker(_picker, _picker.edit_alpha, enabled)
+	NotLightColorPickerStyle.configure_picker(_picker, _picker.edit_alpha, enabled, _show_color_modes)
 	if _advanced_button != null:
 		_advanced_button.set_pressed_no_signal(enabled)
 		_advanced_button.text = NotLightL10n.text("color_picker.hide_values") if enabled else NotLightL10n.text("color_picker.show_values")

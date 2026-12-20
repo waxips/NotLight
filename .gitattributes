@@ -1,2 +1,9 @@
 # Normalize EOL for all files that Git considers text files.
 * text=auto eol=lf
+
+*.bat text eol=crlf
+
+*.pdf binary
+*.notlight-board binary
+*.ps1 text eol=lf
+

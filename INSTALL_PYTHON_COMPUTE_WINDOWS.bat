@@ -28,7 +28,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-call "%~dp0tools\python_compute\windows\INSTALL_COMPUTE_RUNTIME.bat"
+call "%~dp0tools\python_compute\windows\INSTALL_COMPUTE_RUNTIME.bat" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.
 if not "%EXIT_CODE%"=="0" (

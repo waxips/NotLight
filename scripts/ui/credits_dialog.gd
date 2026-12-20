@@ -88,6 +88,7 @@ func _build_ui() -> void:
 	header.add_child(close_button)
 	root.add_child(HSeparator.new())
 	_body_label = RichTextLabel.new()
+	_body_label.theme_type_variation = &"NoteRichText"
 	_body_label.bbcode_enabled = true
 	_body_label.fit_content = false
 	_body_label.scroll_active = true

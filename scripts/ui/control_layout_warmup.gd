@@ -76,3 +76,16 @@ static func refresh_layout_tree(root: Node) -> void:
 	if root is Container:
 		var container: Container = root as Container
 		container.queue_sort()
+
+
+# Preserve the exact outer extent while honoring a Container's intrinsic minimum.
+# A large card can also cap its logical render size without rescaling its data.
+static func bounded_scale(extent: Vector2, minimum: Vector2, maximum: Vector2 = Vector2.ZERO) -> float:
+	var safe_extent: Vector2 = extent.max(Vector2.ONE)
+	var safe_minimum: Vector2 = minimum.max(Vector2.ONE)
+	var factor: float = minf(1.0, minf(safe_extent.x / safe_minimum.x, safe_extent.y / safe_minimum.y))
+	if factor >= 1.0 and maximum.x > 0.0 and maximum.y > 0.0:
+		var cap: Vector2 = maximum.max(safe_minimum)
+		var desired: float = maxf(1.0, maxf(safe_extent.x / cap.x, safe_extent.y / cap.y))
+		factor = minf(desired, minf(safe_extent.x / safe_minimum.x, safe_extent.y / safe_minimum.y))
+	return factor

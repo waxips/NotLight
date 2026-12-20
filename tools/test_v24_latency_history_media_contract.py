@@ -78,7 +78,7 @@ def test_retained_hub_defers_hidden_catalog_materialization() -> None:
     modules = read("scripts/ui/module_library_view.gd")
     assert "var _boards_refresh_pending: bool = false" in hub
     assert "repository.boards_changed.connect(_on_boards_changed)" in hub
-    assert "if not is_visible_in_tree():\n\t\t_boards_refresh_pending = true" in hub
+    assert "if not is_visible_in_tree() or _section != SECTION_BOARDS:\n\t\t_boards_refresh_pending = true" in hub
     assert "func resume_deferred_refresh() -> void:" in assets
     assert "var _refresh_pending: bool = false" in assets
     assert "if not is_visible_in_tree():\n\t\t_refresh_pending = true" in assets

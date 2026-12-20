@@ -115,7 +115,10 @@ func refresh_bundled_tracks() -> void:
 	var next_tracks: Array[Dictionary] = []
 	# ResourceLoader is used instead of raw filesystem enumeration so the same
 	# author-bundled resource names remain discoverable after PCK export.
-	for file_name: String in ResourceLoader.list_directory(BACKGROUND_MUSIC_DIR):
+	var filenames: PackedStringArray = PackedStringArray()
+	if DirAccess.dir_exists_absolute(BACKGROUND_MUSIC_DIR):
+		filenames = ResourceLoader.list_directory(BACKGROUND_MUSIC_DIR)
+	for file_name: String in filenames:
 		if file_name.begins_with("."):
 			continue
 		var extension: String = file_name.get_extension().to_lower()

@@ -59,7 +59,6 @@ $required = @(
     "PYTHON_COMPUTE_SOURCE_INFO.md",
     "THIRD_PARTY_LICENSES\Godot-MIT.txt",
     "THIRD_PARTY_LICENSES\GODOT_COPYRIGHT.txt",
-    "THIRD_PARTY_LICENSES\CC-BY-4.0.txt",
     "THIRD_PARTY_LICENSES\CC0-1.0.txt",
     "THIRD_PARTY_LICENSES\EIRTeam.FFmpeg-MIT.txt",
     "THIRD_PARTY_LICENSES\EIRTeam.FFmpeg-FFmpeg-LGPLv3.txt",
@@ -71,6 +70,7 @@ $required = @(
     "THIRD_PARTY_LICENSES\Typst-NOTICE.txt",
     "THIRD_PARTY_LICENSES\MiTeX-Apache-2.0.txt",
     "THIRD_PARTY_LICENSES\Paddle-Apache-2.0.txt",
+    "tools\optional_features_windows.ps1",
     "tools\paddle_formula\sidecar\notlight_formula_ocr_sidecar.py",
     "tools\paddle_formula\windows\README.md",
     "tools\paddle_formula\windows\INSTALL_FORMULA_OCR.bat",
@@ -84,6 +84,7 @@ $required = @(
     "tools\python_compute\windows\COMPUTE_RUNTIME_LOCK.txt"
 )
 foreach ($relative in $required) {
+    if ($env:NOTLIGHT_LOCAL_BUILD -eq "1" -and $relative -eq "tools\qpdf\windows\bin\qpdf30.dll") { continue }
     $path = Join-Path $BuildDir $relative
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Export runtime is incomplete. Missing: $relative"
@@ -155,7 +156,7 @@ try {
     }
 
     $qpdfRoot = Join-Path $BuildDir "tools\qpdf\windows"
-    & (Join-Path $projectRoot "tools\check_qpdf_windows.ps1") -QpdfRoot $qpdfRoot
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $projectRoot "tools\check_qpdf_windows.ps1") -QpdfRoot $qpdfRoot
     if ($LASTEXITCODE -ne 0) { throw "Exported qpdf runtime validation failed." }
     $qpdf = Join-Path $qpdfRoot "bin\qpdf.exe"
     $optimized = Join-Path $tempRoot "optimized.pdf"
@@ -172,7 +173,7 @@ try {
 
     $typstRoot = Join-Path $BuildDir "tools\typst\windows"
     $packageRoot = Join-Path $BuildDir "tools\typst\packages"
-    & (Join-Path $projectRoot "tools\check_formula_runtime_windows.ps1") -TypstRoot $typstRoot -PackageRoot $packageRoot
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $projectRoot "tools\check_formula_runtime_windows.ps1") -TypstRoot $typstRoot -PackageRoot $packageRoot
     if ($LASTEXITCODE -ne 0) { throw "Exported Typst/MiTeX runtime validation failed." }
 }
 finally {

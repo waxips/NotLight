@@ -125,6 +125,32 @@ static func simplify_polyline_fast(points: PackedVector2Array, tolerance: float,
 	return simplified
 
 
+# Retained render LOD only. A bounded chord window removes redundant points
+# even when their spacing exceeds tolerance, while preserving visible turns.
+# Full brush paths and original DOD point arrays are never modified.
+static func simplify_render_polyline(points: PackedVector2Array, tolerance: float, maximum_points: int) -> PackedVector2Array:
+	if points.size() <= 2:
+		return points.duplicate()
+	var tolerance_squared: float = maxf(0.0, tolerance) * maxf(0.0, tolerance)
+	var result: PackedVector2Array = PackedVector2Array([points[0]])
+	var anchor: int = 0
+	for candidate: int in range(2, points.size()):
+		var valid_chord: bool = candidate - anchor <= 24
+		if valid_chord:
+			for index: int in range(anchor + 1, candidate):
+				if point_segment_distance_squared(points[index], points[anchor], points[candidate]) > tolerance_squared:
+					valid_chord = false
+					break
+		if not valid_chord:
+			anchor = candidate - 1
+			result.append(points[anchor])
+	if result[-1] != points[-1] or result.size() == 1:
+		result.append(points[-1])
+	if maximum_points > 1 and result.size() > maximum_points:
+		return _decimate_to_maximum(result, maximum_points)
+	return result
+
+
 static func point_hits_polyline(point: Vector2, points: PackedVector2Array, radius: float) -> bool:
 	if points.is_empty():
 		return false

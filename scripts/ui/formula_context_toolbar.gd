@@ -50,7 +50,7 @@ static func palette() -> Array[Dictionary]:
 func _ready() -> void:
 	theme_type_variation = "ContextToolbarPanel"
 	visible = false
-	z_index = 440
+	z_index = 220
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_build_ui()
 

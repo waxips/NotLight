@@ -68,6 +68,11 @@ func _best_selectable_candidate(
 			if not model.strokes.hit_test_point(entity_id, bounds, stroke_point, tolerance):
 				continue
 			distance = 0.0
+		elif type_id == BoardEntityTypes.MODULE and model.modules.get_module_id(entity_id) == NotLightVisualObjects.SHAPE_ID:
+			var local: Vector2 = BoardTransformGeometry.unrotated_point(bounds, rotation, world_position) - bounds.position
+			if not NotLightVisualRenderer.hit_shape(model.modules.get_state(entity_id), bounds.size, local, tolerance):
+				continue
+			distance = 0.0
 		var priority: int = 0 if type_id == BoardEntityTypes.CONNECTOR else 1
 		var z_order: int = model.get_entity_z_order(entity_id)
 		if (

@@ -29,7 +29,11 @@ func matches_decision_cancel(event: InputEventKey) -> bool:
 
 
 func decision_trigger_display_name() -> String:
-	var logical_key: Key = DisplayServer.keyboard_get_keycode_from_physical(decision_trigger_key)
+	# A headless display server cannot translate physical keys to a layout.
+	# Keep normal desktop layout translation; only the display label falls back.
+	var logical_key: Key = decision_trigger_key
+	if DisplayServer.get_name() != "headless":
+		logical_key = DisplayServer.keyboard_get_keycode_from_physical(decision_trigger_key)
 	if logical_key == KEY_NONE:
 		logical_key = decision_trigger_key
 	return OS.get_keycode_string(logical_key)

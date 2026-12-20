@@ -80,8 +80,8 @@ static func _append_module_store(
 			entity_id,
 			BoardEntityTypes.MODULE,
 			title,
-			module_id,
-			"%s %s" % [title, module_id]
+			str(model.modules.get_state(entity_id).get("expression", "")) if module_id == NotLightVisualObjects.GRAPH_ID else (NotLightRichContent.source_from_state(model.modules.get_state(entity_id)) if NotLightRichContent.is_builtin(module_id) else module_id),
+			"%s %s" % [title, str(model.modules.get_state(entity_id).get("expression", "")) if module_id == NotLightVisualObjects.GRAPH_ID else (NotLightRichContent.source_from_state(model.modules.get_state(entity_id)) if NotLightRichContent.is_builtin(module_id) else module_id)]
 		)
 
 

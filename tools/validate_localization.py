@@ -280,9 +280,8 @@ def main() -> int:
         ("_video_import_button", "runtime.ui.board_screen.64c9f7c9aa"),
         ("_audio_import_button", "board.tool.audio_import"),
         ("_voice_record_button", "board.tool.voice_record"),
-        ("_library_button", "board.library.tooltip"),
+        ("_library_button", "spaces.panels"),
         ("_notes_button", "board.notes.tooltip"),
-        ("_module_button", "board.modules.tooltip"),
     ):
         expected = f'NotLightL10n.bind_tooltip({variable}, "{key}")'
         if expected not in board_text:

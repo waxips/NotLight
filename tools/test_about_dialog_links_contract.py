@@ -20,10 +20,10 @@ def test_about_dialog_connects_meta_clicked() -> None:
     assert "_body_label.meta_underlined = true" in source
 
 
-def test_about_dialog_only_opens_http_and_https() -> None:
+def test_about_dialog_only_opens_web_and_fixed_contact() -> None:
     source = ABOUT.read_text(encoding="utf-8")
     assert 'lower.begins_with("https://")' in source
     assert 'lower.begins_with("http://")' in source
     assert 'OS.shell_open(target)' in source
-    assert 'mailto:' not in source
+    assert 'lower == "mailto:notlight.official@gmail.com"' in source
     assert 'file://' not in source

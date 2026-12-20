@@ -226,6 +226,13 @@ function Remove-PrivatePythonRuntime {
 }
 
 $manifestCurrent = Test-RuntimeManifestCurrent
+if (-not $ForceRuntime -and -not $SkipModelDownload -and $manifestCurrent -and (Test-Path -LiteralPath $readyMarkerPath -PathType Leaf)) {
+    try {
+        & (Join-Path $runtimeRoot "CHECK_RUNTIME.ps1") -RuntimeRoot $runtimeRoot
+        Write-Host "Existing Formula OCR runtime verified; no download is needed."
+        return
+    } catch { Write-Warning "Existing Formula OCR requires repair: $_" }
+}
 if ($ForceRuntime) {
     Write-Host "Forced private runtime rebuild requested."
     Remove-PrivatePythonRuntime

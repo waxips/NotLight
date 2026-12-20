@@ -358,6 +358,7 @@ static func _inspect_open_file(file: FileAccess) -> Dictionary:
 	return {
 		"ok": true,
 		"manifest": manifest.duplicate(true),
+		"manifest_sha256": computed_manifest_hash.hex_encode(),
 		"package_type": package_type,
 		"payloads": payloads,
 		"payload_by_key": _payload_index(payloads),

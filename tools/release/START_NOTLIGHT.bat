@@ -2,33 +2,27 @@
 setlocal
 cd /d "%~dp0"
 title NotLight
-
-if not exist "NotLight.exe" (
-  echo NotLight.exe is missing from this folder.
-  echo Please extract the entire NotLight ZIP before starting the program.
-  echo.
-  pause
-  exit /b 1
-)
-
+set "SETUP_ONLY=0"
+if /I "%~1"=="--setup-only" set "SETUP_ONLY=1"
+if not exist "NotLight.exe" goto missing
+if not exist "NotLight.pck" goto missing
+if not exist "SETUP_WINDOWS_DEPENDENCIES.ps1" goto missing
 where powershell.exe >nul 2>&1
-if errorlevel 1 (
-  echo Windows PowerShell could not be found.
-  echo NotLight first-run setup cannot continue on this system.
-  echo.
-  pause
-  exit /b 1
-)
-
+if errorlevel 1 goto no_powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0SETUP_WINDOWS_DEPENDENCIES.ps1" -QuietIfReady
-if errorlevel 1 (
-  echo.
-  echo Setup did not finish. NotLight was not started.
-  echo You can run START_NOTLIGHT.bat again after checking your Internet connection.
-  echo.
-  pause
-  exit /b 1
-)
-
+if errorlevel 1 goto setup_failed
+if "%SETUP_ONLY%"=="1" exit /b 0
 start "" "%~dp0NotLight.exe"
+if errorlevel 1 goto setup_failed
 exit /b 0
+:missing
+echo NotLight.exe, NotLight.pck or setup script is missing. Extract the entire ZIP.
+goto failed
+:no_powershell
+echo Windows PowerShell could not be found.
+goto failed
+:setup_failed
+echo Setup or startup failed. Review the error above and retry START_NOTLIGHT.bat.
+:failed
+if "%SETUP_ONLY%"=="0" pause
+exit /b 1

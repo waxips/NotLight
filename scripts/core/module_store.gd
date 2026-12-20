@@ -9,6 +9,7 @@ signal cleared
 
 const STORE_ID: StringName = &"module_objects"
 const MAX_STATE_BYTES: int = 524288
+const MAX_EMBEDDED_STATE_BYTES: int = 2097152
 const MAX_STATE_DEPTH: int = 20
 const MAX_ARRAY_ITEMS: int = 4096
 const MAX_DICTIONARY_ITEMS: int = 4096
@@ -45,9 +46,18 @@ func add_module(
 	var clean_module_id: String = module_id.strip_edges().to_lower()
 	if not ModuleManifest.is_valid_module_id(clean_module_id) or state_schema_version <= 0:
 		return false
-	var state_result: Dictionary = normalize_state(instance_state)
+	if NotLightVisualObjects.is_visual(clean_module_id):
+		instance_state = NotLightVisualObjects.normalized(clean_module_id, instance_state)
+		if instance_state.is_empty():
+			return false
+		asset_ids = PackedStringArray()
+	var state_result: Dictionary = normalize_state(instance_state, state_budget(clean_module_id))
 	if not bool(state_result.get("ok", false)):
 		return false
+	if NotLightRichContent.is_builtin(clean_module_id):
+		asset_ids = NotLightRichContent.asset_references(NotLightRichContent.source_from_state(instance_state))
+		if asset_ids.size() > MAX_ASSET_REFS:
+			return false
 	var normalized_assets: PackedStringArray = normalize_asset_refs(asset_ids)
 	if normalized_assets.size() > MAX_ASSET_REFS:
 		return false
@@ -132,6 +142,17 @@ func capture_record(entity_id: int) -> Dictionary:
 	return get_record(entity_id)
 
 
+func rename_instance(entity_id: int, title: String) -> bool:
+	var index: int = get_index(entity_id)
+	if index < 0:
+		return false
+	var clean: String = title.strip_edges().left(MAX_TITLE_LENGTH)
+	if instance_titles[index] != clean:
+		instance_titles[index] = clean
+		_touch(index, entity_id)
+	return true
+
+
 func apply_record(entity_id: int, record: Dictionary) -> bool:
 	var index: int = get_index(entity_id)
 	if index < 0:
@@ -145,12 +166,20 @@ func apply_record(entity_id: int, record: Dictionary) -> bool:
 	var state_value: Variant = record.get("instance_state", states[index])
 	if state_value is not Dictionary:
 		return false
-	var state_result: Dictionary = normalize_state(state_value as Dictionary)
+	if NotLightVisualObjects.is_visual(next_module_id):
+		state_value = NotLightVisualObjects.normalized(next_module_id, state_value as Dictionary)
+		if (state_value as Dictionary).is_empty():
+			return false
+	var state_result: Dictionary = normalize_state(state_value as Dictionary, state_budget(next_module_id))
 	if not bool(state_result.get("ok", false)):
 		return false
 	var next_state: Dictionary = (state_result.get("state", {}) as Dictionary).duplicate(true)
 	var next_title: String = str(record.get("instance_title", instance_titles[index])).strip_edges().left(MAX_TITLE_LENGTH)
 	var next_assets: PackedStringArray = _asset_refs_from_variant(record.get("asset_ids", asset_refs[index]))
+	if NotLightRichContent.is_builtin(module_ids[index]):
+		next_assets = NotLightRichContent.asset_references(NotLightRichContent.source_from_state(state_value as Dictionary))
+	if NotLightVisualObjects.is_visual(next_module_id):
+		next_assets = PackedStringArray()
 	if next_assets.size() > MAX_ASSET_REFS:
 		return false
 	if (
@@ -250,7 +279,11 @@ func deserialize(records: Array) -> void:
 	_store_revision = 0
 
 
-static func normalize_state(source: Dictionary) -> Dictionary:
+static func state_budget(module_id: String) -> int:
+	return MAX_EMBEDDED_STATE_BYTES if module_id == "notlight.embedded_board" else MAX_STATE_BYTES
+
+
+static func normalize_state(source: Dictionary, max_bytes: int = MAX_STATE_BYTES) -> Dictionary:
 	var result: Dictionary = _normalize_variant(source, 0)
 	if not bool(result.get("ok", false)):
 		return result
@@ -258,7 +291,7 @@ static func normalize_state(source: Dictionary) -> Dictionary:
 	if normalized is not Dictionary:
 		return {"ok": false, "error": NotLightL10n.text("runtime.core.module_store.9d9959c86c")}
 	var json_text: String = JSON.stringify(normalized)
-	if json_text.to_utf8_buffer().size() > MAX_STATE_BYTES:
+	if json_text.to_utf8_buffer().size() > max_bytes:
 		return {"ok": false, "error": NotLightL10n.text("runtime.core.module_store.947cce683f")}
 	return {"ok": true, "state": (normalized as Dictionary).duplicate(true)}
 

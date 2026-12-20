@@ -22,6 +22,7 @@ const CONTENT_KEYS: Array[String] = [
 # Asset references are part of the board schema, not a convention based on field
 # names. In particular, ModuleObject.instance_state is intentionally opaque
 # module-owned JSON and must never be traversed or rewritten by core portability.
+# The built-in, non-executable Embedded Board is the sole explicit schema exception.
 const SINGLE_ASSET_REFERENCE_FIELDS: Dictionary = {
 	"images": ["asset_id"],
 	"videos": ["asset_id"],
@@ -348,7 +349,7 @@ static func collect_module_references(document: Dictionary) -> PackedStringArray
 		if raw_record is not Dictionary:
 			continue
 		var module_id: String = str((raw_record as Dictionary).get("module_id", "")).strip_edges().to_lower()
-		if ModuleManifest.is_valid_module_id(module_id):
+		if ModuleManifest.is_valid_module_id(module_id) and not NotLightVisualObjects.is_native(module_id) and not NotLightBoardSpaceContent.is_space(module_id):
 			found[module_id] = true
 	var result: PackedStringArray = PackedStringArray()
 	var keys: Array = found.keys()
@@ -392,6 +393,9 @@ static func collect_asset_references(document: Dictionary) -> PackedStringArray:
 		var content: Dictionary = content_value as Dictionary
 		_collect_declared_asset_fields(content, SINGLE_ASSET_REFERENCE_FIELDS, found, false)
 		_collect_declared_asset_fields(content, MULTI_ASSET_REFERENCE_FIELDS, found, true)
+		for child_content: Dictionary in _embedded_contents(content):
+			_collect_declared_asset_fields(child_content, SINGLE_ASSET_REFERENCE_FIELDS, found, false)
+			_collect_declared_asset_fields(child_content, MULTI_ASSET_REFERENCE_FIELDS, found, true)
 	var result: PackedStringArray = PackedStringArray()
 	var keys: Array = found.keys()
 	keys.sort()
@@ -402,8 +406,8 @@ static func collect_asset_references(document: Dictionary) -> PackedStringArray:
 
 static func remap_asset_references(document: Dictionary, asset_id_map: Dictionary) -> Dictionary:
 	# Remapping follows the same explicit schema used for collection. Unknown
-	# feature_data and nested module state are copied byte-for-byte at the Variant
-	# level so a module is free to use keys such as `asset_id` for its own domain.
+	# feature_data and third-party module state are copied byte-for-byte at the
+	# Variant level; only the declared built-in child board schema is remapped.
 	var result: Dictionary = document.duplicate(true)
 	var content_value: Variant = result.get("content", {})
 	if content_value is not Dictionary:
@@ -411,7 +415,88 @@ static func remap_asset_references(document: Dictionary, asset_id_map: Dictionar
 	var content: Dictionary = content_value as Dictionary
 	_remap_declared_asset_fields(content, SINGLE_ASSET_REFERENCE_FIELDS, asset_id_map, false)
 	_remap_declared_asset_fields(content, MULTI_ASSET_REFERENCE_FIELDS, asset_id_map, true)
+	for child_content: Dictionary in _embedded_contents(content):
+		_remap_declared_asset_fields(child_content, SINGLE_ASSET_REFERENCE_FIELDS, asset_id_map, false)
+		_remap_declared_asset_fields(child_content, MULTI_ASSET_REFERENCE_FIELDS, asset_id_map, true)
 	result["content"] = content
+	return result
+
+
+# Preserve spatial IDs (and therefore connectors/groups) when a resource is
+# declined. Never write missing references or rewrite opaque third-party state.
+static func without_assets(document: Dictionary, omitted: Dictionary) -> Dictionary:
+	var result: Dictionary = document.duplicate(true)
+	var content: Dictionary = result["content"]
+	var removed_entities: Dictionary = {}
+	for key: String in SINGLE_ASSET_REFERENCE_FIELDS:
+		var kept: Array = []
+		for raw: Variant in content.get(key, []):
+			if raw is not Dictionary:
+				continue
+			var record: Dictionary = raw
+			if omitted.has(str(record.get("asset_id", ""))):
+				removed_entities[str(record.get("entity_id", ""))] = true
+				continue
+			if key == "note_portals":
+				var tabs: Array = []
+				for tab: Variant in record.get("workspace_tabs", []):
+					if not omitted.has(str(tab)): tabs.append(tab)
+				record["workspace_tabs"] = tabs
+				record["workspace_active_index"] = clampi(int(record.get("workspace_active_index", 0)), 0, maxi(0, tabs.size() - 1))
+			kept.append(record)
+		content[key] = kept
+	var modules: Array = []
+	for raw: Variant in content.get("module_objects", []):
+		if raw is not Dictionary: continue
+		var record: Dictionary = raw
+		var module_id: String = str(record.get("module_id", ""))
+		var state: Dictionary = record.get("instance_state", {})
+		if module_id == NotLightBoardSpaceContent.EMBEDDED_ID:
+			var child: Dictionary = state.get("document", {})
+			if not child.is_empty():
+				var changed_child: Dictionary = without_assets(child, omitted)
+				state["document"] = changed_child
+				# Passive previews may contain the declined media's pixels.
+				if child != changed_child:
+					state["preview"] = []
+				record["asset_ids"] = Array(collect_asset_references(changed_child))
+		elif NotLightRichContent.is_builtin(module_id):
+			var source: String = NotLightRichContent.source_from_state(state)
+			var has_omitted: bool = false
+			for asset_id: String in NotLightRichContent.asset_references(source):
+				if omitted.has(asset_id): has_omitted = true
+			if has_omitted:
+				var clean: String = ""
+				for piece: Dictionary in NotLightRichMarkup.segments(source):
+					if piece["kind"] == &"image" and omitted.has(str(piece["content"])):
+						clean += NotLightL10n.text("exchange.board.resource_omitted")
+					else:
+						clean += str(piece.get("raw", piece["content"]))
+				state["source"] = clean
+			var kept_ids: Array = []
+			for asset_id: Variant in record.get("asset_ids", []):
+				if not omitted.has(str(asset_id)): kept_ids.append(asset_id)
+			record["asset_ids"] = kept_ids
+		else:
+			var unavailable: bool = false
+			for asset_id: Variant in record.get("asset_ids", []):
+				if omitted.has(str(asset_id)): unavailable = true
+			if unavailable:
+				removed_entities[str(record.get("entity_id", ""))] = true
+				continue
+		record["instance_state"] = state
+		modules.append(record)
+	content["module_objects"] = modules
+	for raw: Variant in result["core"]["entities"]:
+		if raw is not Dictionary: continue
+		var entity: Dictionary = raw
+		var id: String = str(entity.get("id", ""))
+		if not removed_entities.has(id): continue
+		entity["type"] = "text"
+		content["text_blocks"].append({"entity_id": id, "text": NotLightL10n.text("exchange.board.resource_omitted"),
+			"font_size": 20.0, "font_family": "Noto Sans", "alignment": 1, "style_id": 0,
+			"layout_mode": 1, "background_color": "00000000", "text_color": "808080ff",
+			"base_style_flags": 0, "style_runs": [], "paragraphs": []})
 	return result
 
 
@@ -433,6 +518,9 @@ static func _collect_declared_asset_fields(
 			if raw_record is not Dictionary:
 				continue
 			var record: Dictionary = raw_record as Dictionary
+			if multiple and content_key == "module_objects" and NotLightRichContent.is_builtin(str(record.get("module_id", ""))):
+				var rich_state: Dictionary = record.get("instance_state", {}) as Dictionary
+				_collect_asset_id_list(NotLightRichContent.asset_references(NotLightRichContent.source_from_state(rich_state)), found)
 			for raw_field_name: Variant in field_names_value as Array:
 				var field_name: String = str(raw_field_name)
 				if multiple:
@@ -484,6 +572,13 @@ static func _remap_declared_asset_fields(
 				else:
 					var source_id: String = str(record[field_name])
 					record[field_name] = str(asset_id_map.get(source_id, source_id))
+			if multiple and content_key == "module_objects" and NotLightRichContent.is_builtin(str(record.get("module_id", ""))):
+				var rich_state: Dictionary = record.get("instance_state", {}) as Dictionary
+				var rich_source: String = NotLightRichContent.source_from_state(rich_state)
+				if not rich_source.is_empty():
+					rich_state["source"] = NotLightRichContent.remap_image_references(rich_source, asset_id_map)
+					record["instance_state"] = rich_state
+					record["asset_ids"] = Array(NotLightRichContent.asset_references(str(rich_state["source"])))
 			records[record_index] = record
 		content[content_key] = records
 
@@ -509,3 +604,24 @@ static func _is_safe_payload_filename(filename: String) -> bool:
 	if filename.get_file() != filename or filename.contains("/") or filename.contains("\\"):
 		return false
 	return filename.begins_with("strokes_") and filename.ends_with(".bin")
+
+
+# Only NotLight's own non-recursive embedded-board envelope has a declared child board schema.
+static func _embedded_contents(content: Dictionary) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var modules: Variant = content.get("module_objects", [])
+	if modules is not Array:
+		return result
+	for raw: Variant in modules as Array:
+		if raw is not Dictionary:
+			continue
+		var record: Dictionary = raw as Dictionary
+		if str(record.get("module_id", "")) != NotLightBoardSpaceContent.EMBEDDED_ID:
+			continue
+		var state: Variant = record.get("instance_state", {})
+		if state is not Dictionary:
+			continue
+		var document: Variant = (state as Dictionary).get("document", {})
+		if document is Dictionary and (document as Dictionary).get("content", {}) is Dictionary:
+			result.append((document as Dictionary).get("content", {}) as Dictionary)
+	return result

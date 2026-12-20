@@ -196,6 +196,11 @@ func _draw() -> void:
 		_prune_spray_cache()
 	if _simplified_cache.size() > runtime.model.strokes.size() + 64:
 		_prune_simplified_cache()
+	if _simplified_cache.size() > 8192:
+		# Drop old variants only after the current retained draw completes.
+		var cached_ids: Array = _simplified_cache.keys()
+		for index: int in range(cached_ids.size() - 8192):
+			_simplified_cache.erase(cached_ids[index])
 	if draw_start_usec >= 0:
 		telemetry.record_developer_timing_usec(&"stroke_draw", Time.get_ticks_usec() - draw_start_usec)
 	if not handoff_ready_ids.is_empty():
@@ -233,30 +238,33 @@ func _render_points(entity_id: int, bounds: Rect2) -> PackedVector2Array:
 		return runtime.model.strokes.get_world_points(entity_id, bounds)
 	var strokes: StrokeStore = runtime.model.strokes
 	var revision: int = strokes.get_revision(entity_id)
-	var existing: Dictionary = _simplified_cache.get(entity_id, {}) as Dictionary
+	var original_size: Vector2 = strokes.get_original_size(entity_id)
+	var variants: Dictionary = _simplified_cache.get(entity_id, {}) as Dictionary
+	var variant_key: String = "%d:%d:%.2f:%.2f" % [_lod_level, _effective_point_limit_for_lod(_lod_level), runtime.render_policy.stroke_lod_detail, runtime.render_policy.stroke_lod_full_zoom]
+	var existing: Dictionary = variants.get(variant_key, {}) as Dictionary
 	if (
 		int(existing.get("revision", -1)) == revision
 		and int(existing.get("lod", -1)) == _lod_level
 		and int(existing.get("limit", -1)) == _effective_point_limit_for_lod(_lod_level)
-		and existing.get("bounds", Rect2()) == bounds
+		and existing.get("size", Vector2.ZERO) == bounds.size
 	):
 		if telemetry != null and telemetry.developer_diagnostics_enabled():
 			telemetry.record_developer_counter(&"stroke_simplify_cache_hits")
-		return existing.get("points", PackedVector2Array()) as PackedVector2Array
+		return StrokeGeometry.transformed_points(existing.get("points", PackedVector2Array()) as PackedVector2Array, original_size, bounds)
 	if telemetry != null and telemetry.developer_diagnostics_enabled():
 		telemetry.record_developer_counter(&"stroke_simplify_cache_misses")
-	var tolerance_pixels: float = 1.45
+	var tolerance_pixels: float = 0.60
 	var maximum_points: int = MEDIUM_MAX_POINTS
-	var representative_zoom: float = MEDIUM_REPRESENTATIVE_ZOOM
+	var representative_zoom: float = maxf(MEDIUM_REPRESENTATIVE_ZOOM, runtime.render_policy.stroke_lod_full_zoom)
 	match _lod_level:
 		BoardRenderPolicy.LodLevel.LOW:
-			tolerance_pixels = 2.40
+			tolerance_pixels = 0.85
 			maximum_points = LOW_MAX_POINTS
-			representative_zoom = LOW_REPRESENTATIVE_ZOOM
+			representative_zoom = maxf(LOW_REPRESENTATIVE_ZOOM, runtime.render_policy.stroke_lod_medium_zoom)
 		BoardRenderPolicy.LodLevel.PLACEHOLDER:
-			tolerance_pixels = 3.8
+			tolerance_pixels = 1.15
 			maximum_points = PLACEHOLDER_MAX_POINTS
-			representative_zoom = PLACEHOLDER_REPRESENTATIVE_ZOOM
+			representative_zoom = maxf(PLACEHOLDER_REPRESENTATIVE_ZOOM, runtime.render_policy.stroke_lod_low_zoom)
 		_:
 			pass
 	if _adaptive_point_limit > 1:
@@ -264,35 +272,36 @@ func _render_points(entity_id: int, bounds: Rect2) -> PackedVector2Array:
 	# Simplification is intentionally stable for an entire LOD. Camera zoom is a
 	# transform of retained geometry; tying this cache to every zoom bucket caused
 	# expensive redraws while pinching without producing a visible benefit.
-	var original_size: Vector2 = strokes.get_original_size(entity_id)
 	var scale: Vector2 = Vector2(
 		bounds.size.x / maxf(original_size.x, 0.001),
 		bounds.size.y / maxf(original_size.y, 0.001)
 	)
 	var maximum_axis_scale: float = maxf(maxf(absf(scale.x), absf(scale.y)), 0.001)
-	var world_tolerance: float = tolerance_pixels / representative_zoom
+	var world_tolerance: float = tolerance_pixels / (representative_zoom * runtime.render_policy.stroke_lod_detail)
 	var local_tolerance: float = world_tolerance / maximum_axis_scale
 	var bounded_source_limit: int = maxi(2, maximum_points * 3)
 	var local_points: PackedVector2Array = strokes.get_local_points_decimated(entity_id, bounded_source_limit)
 	if local_points.size() <= 2:
 		return StrokeGeometry.transformed_points(local_points, original_size, bounds)
 	var simplify_start_usec: int = Time.get_ticks_usec() if telemetry != null and telemetry.developer_diagnostics_enabled() else -1
-	var simplified_local: PackedVector2Array = StrokeGeometry.simplify_polyline_fast(
+	var simplified_local: PackedVector2Array = StrokeGeometry.simplify_render_polyline(
 		local_points,
 		local_tolerance,
 		maximum_points
 	)
 	if simplify_start_usec >= 0:
 		telemetry.record_developer_timing_usec(&"stroke_simplify", Time.get_ticks_usec() - simplify_start_usec)
-	var simplified: PackedVector2Array = StrokeGeometry.transformed_points(simplified_local, original_size, bounds)
-	_simplified_cache[entity_id] = {
+	if variants.size() >= 3 and not variants.has(variant_key):
+		variants.erase(variants.keys()[0])
+	variants[variant_key] = {
 		"revision": revision,
 		"lod": _lod_level,
 		"limit": maximum_points,
-		"bounds": bounds,
-		"points": simplified,
+		"size": bounds.size,
+		"points": simplified_local,
 	}
-	return simplified
+	_simplified_cache[entity_id] = variants
+	return StrokeGeometry.transformed_points(simplified_local, original_size, bounds)
 
 
 func _configure_adaptive_lod() -> void:
@@ -304,11 +313,13 @@ func _configure_adaptive_lod() -> void:
 	if runtime == null or _visible_candidates.is_empty():
 		return
 	var stroke_count: int = 0
+	var weighted_count: int = 0
 	var estimated_full_cost: int = 0
 	for entity_id: int in _visible_candidates:
 		if not runtime.model.strokes.contains(entity_id):
 			continue
 		stroke_count += 1
+		weighted_count += 2 if runtime.model.strokes.get_style_id(entity_id) in [StrokeStore.STYLE_PENCIL, StrokeStore.STYLE_HIGHLIGHTER] else 1
 		var point_count: int = runtime.model.strokes.get_point_count(entity_id)
 		_adaptive_source_points += point_count
 		estimated_full_cost += _estimated_full_source_cost(entity_id, point_count)
@@ -330,8 +341,11 @@ func _configure_adaptive_lod() -> void:
 	var lod_cap: int = _maximum_points_for_lod(_lod_level)
 	if lod_cap <= 0:
 		return
-	var fair_segment_share: int = maxi(1, int(floor(float(target_segments) / float(stroke_count))))
+	var fair_segment_share: int = maxi(1, int(floor(float(target_segments) / float(weighted_count))))
 	var fair_point_limit: int = maxi(MIN_ADAPTIVE_POINTS_PER_STROKE, fair_segment_share + 1)
+	# Stable powers of two prevent cache churn when only a few strokes enter coverage.
+	if fair_point_limit > 8:
+		fair_point_limit = int(pow(2.0, floor(log(float(fair_point_limit)) / log(2.0))))
 	_adaptive_point_limit = mini(lod_cap, fair_point_limit)
 	_adaptive_spray_particle_limit = maxi(8, fair_segment_share)
 
@@ -347,7 +361,7 @@ func _estimated_full_source_cost(entity_id: int, point_count: int) -> int:
 		StrokeStore.STYLE_PENCIL, StrokeStore.STYLE_HIGHLIGHTER:
 			return segments * 2
 		_:
-			return segments
+			return segments + 2
 
 
 func _target_segments_for_lod(lod_level: int) -> int:
@@ -601,9 +615,7 @@ func _get_spray_texture() -> Texture2D:
 
 func _estimated_render_cost_for_lod(point_count: int, style_id: int) -> int:
 	var segments: int = maxi(1, point_count - 1)
-	if _lod_level >= int(BoardRenderPolicy.LodLevel.MEDIUM):
-		return segments
-	return segments * 2 if style_id == StrokeStore.STYLE_PENCIL else segments
+	return segments * 2 if style_id in [StrokeStore.STYLE_PENCIL, StrokeStore.STYLE_HIGHLIGHTER] else segments
 
 
 static func _draw_far_lod_stroke(
@@ -615,15 +627,11 @@ static func _draw_far_lod_stroke(
 ) -> void:
 	if points.is_empty():
 		return
+	if style_id == StrokeStore.STYLE_HIGHLIGHTER or style_id == StrokeStore.STYLE_PENCIL:
+		draw_stroke(canvas, points, style_id, color, width, 0, 1.0, 110, true)
+		return
 	var draw_color: Color = color
 	var draw_width: float = maxf(0.75, width)
-	match style_id:
-		StrokeStore.STYLE_HIGHLIGHTER:
-			draw_color.a *= 0.27
-			draw_width *= 2.2
-		StrokeStore.STYLE_PENCIL:
-			draw_color.a *= 0.82
-			draw_width *= 0.90
 	if points.size() == 1:
 		canvas.draw_circle(points[0], draw_width * 0.5, draw_color, true, -1.0, true)
 		return
@@ -652,6 +660,9 @@ static func draw_retained_stroke(
 	if style_id == StrokeStore.STYLE_SPRAY:
 		draw_stroke(canvas, points, style_id, color, width, stable_seed, spray_spread, spray_particle_limit)
 		return
+	if style_id == StrokeStore.STYLE_HIGHLIGHTER or style_id == StrokeStore.STYLE_PENCIL:
+		draw_stroke(canvas, points, style_id, color, width, stable_seed, spray_spread, spray_particle_limit, true)
+		return
 	var factor: float = maxf(1.0, coordinate_scale)
 	var draw_points: PackedVector2Array = points
 	var draw_width: float = width
@@ -669,7 +680,7 @@ static func draw_retained_stroke(
 	if far_lod:
 		_draw_far_lod_stroke(canvas, draw_points, style_id, color, draw_width)
 	else:
-		draw_stroke(canvas, draw_points, style_id, color, draw_width, stable_seed, spray_spread, spray_particle_limit)
+		draw_stroke(canvas, draw_points, style_id, color, draw_width, stable_seed, spray_spread, spray_particle_limit, true)
 	if compensated:
 		# This canvas also contains other world-space strokes and spray meshes.
 		canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -683,37 +694,36 @@ static func draw_stroke(
 	width: float,
 	stable_seed: int = 0,
 	spray_spread: float = 1.0,
-	spray_particle_limit: int = 110
+	spray_particle_limit: int = 110,
+	cache_geometry: bool = false
 ) -> void:
 	if points.is_empty():
 		return
 	var clean_width: float = maxf(0.75, width)
 	match style_id:
 		StrokeStore.STYLE_HIGHLIGHTER:
-			_draw_highlighter(canvas, points, color, clean_width)
+			_draw_highlighter(canvas, points, color, clean_width, cache_geometry)
 		StrokeStore.STYLE_PENCIL:
-			var soft: Color = color
-			soft.a *= 0.18
-			_draw_round_polyline(canvas, points, soft, clean_width * 1.55)
 			var core: Color = color
-			core.a *= 0.78
-			_draw_round_polyline(canvas, points, core, clean_width * 0.72)
+			core.a *= 0.72
+			if not NotLightTranslucentInk.draw(canvas, points, core, clean_width * 0.86, minf(0.35, maxf(0.10, clean_width * 0.08)), 0.18, cache_geometry):
+				canvas.draw_polyline(points, core, clean_width * 0.86, true)
 		StrokeStore.STYLE_SPRAY:
 			_draw_spray_preview(canvas, points, color, clean_width, stable_seed, spray_spread, spray_particle_limit)
 		_:
 			_draw_round_polyline(canvas, points, color, clean_width)
 
 
-static func _draw_highlighter(canvas: CanvasItem, points: PackedVector2Array, color: Color, width: float) -> void:
+static func _draw_highlighter(canvas: CanvasItem, points: PackedVector2Array, color: Color, width: float, cache_geometry: bool = false) -> void:
 	var marker: Color = color
 	marker.a *= 0.27
-	# Geometry2D.offset_polyline() returns filled polygons. When a single marker
-	# stroke loops back around itself, that outline can contain the loop interior
-	# and CanvasItem correctly fills it — visually turning a hollow ring into a
-	# dark blob. A wide anti-aliased polyline represents marker ink directly and
-	# leaves every enclosed region untouched. The 2.2 multiplier preserves the
-	# previous total marker width (offset radius was width * 1.1).
-	_draw_round_polyline(canvas, points, marker, width * 2.2)
+	_draw_translucent_polyline(canvas, points, marker, width * 2.2, cache_geometry)
+
+
+static func _draw_translucent_polyline(canvas: CanvasItem, points: PackedVector2Array, color: Color, width: float, cache_geometry: bool = false) -> void:
+	if not NotLightTranslucentInk.draw(canvas, points, color, width, minf(0.28, maxf(0.10, width * 0.025)), 0.45, cache_geometry):
+		# Bounded degraded path for exceptionally complex outlines. No cap fans.
+		canvas.draw_polyline(points, color, width, true)
 
 
 static func _draw_round_polyline(canvas: CanvasItem, points: PackedVector2Array, color: Color, width: float) -> void:

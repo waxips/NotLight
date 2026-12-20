@@ -14,7 +14,6 @@ The GitHub repository should contain:
 - `tools/` build/test/setup scripts;
 - qpdf's audited `qpdf.exe` + `qpdf30.dll` runtime (Apache-2.0);
 - the MiTeX package material (Apache-2.0);
-- licensed background music and its CC BY attribution;
 - `LICENSE`, `COPYRIGHT`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_COMPONENTS.json`, `CORRESPONDING_SOURCE.md` and `THIRD_PARTY_LICENSES/`.
 
 It must not contain generated caches or the downloaded runtime sets ignored by `.gitignore`.
@@ -87,10 +86,6 @@ Apache-2.0. Keep `QPDF-Apache-2.0.txt` and `QPDF-NOTICE.md`. Only `qpdf.exe` and
 
 Apache-2.0. Keep its license and deterministic package provenance.
 
-### Kevin MacLeod music
-
-CC BY 4.0. Keep title, creator, direct source link, license link, and an accurate change statement in `THIRD_PARTY_NOTICES.md`.
-
 ### Ambient phrase reference catalog
 
 CC0-1.0. Keep `THIRD_PARTY_LICENSES/CC0-1.0.txt` with `localization/ambient/phrases.json`.
@@ -102,7 +97,7 @@ Recommended release path:
 1. Push the clean source tree to GitHub.
 2. Run **Actions → Build Windows release → Run workflow** once as a test. This creates an Actions artifact without creating a public release.
 3. Download/test that artifact on a real Windows machine.
-4. Tag the exact tested commit, for example `v0.1.0`.
+4. Tag the exact tested commit, for example `v0.3.0-rc1`.
 5. Push the tag. GitHub Actions builds the same pipeline and creates the GitHub Release automatically.
 6. Publish/share the generated `NotLight-<tag>-windows-x86_64.zip` and its `SHA256SUMS.txt`.
 7. For Telegram, redistribute **the exact same ZIP** from the GitHub Release rather than making a second custom build.

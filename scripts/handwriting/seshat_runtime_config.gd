@@ -67,16 +67,26 @@ func validation_error_key(path: String) -> StringName:
 	if clean_path.is_empty():
 		return &"handwriting.error.invalid_seshat_runtime"
 	# Seshat's upstream CONFIG parser reads path values with fscanf("%s").
-	# Consequently an absolute Config/... rewrite cannot represent whitespace in
-	# the runtime root. Reject it explicitly instead of launching a mysteriously
-	# broken recognizer. A short path such as C:/Tools/seshat is deterministic.
-	if _contains_whitespace(clean_path):
+	# The Windows bridge uses relative tokens in the runtime working directory.
+	# Without that bridge the legacy absolute rewrite still requires no spaces.
+	if _contains_whitespace(clean_path) and windows_bridge_path().is_empty():
 		return &"handwriting.error.seshat_path_spaces"
 	if executable_path_for_root(clean_path).is_empty() or config_path_for_root(clean_path).is_empty():
 		return &"handwriting.error.invalid_seshat_runtime"
 	if not _referenced_resources_exist(clean_path):
 		return &"handwriting.error.incomplete_seshat_runtime"
 	return &""
+
+
+static func windows_bridge_path() -> String:
+	if not OS.has_feature("windows"):
+		return ""
+	var relative: String = "tools/seshat/run_windows.ps1"
+	var exported: String = OS.get_executable_path().get_base_dir().path_join(relative)
+	if FileAccess.file_exists(exported):
+		return exported
+	var source: String = ProjectSettings.globalize_path("res://" + relative)
+	return source if FileAccess.file_exists(source) else ""
 
 
 func executable_path_for_root(path: String) -> String:

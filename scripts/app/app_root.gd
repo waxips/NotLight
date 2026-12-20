@@ -59,6 +59,15 @@ var _exit_wait_message: String = ""
 
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
+	# The build harness must never open the developer's actual board repository.
+	# Check the effective Godot user directory before settings or migrations run.
+	if _is_build_startup_smoke():
+		var expected_root: String = OS.get_environment("NOTLIGHT_SMOKE_PROFILE").replace("\\", "/").simplify_path().trim_suffix("/")
+		var actual_root: String = OS.get_user_data_dir().replace("\\", "/").simplify_path()
+		if expected_root.is_empty() or not actual_root.to_lower().begins_with(expected_root.to_lower() + "/"):
+			push_error("NOTLIGHT_SMOKE_PROFILE_NOT_ISOLATED")
+			get_tree().quit(1)
+			return
 	if not NotLightL10n.initialize():
 		push_error(NotLightL10n.get_last_error())
 	_configure_desktop_content_scaling()
@@ -196,6 +205,24 @@ func _ready() -> void:
 	_build_global_interaction_layer()
 	_show_hub()
 	call_deferred("_prewarm_board_screen")
+
+
+func _is_build_startup_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--notlight-startup-smoke")
+
+
+func _finish_build_startup_smoke() -> void:
+	# Exercise the real hub and the prewarmed BoardScreen (including formula UI),
+	# then allow deferred layout callbacks to finish. Do not rely on frame-count
+	# based --quit-after, which may quit before the one-second prewarm timer.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if not is_instance_valid(_hub_screen) or not is_instance_valid(_board_screen) or _current_screen != _hub_screen:
+		push_error("NOTLIGHT_SMOKE_SCREEN_NOT_INITIALIZED")
+		get_tree().quit(1)
+		return
+	print("NotLight application startup smoke passed.")
+	_request_application_exit()
 
 
 func _input(event: InputEvent) -> void:
@@ -433,7 +460,8 @@ func _apply_application_settings(snapshot: Dictionary) -> void:
 
 func _capture_frame_rate_baseline() -> void:
 	_baseline_max_fps = Engine.max_fps
-	_baseline_vsync_mode = int(DisplayServer.window_get_vsync_mode())
+	if DisplayServer.get_name() != "headless":
+		_baseline_vsync_mode = int(DisplayServer.window_get_vsync_mode())
 	_frame_rate_baseline_captured = true
 
 
@@ -444,11 +472,11 @@ func _apply_frame_rate_policy(prefer_maximum: bool) -> void:
 		# This removes NotLight/Godot-side frame pacing limits. The operating system,
 		# firmware and GPU driver can still enforce battery power limits externally.
 		Engine.max_fps = 0
-		if int(DisplayServer.window_get_vsync_mode()) != int(DisplayServer.VSYNC_DISABLED):
+		if DisplayServer.get_name() != "headless" and int(DisplayServer.window_get_vsync_mode()) != int(DisplayServer.VSYNC_DISABLED):
 			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		return
 	Engine.max_fps = _baseline_max_fps
-	if int(DisplayServer.window_get_vsync_mode()) != _baseline_vsync_mode:
+	if DisplayServer.get_name() != "headless" and int(DisplayServer.window_get_vsync_mode()) != _baseline_vsync_mode:
 		DisplayServer.window_set_vsync_mode(_baseline_vsync_mode)
 
 
@@ -520,6 +548,9 @@ func _on_exit_retry_timeout() -> void:
 
 
 func _perform_application_exit() -> void:
+	if _current_screen is BoardScreen and not (_current_screen as BoardScreen).finish_embedded_if_active():
+		_abort_application_exit(NotLightL10n.text("spaces.save_failed"))
+		return
 	_flush_current_view_state()
 	if note_repository != null and not note_repository.flush_pending_saves():
 		_abort_application_exit(note_repository.get_last_error())
@@ -759,6 +790,8 @@ func _prewarm_board_screen() -> void:
 	await get_tree().create_timer(1.0).timeout
 	if _board_screen == null and _current_screen == _hub_screen:
 		_ensure_board_screen()
+	if _is_build_startup_smoke():
+		await _finish_build_startup_smoke()
 
 
 func _ensure_hub_screen() -> HubScreen:
@@ -785,6 +818,7 @@ func _ensure_board_screen() -> BoardScreen:
 	_board_screen.visible = false
 	_board_screen.process_mode = Node.PROCESS_MODE_DISABLED
 	_board_screen.back_requested.connect(_return_to_hub)
+	_board_screen.board_switch_requested.connect(_open_board)
 	add_child(_board_screen)
 	move_child(_board_screen, 0)
 	_board_screen.configure(session, settings, asset_library, image_cache, pdf_media, video_media, video_extract, audio_media, voice_recording, telemetry, pdf_optimizer, formula_render, formula_recognition, handwritten_math, power_status, module_registry, note_repository, app_audio, repository)
@@ -816,6 +850,8 @@ func _open_board(board_id: String) -> void:
 
 func _return_to_hub() -> void:
 	if _transition_blocker:
+		return
+	if _current_screen is BoardScreen and not (_current_screen as BoardScreen).finish_embedded_if_active():
 		return
 	_transition_blocker = true
 	_flush_current_view_state()

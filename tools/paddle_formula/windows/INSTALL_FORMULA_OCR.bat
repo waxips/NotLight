@@ -20,7 +20,7 @@ echo and PP-FormulaNet_plus-S into THIS NotLight folder only.
 echo It does not install Python into Windows or change PATH.
 echo.
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0INSTALL_CPU_RUNTIME.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0INSTALL_CPU_RUNTIME.ps1" %*
 if errorlevel 1 (
   echo.
   echo Formula OCR setup failed. Nothing was installed system-wide.

@@ -25,9 +25,62 @@ const SLIDER_GRABBER_HOVER: Texture2D = preload("res://assets/icons/slider_grabb
 static var _active_palette: Dictionary = NotLightPalette.default_palette()
 
 
+static func palette_signature() -> int:
+	return hash(_active_palette)
+
+
 static func semantic_color(key: String) -> Color:
 	return NotLightPalette.color(_active_palette, key, COLOR_TEXT)
 
+
+# WCAG sRGB relative luminance and contrast ratio. Selection visibility is
+# a separate goal from text contrast: choose a distinct opaque background.
+static func _linear_channel(value: float) -> float:
+	return value / 12.92 if value <= 0.04045 else pow((value + 0.055) / 1.055, 2.4)
+
+static func relative_luminance(color: Color) -> float:
+	return 0.2126 * _linear_channel(color.r) + 0.7152 * _linear_channel(color.g) + 0.0722 * _linear_channel(color.b)
+
+static func contrast_ratio(a: Color, b: Color) -> float:
+	var la: float = relative_luminance(a)
+	var lb: float = relative_luminance(b)
+	return (maxf(la, lb) + 0.05) / (minf(la, lb) + 0.05)
+
+static func selection_palette(background: Color, foreground: Color) -> Array[Color]:
+	var base: Color = Color(background, 1.0)
+	var accent: Color = Color(semantic_color("accent"), 1.0)
+	var candidates: Array[Color] = [accent, accent.darkened(0.35), accent.lightened(0.50), Color.BLACK, Color.WHITE]
+	var best: Array[Color] = [accent, Color.WHITE]
+	var best_score: float = -1.0
+	for candidate: Color in candidates:
+		var fg: Color = Color(foreground, 1.0)
+		if contrast_ratio(candidate, fg) < 4.5:
+			fg = Color.BLACK if contrast_ratio(candidate, Color.BLACK) >= contrast_ratio(candidate, Color.WHITE) else Color.WHITE
+		var difference: float = contrast_ratio(candidate, base)
+		var readable: float = contrast_ratio(candidate, fg)
+		var score: float = minf(difference, 3.0) * 10.0 + minf(readable, 7.0) * 0.1
+		if fg == Color(foreground, 1.0):
+			score += 0.5
+		if candidate != Color.BLACK and candidate != Color.WHITE and difference >= 3.0:
+			score += 0.8
+		if candidate == accent:
+			score += 0.2
+		if readable >= 4.5 and score > best_score:
+			best_score = score
+			best = [candidate, fg]
+	return best
+
+static func apply_selection_colors(control: Control, background: Color, foreground: Color) -> void:
+	var pair: Array[Color] = selection_palette(background, foreground)
+	control.add_theme_color_override("selection_color", pair[0])
+	control.add_theme_color_override("font_selected_color", pair[1])
+
+static func style_borderless_window(window: Window) -> void:
+	# The embedder draws a separate border, not the content PanelContainer.
+	window.add_theme_stylebox_override("embedded_border", StyleBoxEmpty.new())
+	window.add_theme_stylebox_override("embedded_unfocused_border", StyleBoxEmpty.new())
+	window.transparent_bg = true
+	window.transparent = true
 
 static func create_theme(palette: Dictionary = {}) -> Theme:
 	_active_palette = NotLightPalette.sanitize_custom(palette) if not palette.is_empty() else NotLightPalette.default_palette()
@@ -36,11 +89,17 @@ static func create_theme(palette: Dictionary = {}) -> Theme:
 	_configure_labels(result)
 	_configure_buttons(result)
 	_configure_panels(result)
+	_configure_ai(result)
 	_configure_inputs(result)
 	_configure_ranges(result)
 	_configure_scrollbars(result)
 	_configure_dialogs(result)
 	_configure_tooltips(result)
+	_configure_tabs_and_color(result)
+	for type_name: String in ["LineEdit", "TextEdit", "InspectorTextEdit", "FormulaSourceEdit", "NoteInlineMarkdownEdit", "NoteHybridInlineEdit", "NoteCodeEdit", "RichTextLabel", "NoteRichText", "AiRichText", "AiTranscript"]:
+		var pair: Array[Color] = selection_palette(semantic_color("surface"), semantic_color("text"))
+		result.set_color("selection_color", type_name, pair[0])
+		result.set_color("font_selected_color", type_name, pair[1])
 	return result
 
 
@@ -329,6 +388,12 @@ static func _configure_buttons(theme: Theme) -> void:
 	)
 	_set_button_colors(theme, &"SettingsNavButton", semantic_color("text_muted"), semantic_color("text"), semantic_color("accent"), semantic_color("text"), semantic_color("disabled_text"))
 	theme.set_font_size("font_size", "SettingsNavButton", 14)
+	theme.set_color("icon_normal_color", "SettingsNavButton", semantic_color("text_muted"))
+	theme.set_color("icon_hover_color", "SettingsNavButton", semantic_color("text"))
+	theme.set_color("icon_pressed_color", "SettingsNavButton", semantic_color("accent"))
+	theme.set_color("icon_hover_pressed_color", "SettingsNavButton", semantic_color("accent"))
+	theme.set_color("icon_focus_color", "SettingsNavButton", semantic_color("text"))
+	theme.set_color("icon_disabled_color", "SettingsNavButton", semantic_color("disabled_text"))
 
 	for type_name: StringName in [&"OptionButton", &"CheckButton", &"CheckBox"]:
 		theme.set_color("font_color", type_name, semantic_color("text"))
@@ -538,6 +603,13 @@ static func _configure_panels(theme: Theme) -> void:
 	pill.content_margin_top = 7.0
 	pill.content_margin_bottom = 7.0
 	theme.set_stylebox("panel", "SavePill", pill)
+
+	_add_variation(theme, &"HubPagerPanel", &"PanelContainer")
+	var pager: StyleBoxFlat = _box(Color(semantic_color("surface"),0.84),Color(semantic_color("border_strong"),0.9),1,28,28,28,28)
+	pager.content_margin_left=8.0; pager.content_margin_right=8.0
+	pager.content_margin_top=6.0; pager.content_margin_bottom=6.0
+	pager.shadow_color=Color(0.06,0.10,0.08,0.16); pager.shadow_size=12; pager.shadow_offset=Vector2(0,4)
+	theme.set_stylebox("panel","HubPagerPanel",pager)
 
 	_add_variation(theme, &"SettingsModalPanel", &"PanelContainer")
 	var settings_modal: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border_strong"), 1, 26, 26, 26, 26)
@@ -1000,6 +1072,50 @@ static func _configure_panels(theme: Theme) -> void:
 	theme.set_constant("draw_guides", "AssetFolderTree", 0)
 
 
+static func _configure_ai(theme: Theme) -> void:
+	# Use the same real system fonts as notes; Godot's synthetic bold can
+	# produce malformed Cyrillic glyphs. No focus outline over message cards.
+	_add_variation(theme, &"AiRichText", &"NoteRichText")
+	theme.set_stylebox("focus", "AiRichText", StyleBoxEmpty.new())
+	theme.set_constant("outline_size", "AiRichText", 0)
+	_add_variation(theme, &"AiMathCard", &"PanelContainer")
+	var math_card: StyleBoxFlat = _box(semantic_color("surface_alt"), semantic_color("border"), 0, 8, 8, 8, 8)
+	math_card.content_margin_left = 7.0
+	math_card.content_margin_right = 7.0
+	math_card.content_margin_top = 6.0
+	math_card.content_margin_bottom = 6.0
+	theme.set_stylebox("panel", "AiMathCard", math_card)
+	for variation: StringName in [&"AiUserCard", &"AiAssistantCard", &"AiPlanCard"]:
+		_add_variation(theme, variation, &"PanelContainer")
+		var background: Color = semantic_color("surface")
+		var border: Color = semantic_color("border")
+		if variation == &"AiUserCard":
+			background = semantic_color("accent_soft")
+			border = background
+		elif variation == &"AiPlanCard":
+			background = semantic_color("surface_alt")
+		var card: StyleBoxFlat = _box(background, border, 1, 12, 12, 12, 12)
+		card.content_margin_left = 12.0
+		card.content_margin_right = 12.0
+		card.content_margin_top = 10.0
+		card.content_margin_bottom = 10.0
+		theme.set_stylebox("panel", variation, card)
+	_add_variation(theme, &"AiRoleIcon", &"Label")
+	theme.set_color("font_color", "AiRoleIcon", semantic_color("accent"))
+	theme.set_font_size("font_size", "AiRoleIcon", 18)
+	_add_variation(theme, &"AiRoleLabel", &"Label")
+	theme.set_color("font_color", "AiRoleLabel", semantic_color("text"))
+	theme.set_font_size("font_size", "AiRoleLabel", 14)
+	_add_variation(theme, &"AiActionButton", &"Button")
+	var quiet: StyleBoxFlat = _box(semantic_color("surface_alt"), semantic_color("border"), 1, 7, 7, 7, 7)
+	quiet.content_margin_left = 7.0
+	quiet.content_margin_right = 7.0
+	quiet.content_margin_top = 4.0
+	quiet.content_margin_bottom = 4.0
+	theme.set_stylebox("normal", "AiActionButton", quiet)
+	theme.set_font_size("font_size", "AiActionButton", 12)
+
+
 static func _configure_inputs(theme: Theme) -> void:
 	var normal: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border"), 1, 12, 12, 12, 12)
 	normal.content_margin_left = 14.0
@@ -1044,6 +1160,14 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_color("caret_color", "InspectorTextEdit", semantic_color("accent"))
 	theme.set_color("selection_color", "InspectorTextEdit", Color(0.25, 0.61, 0.40, 0.22))
 	theme.set_font_size("font_size", "InspectorTextEdit", 14)
+
+	_add_variation(theme, &"AiTranscript", &"InspectorTextEdit")
+	var ai_transcript_surface: StyleBoxFlat = inspector_text_normal.duplicate() as StyleBoxFlat
+	ai_transcript_surface.bg_color = semantic_color("surface_alt")
+	theme.set_stylebox("normal", "AiTranscript", ai_transcript_surface)
+	theme.set_stylebox("read_only", "AiTranscript", ai_transcript_surface)
+	theme.set_color("font_readonly_color", "AiTranscript", semantic_color("text"))
+	theme.set_color("font_color", "AiTranscript", semantic_color("text"))
 
 	# Formula input is code-like content, but it should still feel native to NotLight
 	# instead of falling back to Godot's opaque gray TextEdit. Keep it visually
@@ -1133,6 +1257,12 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_color("line_number_color", "NoteCodeEdit", Color(semantic_color("text_muted"), 0.66))
 	theme.set_font_size("font_size", "NoteCodeEdit", 14)
 
+	_add_variation(theme, &"GeometryToggle", &"CheckButton")
+	for item: String in ["checked","unchecked","checked_disabled","unchecked_disabled","checked_mirrored","unchecked_mirrored","checked_disabled_mirrored","unchecked_disabled_mirrored"]:
+		var on: bool=item.begins_with("checked")
+		var tint: Color=semantic_color("accent") if on else semantic_color("border_strong")
+		if item.contains("disabled"): tint=semantic_color("disabled_text")
+		theme.set_icon(item,"GeometryToggle",_theme_glyph("toggle_on" if on else "toggle_off",tint))
 	_add_variation(theme, &"SettingsOptionButton", &"OptionButton")
 	var option_normal: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border"), 1, 12, 12, 12, 12)
 	var option_hover: StyleBoxFlat = _box(_surface_hover(), semantic_color("border_strong"), 1, 12, 12, 12, 12)
@@ -1140,6 +1270,11 @@ static func _configure_inputs(theme: Theme) -> void:
 	var option_focus: StyleBoxFlat = _box(Color.TRANSPARENT, semantic_color("accent"), 2, 12, 12, 12, 12)
 	var option_disabled: StyleBoxFlat = _box(semantic_color("surface_alt"), semantic_color("border"), 1, 12, 12, 12, 12)
 	_set_button_styles(theme, &"SettingsOptionButton", option_normal, option_hover, option_pressed, option_focus, option_disabled)
+	_set_button_styles(theme, &"OptionButton", option_normal, option_hover, option_pressed, option_focus, option_disabled)
+	_set_button_styles(theme, &"ColorPickerButton", option_normal, option_hover, option_pressed, option_focus, option_disabled)
+	var arrow: Texture2D = _theme_glyph("chevron",semantic_color("text_muted"))
+	theme.set_icon("arrow","OptionButton",arrow)
+	theme.set_icon("arrow","SettingsOptionButton",arrow)
 	_set_button_colors(theme, &"SettingsOptionButton", semantic_color("text"), semantic_color("text"), semantic_color("accent"), semantic_color("text"), semantic_color("disabled_text"))
 	theme.set_font_size("font_size", "SettingsOptionButton", 14)
 
@@ -1147,6 +1282,11 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_color("font_hover_color", "PopupMenu", semantic_color("text"))
 	theme.set_stylebox("panel", "PopupMenu", _box(semantic_color("surface"), semantic_color("border"), 1, 12, 12, 12, 12))
 	theme.set_stylebox("hover", "PopupMenu", _box(semantic_color("accent_soft"), Color.TRANSPARENT, 0, 8, 8, 8, 8))
+	theme.set_color("font_disabled_color","PopupMenu",semantic_color("disabled_text"))
+	theme.set_icon("radio_checked","PopupMenu",_theme_glyph("radio_on",semantic_color("accent")))
+	theme.set_icon("radio_unchecked","PopupMenu",_theme_glyph("radio_off",semantic_color("border_strong")))
+	theme.set_icon("checked","PopupMenu",_theme_glyph("check",semantic_color("accent")))
+	theme.set_icon("unchecked","PopupMenu",_theme_glyph("box",semantic_color("border_strong")))
 
 	_add_variation(theme, &"NoteContextMenu", &"PopupMenu")
 	var note_context_panel: StyleBoxFlat = _box(semantic_color("surface"), semantic_color("border_strong"), 1, 8, 8, 8, 8)
@@ -1164,6 +1304,22 @@ static func _configure_inputs(theme: Theme) -> void:
 	theme.set_constant("v_separation", "NoteContextMenu", 4)
 	theme.set_constant("icon_max_width", "NoteContextMenu", 16)
 
+
+# Small palette-aware SVGs replace the default gray popup indicators.
+static func _theme_glyph(kind: String,color: Color) -> Texture2D:
+	var markup: String = ""
+	match kind:
+		"chevron": markup='<path d="M4 6 L8 10 L12 6"/>'
+		"radio_on": markup='<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3" fill="%s" stroke="none"/>' % ("#"+color.to_html(false))
+		"radio_off": markup='<circle cx="8" cy="8" r="6"/>'
+		"toggle_on": markup='<rect x="1" y="3.5" width="14" height="9" rx="4.5"/><circle cx="10" cy="8" r="3" fill="%s" stroke="none"/>' % ("#"+color.to_html(false))
+		"toggle_off": markup='<rect x="1" y="3.5" width="14" height="9" rx="4.5"/><circle cx="6" cy="8" r="3" fill="%s" stroke="none"/>' % ("#"+color.to_html(false))
+		"check": markup='<rect x="2" y="2" width="12" height="12" rx="3"/><path d="M4.5 8 L7 10.5 L11.5 5.5"/>'
+		_: markup='<rect x="2" y="2" width="12" height="12" rx="3"/>'
+	var svg: String='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="%s" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">%s</svg>' % ( ["#"+color.to_html(false),markup] )
+	var image: Image=Image.new()
+	if image.load_svg_from_string(svg)!=OK: return null
+	return ImageTexture.create_from_image(image)
 
 static func _configure_ranges(theme: Theme) -> void:
 	var progress_bg: StyleBoxFlat = _box(semantic_color("surface_alt"), Color.TRANSPARENT, 0, 99, 99, 99, 99)
@@ -1198,6 +1354,22 @@ static func _configure_scrollbars(theme: Theme) -> void:
 	theme.set_stylebox("grabber_highlight", "VScrollBar", _box(Color("#a7b3a8"), Color.TRANSPARENT, 0, 99, 99, 99, 99))
 	theme.set_stylebox("grabber_pressed", "VScrollBar", _box(semantic_color("accent"), Color.TRANSPARENT, 0, 99, 99, 99, 99))
 	theme.set_constant("minimum_grab_thickness", "VScrollBar", 8)
+
+	for axis: String in ["HScrollBar", "VScrollBar"]:
+		theme.set_stylebox("scroll", axis, empty)
+		theme.set_stylebox("scroll_focus", axis, empty)
+		var thumb: StyleBoxFlat = _box(Color(semantic_color("accent"), 0.38), Color.TRANSPARENT, 0, 5, 5, 5, 5)
+		thumb.content_margin_left = 4.0
+		thumb.content_margin_right = 4.0
+		thumb.content_margin_top = 4.0
+		thumb.content_margin_bottom = 4.0
+		theme.set_stylebox("grabber", axis, thumb)
+		var hovered: StyleBoxFlat = thumb.duplicate() as StyleBoxFlat
+		hovered.bg_color = Color(semantic_color("accent"), 0.75)
+		theme.set_stylebox("grabber_highlight", axis, hovered)
+		var pressed: StyleBoxFlat = thumb.duplicate() as StyleBoxFlat
+		pressed.bg_color = semantic_color("accent")
+		theme.set_stylebox("grabber_pressed", axis, pressed)
 
 	# Reading/Notes side panes use the same semantic colors but a slightly narrower
 	# floating thumb, so long knowledge documents feel integrated instead of using
@@ -1309,3 +1481,24 @@ static func _box(
 	box.content_margin_top = 9.0
 	box.content_margin_bottom = 9.0
 	return box
+
+
+# Shared styling also covers native ColorPicker mode tabs and legacy editors.
+static func _configure_tabs_and_color(theme: Theme) -> void:
+	var normal: StyleBoxFlat=_box(semantic_color("surface"),semantic_color("border"),1,10,10,10,10)
+	var active: StyleBoxFlat=_box(semantic_color("accent_soft"),semantic_color("accent"),1,10,10,10,10)
+	var hover: StyleBoxFlat=_box(_surface_hover(),semantic_color("border_strong"),1,10,10,10,10)
+	var disabled: StyleBoxFlat=_box(semantic_color("surface_alt"),semantic_color("border"),1,10,10,10,10)
+	for type_name: String in ["TabBar","TabContainer"]:
+		theme.set_stylebox("tab_selected",type_name,active)
+		theme.set_stylebox("tab_unselected",type_name,normal)
+		theme.set_stylebox("tab_hovered",type_name,hover)
+		theme.set_stylebox("tab_disabled",type_name,disabled)
+		theme.set_stylebox("tab_focus",type_name,_box(Color.TRANSPARENT,semantic_color("accent"),1,10,10,10,10))
+		theme.set_color("font_selected_color",type_name,semantic_color("accent"))
+		theme.set_color("font_unselected_color",type_name,semantic_color("text"))
+		theme.set_color("font_hovered_color",type_name,semantic_color("text"))
+		theme.set_color("font_disabled_color",type_name,semantic_color("disabled_text"))
+		theme.set_constant("h_separation",type_name,5)
+	theme.set_stylebox("panel","TabContainer",_box(semantic_color("surface"),semantic_color("border"),1,10,10,10,10))
+	theme.set_stylebox("panel","PopupPanel",_box(semantic_color("surface"),semantic_color("border_strong"),1,14,14,14,14))

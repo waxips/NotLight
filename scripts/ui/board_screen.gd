@@ -25,9 +25,57 @@ var note_repository: NoteRepository
 var telemetry: PerformanceTelemetryService
 var repository: BoardRepository
 var _board_view: NativeBoardView
+signal board_switch_requested(board_id: String)
+var _navigator: NotLightBoardNavigatorPanel
+var _workspace_menu: PopupMenu
+var _workspace_floating: bool = false
+var _workspace_anchor: Vector2 = Vector2.ZERO
+var _workspace_warmup: ControlLayoutWarmup = ControlLayoutWarmup.new()
+var _workspace_fit_queued: bool = false
+var _navigation_back_button: Button
+var _navigation_history: Array[Dictionary] = []
+var _navigation_departure_view: Dictionary = {}
+var _navigation_restore_view: Dictionary = {}
+var _navigation_previous_id: String = ""
+var _navigating_back: bool = false
+var _group_toolbar: PanelContainer
+var _group_label: Label
+var _group_action_button: Button
+var _group_transform_button: Button
+var _group_copy_button: Button
+var _group_delete_button: Button
+var _space_backdrop: Control
+var _space_editor: NotLightEmbeddedBoardEditor
+var _space_open_button: Button
+var _space_rename_button: Button
+var _space_rename_dialog: NameDialog
+var _space_rename_id: int = 0
+var _space_rename_owner: String = ""
+var _transform_panel: NotLightContentTransformPanel
+var _transform_preview: NotLightContentPreview
+var _rich_editor: NotLightRichEditor
+var _visual_editor: NotLightVisualEditor
+var _shape_button: Button
+var _shape_menu: PopupMenu
+var _rich_extract_button: Button
+var _rich_copy_button: Button
+var _rich_toolbar: PanelContainer
+var _visual_tools: NotLightVisualContextTools
+var _rich_edit_button: Button
+var _rich_toolbar_type: Label
+var _ai_panel: NotLightAiPanel
+var _syncing_spatial_ownership: bool = false
+var _spatial_sync_queued: bool = false
+var _ai_preview: NotLightContentPreview
 var _video_player_pool: VideoPlayerPool
 var _audio_player_pool: AudioPlayerPool
+var _top_panel: PanelContainer
+var _main_ui_hidden: bool = false
+var _focus_hint_shown: bool = false
+var _drawing_palette_restore: bool = false
 var _title_button: Button
+var _alignment_toggle: Button
+var _alignment_menu: MenuButton
 var _zoom_label: Label
 var _zoom_reset_button: Button
 var _board_spatial_button: Button
@@ -236,6 +284,7 @@ func _ready() -> void:
 	_build_error_message()
 	resized.connect(_update_bottom_layout)
 	resized.connect(_update_formula_companion_layout)
+	visibility_changed.connect(_on_ai_screen_visibility)
 	call_deferred("_update_bottom_layout")
 
 
@@ -272,6 +321,8 @@ func configure(
 	board_repository_service: BoardRepository = null
 ) -> void:
 	session = board_session
+	if _ai_panel != null:
+		_ai_panel.configure(session, _board_view, _ai_preview, formula_service)
 	settings = app_settings
 	asset_library = library_service
 	image_cache = cache
@@ -282,6 +333,9 @@ func configure(
 	audio_media = audio_service
 	voice_recording = voice_service
 	formula_render = formula_service
+	if is_instance_valid(_transform_preview):
+		_transform_preview.set_formula_service(formula_render)
+		_transform_preview.configure_resources(image_cache, pdf_media, video_media, audio_media)
 	if _formula_compute_panel != null:
 		_formula_compute_panel.configure(formula_render)
 	formula_recognition = formula_recognition_service
@@ -298,6 +352,8 @@ func configure(
 		telemetry.set_developer_context_provider(Callable(self, "_developer_diagnostics_context"))
 	if not session.metadata_changed.is_connected(_on_metadata_changed):
 		session.metadata_changed.connect(_on_metadata_changed)
+	if not session.board_closed.is_connected(_on_content_board_closed):
+		session.board_closed.connect(_on_content_board_closed)
 	if not session.board_opened.is_connected(_on_session_board_opened):
 		session.board_opened.connect(_on_session_board_opened)
 	if not session.save_state_changed.is_connected(_on_save_state_changed):
@@ -436,7 +492,26 @@ func prepare_for_activation() -> void:
 
 
 func _on_session_board_opened(_metadata: Dictionary, _document: Dictionary) -> void:
+	if not _navigation_previous_id.is_empty() and _navigation_previous_id != session.current_board_id and not _navigating_back:
+		_navigation_history.append({"board_id": _navigation_previous_id, "view": _navigation_departure_view.duplicate(true)})
+		if _navigation_history.size() > 64:
+			_navigation_history.remove_at(0)
+	var restore_view: Dictionary = _navigation_restore_view.duplicate(true) if _navigating_back else {}
+	_navigation_previous_id = session.current_board_id
+	_navigating_back = false
+	_refresh_navigation_back()
+	_close_other_workspace(null)
+	if is_instance_valid(_transform_panel):
+		_transform_panel.cancel()
+	if is_instance_valid(_visual_editor):
+		_visual_editor.dismiss()
+	if is_instance_valid(_rich_editor):
+		_rich_editor.hide()
+		_rich_editor.queue_free()
 	_refresh_current_board_state()
+	if not restore_view.is_empty():
+		_board_view.set_view_state(restore_view)
+		session.update_view_state(restore_view)
 
 
 func _refresh_current_board_state() -> void:
@@ -500,6 +575,18 @@ func _release_incidental_text_focus() -> void:
 
 
 func is_global_interaction_available() -> bool:
+	if _space_rename_dialog != null and _space_rename_dialog.visible:
+		return false
+	if is_instance_valid(_space_editor) or (_navigator != null and _navigator.visible):
+		return false
+	if is_instance_valid(_visual_editor) and _visual_editor.visible:
+		return false
+	if is_instance_valid(_rich_editor) and _rich_editor.visible:
+		return false
+	if is_instance_valid(_transform_panel) and _transform_panel.visible:
+		return false
+	if _ai_panel != null and _ai_panel.visible and (_ai_panel.owns_focus() or _ai_panel.is_pointer_over()):
+		return false
 	if _resource_rename_controller != null and _resource_rename_controller.is_open():
 		return false
 	if _feed != null and _feed.is_open():
@@ -1338,6 +1425,9 @@ func action_create_formula(world_position: Vector2) -> bool:
 
 
 func action_create_handwritten_formula(world_position: Vector2) -> bool:
+	if handwritten_math == null or not handwritten_math.is_runtime_available():
+		_show_error(NotLightL10n.text("optional.need_seshat"))
+		return false
 	if _handwritten_formula_overlay == null or handwritten_math == null:
 		return false
 	_formula_edit_entity_id = 0
@@ -1350,6 +1440,9 @@ func action_create_handwritten_formula(world_position: Vector2) -> bool:
 
 
 func action_recognize_selected_strokes() -> bool:
+	if handwritten_math == null or not handwritten_math.is_runtime_available():
+		_show_error(NotLightL10n.text("optional.need_seshat"))
+		return false
 	if session == null or _handwritten_formula_overlay == null or handwritten_math == null:
 		return false
 	var selected_ids: PackedInt64Array = session.runtime.selection.get_selected_ids()
@@ -1366,6 +1459,9 @@ func action_recognize_selected_strokes() -> bool:
 
 
 func action_recognize_formula_clipboard(world_position: Vector2) -> bool:
+	if formula_recognition == null or not formula_recognition.runtime_installed():
+		_show_error(NotLightL10n.text("optional.need_ocr"))
+		return false
 	if formula_recognition == null or _formula_ocr_overlay == null:
 		return false
 	if not ClipboardService.has_image():
@@ -1879,6 +1975,8 @@ func action_delete_selection() -> bool:
 
 
 func action_back_to_hub() -> bool:
+	if not finish_embedded_if_active():
+		return false
 	back_requested.emit()
 	return true
 
@@ -1889,7 +1987,70 @@ func show_action_error(localized_message_key: String, values: Dictionary = {}) -
 	_show_error(NotLightL10n.text(localized_message_key, values))
 
 
+func action_open_ai(docked: bool = false) -> bool:
+	if not is_visible_in_tree() or session == null or session.current_board_id.is_empty() or _board_view == null:
+		return false
+	if _board_view.is_spatial_input_suspended() and (_ai_panel == null or not _ai_panel.visible):
+		return false
+	_board_view.commit_active_editor()
+	if _ai_panel == null:
+		_ai_preview = NotLightContentPreview.new()
+		add_child(_ai_preview)
+		_ai_preview.hide()
+		_ai_panel = NotLightAiPanel.new()
+		add_child(_ai_panel)
+		_ai_panel.configure(session, _board_view, _ai_preview, formula_render)
+		_ai_panel.visibility_changed.connect(_sync_spatial_input_ownership)
+		_ai_panel.mouse_entered.connect(_sync_spatial_input_ownership)
+		_ai_panel.mouse_exited.connect(_sync_spatial_input_ownership)
+		_ai_panel.interaction_region_changed.connect(_sync_spatial_input_ownership)
+		get_viewport().gui_focus_changed.connect(_on_ai_focus_changed)
+	_ai_panel.open_panel(docked, _board_view.get_pointer_screen_position())
+	_sync_spatial_input_ownership()
+	return true
+
+
+func _on_ai_focus_changed(_focused: Control) -> void:
+	_sync_spatial_input_ownership()
+
+
+func _on_ai_screen_visibility() -> void:
+	if not is_visible_in_tree() and _ai_panel != null:
+		_ai_panel.reset_board()
+
+
+func _toggle_ai_dock() -> void:
+	if _ai_panel != null and _ai_panel.visible:
+		_ai_panel.close_panel()
+	else:
+		action_open_ai(true)
+
+
 func _input(event: InputEvent) -> void:
+	if is_instance_valid(_space_editor):
+		if event is InputEventKey:
+			var inner_key: InputEventKey = event as InputEventKey
+			if _space_editor.handle_key(inner_key):
+				get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(_transform_panel) and _transform_panel.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			_transform_panel.cancel()
+			get_viewport().set_input_as_handled()
+		return
+	if _ai_panel != null and _ai_panel.handle_reading_zoom(event):
+		get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(_visual_editor) and _visual_editor.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			_visual_editor.dismiss()
+			get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(_rich_editor) and _rich_editor.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			_rich_editor._dismiss()
+			get_viewport().set_input_as_handled()
+		return
 	if _formula_ocr_overlay != null and _formula_ocr_overlay.is_open():
 		if event is InputEventKey:
 			var overlay_key: InputEventKey = event as InputEventKey
@@ -1936,7 +2097,8 @@ func _input(event: InputEvent) -> void:
 		if _command_history_overlay.handle_input(event):
 			get_viewport().set_input_as_handled()
 		return
-	if _handle_history_hold_input(event):
+	var ai_owns_input: bool = _ai_panel != null and _ai_panel.visible and (_ai_panel.owns_focus() or _ai_panel.is_pointer_over())
+	if not ai_owns_input and _handle_history_hold_input(event):
 		get_viewport().set_input_as_handled()
 		return
 	if _asset_preview != null and _asset_preview.visible:
@@ -1949,8 +2111,38 @@ func _input(event: InputEvent) -> void:
 	var key_event: InputEventKey = event as InputEventKey
 	if not key_event.pressed or key_event.echo:
 		return
+	if is_visible_in_tree() and (key_event.ctrl_pressed or key_event.meta_pressed) and not key_event.alt_pressed:
+		var panel_key: Key = _physical_keycode(key_event)
+		if panel_key in [KEY_J, KEY_K, KEY_L, KEY_SEMICOLON]:
+			_open_workspace_panel([KEY_J, KEY_K, KEY_L, KEY_SEMICOLON].find(panel_key), key_event.shift_pressed)
+			get_viewport().set_input_as_handled()
+			return
+	if _navigator != null and _navigator.visible and key_event.keycode == KEY_ESCAPE:
+		_navigator.hide()
+		_board_view.grab_focus()
+		_sync_spatial_input_ownership()
+		get_viewport().set_input_as_handled()
+		return
+	if key_event.keycode == KEY_ESCAPE and _module_picker_open:
+		_set_module_picker_open(false)
+		get_viewport().set_input_as_handled()
+		return
+	if _ai_panel != null and _ai_panel.visible:
+		if key_event.keycode == KEY_ESCAPE:
+			_ai_panel.handle_escape()
+			get_viewport().set_input_as_handled()
+			return
+		if _ai_panel.owns_focus() or _ai_panel.is_pointer_over():
+			return
 	if (key_event.ctrl_pressed or key_event.meta_pressed) and _physical_keycode(key_event) == KEY_F:
 		_toggle_board_search()
+		get_viewport().set_input_as_handled()
+		return
+	if is_visible_in_tree() and _board_view != null and not _board_view.is_spatial_input_suspended() and not _board_view.is_text_editor_active() and not _active_text_input_has_focus() and (key_event.ctrl_pressed or key_event.meta_pressed) and key_event.shift_pressed and _physical_keycode(key_event) == KEY_V:
+		if key_event.alt_pressed:
+			action_open_clipboard_history(_board_view.get_pointer_world_position())
+		else:
+			_open_special_paste(_board_view.get_pointer_world_position())
 		get_viewport().set_input_as_handled()
 		return
 	if _handle_board_keyboard_shortcut(key_event):
@@ -1973,6 +2165,9 @@ func _handle_board_keyboard_shortcut(event: InputEventKey) -> bool:
 		# physical position so Cyrillic keyboard layouts work as well.
 		if event.keycode == KEY_Z or event.keycode == KEY_Y:
 			key = event.keycode
+		if key == KEY_G:
+			_change_selected_group(1 if event.shift_pressed else 0)
+			return true
 		if key == KEY_Z:
 			if event.shift_pressed:
 				action_redo()
@@ -1986,6 +2181,8 @@ func _handle_board_keyboard_shortcut(event: InputEventKey) -> bool:
 	if event.shift_pressed:
 		return false
 	match key:
+		KEY_U:
+			_toggle_main_ui()
 		KEY_V, KEY_1:
 			_set_active_tool(BoardToolController.TOOL_SELECT)
 		KEY_H, KEY_2:
@@ -2003,6 +2200,24 @@ func _handle_board_keyboard_shortcut(event: InputEventKey) -> bool:
 		_:
 			return false
 	return true
+
+
+# Presentation chrome is a transient view preference, not a document mutation.
+func _toggle_main_ui() -> void:
+	_main_ui_hidden = not _main_ui_hidden
+	if _drawing_palette != null:
+		if _main_ui_hidden:
+			_drawing_palette_restore = _drawing_palette.visible
+			_drawing_palette.hide()
+		else:
+			_drawing_palette.set_tool_active(_drawing_palette_restore and session.runtime.tools.active_tool_id == BoardToolController.TOOL_DRAW, size, _tool_rail.get_global_rect())
+	for panel: Control in [_top_panel, _tool_rail, _utility_panel, _status_panel]:
+		if panel != null:
+			panel.visible = not _main_ui_hidden
+	_update_bottom_layout()
+	if _main_ui_hidden and not _focus_hint_shown:
+		_focus_hint_shown = true
+		_show_info(NotLightL10n.text("board.focus.restore_hint"))
 
 
 func _handle_history_hold_input(event: InputEvent) -> bool:
@@ -2104,6 +2319,14 @@ func _on_history_overlay_cancelled() -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if is_instance_valid(_space_editor):
+		return
+	if is_instance_valid(_transform_panel) and _transform_panel.visible:
+		return
+	if is_instance_valid(_visual_editor) and _visual_editor.visible:
+		return
+	if is_instance_valid(_rich_editor) and _rich_editor.visible:
+		return
 	if _asset_preview != null and _asset_preview.visible:
 		return
 	if _notes_workspace != null and _notes_workspace.visible:
@@ -2119,6 +2342,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	# Ctrl/Command+F is captured in _input() so focused LineEdit/TextEdit controls
 	# cannot swallow it. Escape remains here because the focused search LineEdit
 	# does not consume it before unhandled key input.
+	if _ai_panel != null and _ai_panel.visible and (_ai_panel.owns_focus() or _ai_panel.is_pointer_over()):
+		return
 	if key_event.keycode == KEY_ESCAPE and _board_search_panel != null and _board_search_panel.is_open():
 		_board_search_panel.close_panel()
 		get_viewport().set_input_as_handled()
@@ -2138,6 +2363,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var focused: Control = get_viewport().gui_get_focus_owner()
 	if focused is LineEdit or focused is TextEdit:
 		return
+	if key_event.keycode == KEY_ESCAPE and _board_view.cancel_visual_interaction():
+		_reposition_context_toolbars()
+		get_viewport().set_input_as_handled()
+		return
 	if key_event.keycode == KEY_ESCAPE:
 		if _formula_editor != null and _formula_editor.visible:
 			_discard_formula_draft()
@@ -2153,13 +2382,21 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_board_view.copy_selection()
 		get_viewport().set_input_as_handled()
 		return
+	if command_modifier and key_event.alt_pressed and key_event.shift_pressed and key_event.keycode == KEY_V:
+		if _board_view.is_spatial_input_suspended():
+			return
+		action_open_clipboard_history(_board_view.get_pointer_world_position())
+		get_viewport().set_input_as_handled()
+		return
 	if command_modifier and key_event.alt_pressed and key_event.keycode == KEY_V:
 		action_recognize_formula_clipboard(_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
 		get_viewport().set_input_as_handled()
 		return
 	if command_modifier and key_event.keycode == KEY_V:
 		if key_event.shift_pressed:
-			action_open_clipboard_history(_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
+			if _board_view.is_spatial_input_suspended():
+				return
+			_open_special_paste(_board_view.get_pointer_world_position() if _board_view != null else Vector2.ZERO)
 		else:
 			_paste_from_system_clipboard()
 		get_viewport().set_input_as_handled()
@@ -2212,6 +2449,7 @@ func _build_ui() -> void:
 	_board_view.audio_open_requested.connect(_open_board_audio)
 	_board_view.formula_create_requested.connect(_on_formula_create_requested)
 	_board_view.drawing_started.connect(_on_drawing_started)
+	_board_view.visual_interaction_changed.connect(_update_hint_text)
 	_board_view.formula_edit_requested.connect(_on_formula_edit_requested)
 	_board_view.module_open_requested.connect(_on_module_open_requested)
 	_board_view.note_open_requested.connect(_open_board_note)
@@ -2224,6 +2462,7 @@ func _build_ui() -> void:
 	_build_board_utilities()
 	_build_asset_library_drawer()
 	_build_module_picker()
+	_build_workspace_navigator()
 	_build_board_search_panel()
 	_build_text_context_toolbar()
 	_build_connector_context_toolbar()
@@ -2233,6 +2472,12 @@ func _build_ui() -> void:
 	_build_audio_context_toolbar()
 	_build_stroke_context_toolbar()
 	_build_formula_context_toolbar()
+	_build_rich_context_toolbar()
+	_build_group_toolbar()
+	# Control hit testing follows tree order, not CanvasItem.z_index.
+	# Keep contextual tools after board surfaces but before the fixed chrome.
+	for toolbar: Control in [_text_toolbar, _connector_toolbar, _image_toolbar, _pdf_toolbar, _video_toolbar, _audio_toolbar, _stroke_toolbar, _formula_toolbar, _rich_toolbar, _group_toolbar]:
+		move_child(toolbar, _board_view.get_index() + 1)
 	_build_formula_computation_result_panel()
 	_build_drawing_palette()
 	_build_color_popover()
@@ -2311,6 +2556,12 @@ func _bind_spatial_input_ownership_window(window: Window) -> void:
 
 
 func _sync_spatial_input_ownership() -> void:
+	if _syncing_spatial_ownership:
+		if not _spatial_sync_queued:
+			_spatial_sync_queued = true
+			_flush_spatial_input_ownership.call_deferred()
+		return
+	_syncing_spatial_ownership = true
 	# Cursor-driven spatial movement is an input mode, not background animation.
 	# Only the uppermost interactive surface may sample pointer position; otherwise a
 	# board/graph/library can drift while the same cursor is being used in an overlay.
@@ -2330,7 +2581,9 @@ func _sync_spatial_input_ownership() -> void:
 		or (_interaction_value_overlay != null and _interaction_value_overlay.is_open())
 	)
 	var transient_overlay_open: bool = (
-		(_command_history_overlay != null and _command_history_overlay.visible)
+		(is_instance_valid(_rich_editor) and _rich_editor.visible)
+		or (is_instance_valid(_visual_editor) and _visual_editor.visible)
+		or (_command_history_overlay != null and _command_history_overlay.visible)
 		or (_clipboard_history_overlay != null and _clipboard_history_overlay.visible)
 		or (_color_popover != null and _color_popover.visible)
 		or (_formula_compute_panel != null and _formula_compute_panel.visible)
@@ -2352,8 +2605,18 @@ func _sync_spatial_input_ownership() -> void:
 	var modules_own_pointer: bool = _module_picker_open and module_surface_visible and not spatial_open and not graph_open and not notes_open and not preview_open and not global_modal_open
 
 	if _board_view != null:
-		var board_blocked: bool = global_modal_open or preview_open or notes_open or graph_open or spatial_open or library_surface_visible or module_surface_visible
+		var board_blocked: bool = global_modal_open or preview_open or notes_open or graph_open or spatial_open or library_surface_visible or module_surface_visible or (_navigator != null and _navigator.visible) or is_instance_valid(_space_editor)
+		# AI is a non-modal overlay: freeze cursor-driven navigation only over it.
+		var ai_pointer: bool = _ai_panel != null and _ai_panel.is_pointer_over()
+		var ai_focus: bool = _ai_panel != null and _ai_panel.owns_focus()
+		_board_view.set_navigation_only(is_instance_valid(_transform_panel) and _transform_panel.visible)
+		_board_view.set_embedded_input_blocked(is_instance_valid(_space_editor))
+		_board_view.set_external_keyboard_input_owned(is_instance_valid(_space_editor) or (_navigator != null and _navigator.visible) or ai_pointer or ai_focus or (is_instance_valid(_transform_panel) and _transform_panel.visible) or (is_instance_valid(_rich_editor) and _rich_editor.visible) or (is_instance_valid(_visual_editor) and _visual_editor.visible))
+		var exclusive_overlay: bool = board_blocked
+		board_blocked = board_blocked or ai_pointer or ai_focus
 		_board_view.set_spatial_input_suspended(board_blocked)
+		if _ai_panel != null and _ai_panel.visible and (exclusive_overlay and not _global_spatial_input_suspended):
+			_ai_panel.close_panel()
 	if _spatial_library != null and spatial_open:
 		_spatial_library.set_navigation_suspended(not spatial_owns_pointer)
 	if _resource_graph != null and graph_open:
@@ -2366,6 +2629,12 @@ func _sync_spatial_input_ownership() -> void:
 		_asset_view.set_spatial_input_suspended(not library_owns_pointer)
 	if _module_picker != null:
 		_module_picker.set_spatial_input_suspended(not modules_own_pointer)
+	_syncing_spatial_ownership = false
+
+
+func _flush_spatial_input_ownership() -> void:
+	_spatial_sync_queued = false
+	_sync_spatial_input_ownership()
 
 
 func _open_asset_preview(asset_id: String) -> void:
@@ -2569,7 +2838,8 @@ func _build_voice_recording_panel() -> void:
 
 
 func _build_top_bar() -> void:
-	var top_panel: PanelContainer = PanelContainer.new()
+	_top_panel = PanelContainer.new()
+	var top_panel: PanelContainer = _top_panel
 	top_panel.theme_type_variation = "FloatingPanel"
 	top_panel.z_index = 300
 	top_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -2583,12 +2853,20 @@ func _build_top_bar() -> void:
 	row.add_theme_constant_override("separation", 7)
 	top_panel.add_child(row)
 	var back_button: Button = Button.new()
-	back_button.icon = load("res://assets/icons/arrow_left.svg") as Texture2D
-	NotLightL10n.bind_tooltip(back_button, "runtime.ui.board_screen.104cd30ead")
+	back_button.icon = preload("res://assets/icons/home.svg")
+	NotLightL10n.bind_tooltip(back_button, "spaces.hub")
 	back_button.theme_type_variation = "IconButton"
 	back_button.custom_minimum_size = Vector2(40.0, 38.0)
 	back_button.pressed.connect(_request_back)
 	row.add_child(back_button)
+	_navigation_back_button = Button.new()
+	_navigation_back_button.icon = preload("res://assets/icons/arrow_left.svg")
+	_navigation_back_button.theme_type_variation = &"IconButton"
+	_navigation_back_button.custom_minimum_size = Vector2(40, 38)
+	_navigation_back_button.pressed.connect(_navigate_back)
+	NotLightL10n.bind_tooltip(_navigation_back_button, "spaces.back_board")
+	row.add_child(_navigation_back_button)
+	_navigation_back_button.hide()
 	var divider: VSeparator = VSeparator.new()
 	divider.custom_minimum_size = Vector2(4.0, 0.0)
 	row.add_child(divider)
@@ -2669,6 +2947,18 @@ func _build_tool_rail() -> void:
 	_formula_button.custom_minimum_size = Vector2(44.0, 44.0)
 	_formula_button.pressed.connect(func() -> void: _set_active_tool(BoardToolController.TOOL_FORMULA))
 	tools.add_child(_formula_button)
+	_shape_button = Button.new()
+	_shape_button.icon = preload("res://assets/icons/shapes.svg")
+	_shape_button.theme_type_variation = &"ToolButton"
+	_shape_button.custom_minimum_size = Vector2(44, 44)
+	NotLightL10n.bind_tooltip(_shape_button, "visual.shapes")
+	_shape_button.pressed.connect(_open_shape_menu)
+	tools.add_child(_shape_button)
+	_shape_menu = PopupMenu.new()
+	_shape_menu.theme = theme
+	NotLightTheme.style_borderless_window(_shape_menu)
+	add_child(_shape_menu)
+	_shape_menu.id_pressed.connect(_on_shape_selected)
 
 	_image_import_button = Button.new()
 	_image_import_button.icon = load("res://assets/icons/image.svg") as Texture2D
@@ -2716,11 +3006,11 @@ func _build_tool_rail() -> void:
 	tools.add_child(separator)
 	_library_button = Button.new()
 	_library_button.icon = load("res://assets/icons/library.svg") as Texture2D
-	NotLightL10n.bind_tooltip(_library_button, "board.library.tooltip")
+	NotLightL10n.bind_tooltip(_library_button, "spaces.panels")
 	_library_button.theme_type_variation = "IconButton"
-	_library_button.toggle_mode = true
+	_library_button.toggle_mode = false
 	_library_button.custom_minimum_size = Vector2(44.0, 44.0)
-	_library_button.pressed.connect(func() -> void: _set_library_drawer_open(_library_button.button_pressed))
+	_library_button.pressed.connect(_open_workspace_menu)
 	tools.add_child(_library_button)
 
 	_notes_button = Button.new()
@@ -2731,14 +3021,6 @@ func _build_tool_rail() -> void:
 	_notes_button.pressed.connect(_open_notes_browser)
 	tools.add_child(_notes_button)
 
-	_module_button = Button.new()
-	_module_button.text = "◇"
-	NotLightL10n.bind_tooltip(_module_button, "board.modules.tooltip")
-	_module_button.theme_type_variation = "IconButton"
-	_module_button.toggle_mode = true
-	_module_button.custom_minimum_size = Vector2(44.0, 44.0)
-	_module_button.pressed.connect(func() -> void: _set_module_picker_open(_module_button.button_pressed))
-	tools.add_child(_module_button)
 
 
 func _build_board_utilities() -> void:
@@ -2811,13 +3093,17 @@ func _build_board_utilities() -> void:
 	_configure_square_icon_button(_redo_button)
 
 
+func _library_drawer_width() -> float:
+	return clampf(size.x - 44.0, 300.0, 510.0) if size.x > 0.0 else 510.0
+
+
 func _build_asset_library_drawer() -> void:
 	_library_drawer = PanelContainer.new()
 	_library_drawer.name = "AssetLibraryDrawer"
 	_library_drawer.theme_type_variation = "LibraryDrawerPanel"
 	_library_drawer.clip_contents = false
 	_library_drawer.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	_library_drawer.offset_left = -448.0
+	_library_drawer.offset_left = -_library_drawer_width() - 22.0
 	_library_drawer.offset_top = 22.0
 	_library_drawer.offset_right = -22.0
 	_library_drawer.offset_bottom = -94.0
@@ -2836,55 +3122,42 @@ func _build_asset_library_drawer() -> void:
 	_asset_view.spatial_requested.connect(action_open_spatial_library)
 	_asset_view.feed_requested.connect(action_open_feed)
 	_library_drawer.add_child(_asset_view)
+	resized.connect(_fit_library_drawers)
+	resized.connect(_place_embedded_editor)
+	_board_view.view_transform_changed.connect(_place_embedded_editor)
+	_library_drawer.minimum_size_changed.connect(_queue_workspace_fit)
+
+
+func _fit_library_drawers() -> void:
+	for drawer: Control in [_library_drawer, _module_picker, _navigator]:
+		if drawer != null and drawer.visible:
+			_place_workspace(drawer, not _workspace_floating)
 
 
 func _set_library_drawer_open(should_open: bool) -> void:
-	if should_open and _module_picker_open:
-		_set_module_picker_open(false)
-	if should_open and _formula_editor != null and _formula_editor.visible:
-		if _library_button != null:
-			_library_button.set_pressed_no_signal(false)
-		return
-	_library_drawer_open = should_open
-	call_deferred("_sync_spatial_input_ownership")
-	if _library_button != null:
-		_library_button.set_pressed_no_signal(should_open)
 	if _library_drawer == null:
 		return
+	if should_open and _formula_editor != null and _formula_editor.visible:
+		return
+	if should_open:
+		_set_module_picker_open(false)
+		_close_other_workspace(_library_drawer)
+	_library_drawer_open = should_open
 	if _library_drawer_tween != null:
 		_library_drawer_tween.kill()
-	_library_drawer_tween = create_tween()
-	_library_drawer_tween.set_parallel(true)
-	_library_drawer_tween.set_trans(Tween.TRANS_CUBIC)
-	_library_drawer_tween.set_ease(Tween.EASE_OUT)
 	if should_open:
-		_library_drawer.visible = true
-		_library_drawer.offset_left = 16.0
-		_library_drawer.offset_right = 448.0
-		_library_drawer.modulate.a = 0.72
-		_library_drawer_tween.tween_property(_library_drawer, "offset_left", -448.0, 0.22)
-		_library_drawer_tween.tween_property(_library_drawer, "offset_right", -22.0, 0.22)
-		_library_drawer_tween.tween_property(_library_drawer, "modulate:a", 1.0, 0.16)
-		if _asset_view != null:
-			# The compact Library is configured while its drawer is hidden. AssetLibraryView
-			# deliberately defers expensive card materialization in that state, so opening
-			# the drawer must explicitly consume the pending refresh before taking focus.
-			_asset_view.resume_deferred_refresh()
-			_asset_view.call_deferred("focus_context")
+		_begin_workspace_show(_library_drawer, _asset_view.focus_context)
+		_asset_view.resume_deferred_refresh()
 	else:
-		_library_drawer_tween.tween_property(_library_drawer, "offset_left", 16.0, 0.18)
-		_library_drawer_tween.tween_property(_library_drawer, "offset_right", 448.0, 0.18)
-		_library_drawer_tween.tween_property(_library_drawer, "modulate:a", 0.72, 0.14)
-		_library_drawer_tween.finished.connect(_finish_library_drawer_close)
+		_library_drawer.hide()
+		_finish_library_drawer_close()
+	_sync_spatial_input_ownership.call_deferred()
 
 
 func _finish_library_drawer_close() -> void:
 	if _library_drawer != null and not _library_drawer_open:
-		_library_drawer.visible = false
-		_library_drawer.offset_left = -448.0
-		_library_drawer.offset_right = -22.0
-		_library_drawer.modulate.a = 1.0
-		if _board_view != null and (_spatial_library == null or not _spatial_library.is_open()) and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible):
+		_library_drawer.hide()
+		if _board_view != null:
 			_board_view.grab_focus()
 
 
@@ -2915,7 +3188,7 @@ func _build_module_picker() -> void:
 	_module_picker = ModulePickerPanel.new()
 	_module_picker.name = "ModulePickerPanel"
 	_module_picker.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	_module_picker.offset_left = -448.0
+	_module_picker.offset_left = -_library_drawer_width() - 22.0
 	_module_picker.offset_top = 22.0
 	_module_picker.offset_right = -22.0
 	_module_picker.offset_bottom = -94.0
@@ -2924,55 +3197,119 @@ func _build_module_picker() -> void:
 	_module_picker.module_create_requested.connect(_create_module_object)
 	_module_picker.close_requested.connect(func() -> void: _set_module_picker_open(false))
 	add_child(_module_picker)
+	_module_picker.minimum_size_changed.connect(_queue_workspace_fit)
 
 
 func _set_module_picker_open(should_open: bool) -> void:
-	if should_open and (_formula_editor != null and _formula_editor.visible):
-		if _module_button != null:
-			_module_button.set_pressed_no_signal(false)
-		return
-	if should_open and _library_drawer_open:
-		_set_library_drawer_open(false)
-	_module_picker_open = should_open
-	call_deferred("_sync_spatial_input_ownership")
-	if _module_button != null:
-		_module_button.set_pressed_no_signal(should_open)
 	if _module_picker == null:
 		return
+	if should_open and _formula_editor != null and _formula_editor.visible:
+		return
+	if should_open:
+		_set_library_drawer_open(false)
+		_close_other_workspace(_module_picker)
+	_module_picker_open = should_open
 	if _module_picker_tween != null:
 		_module_picker_tween.kill()
-	_module_picker_tween = create_tween()
-	_module_picker_tween.set_parallel(true)
-	_module_picker_tween.set_trans(Tween.TRANS_CUBIC)
-	_module_picker_tween.set_ease(Tween.EASE_OUT)
 	if should_open:
-		_module_picker.visible = true
-		_module_picker.offset_left = 16.0
-		_module_picker.offset_right = 448.0
-		_module_picker.modulate.a = 0.72
-		_module_picker.move_to_front()
-		_module_picker_tween.tween_property(_module_picker, "offset_left", -448.0, 0.22)
-		_module_picker_tween.tween_property(_module_picker, "offset_right", -22.0, 0.22)
-		_module_picker_tween.tween_property(_module_picker, "modulate:a", 1.0, 0.16)
-		_module_picker.call_deferred("focus_context")
+		_begin_workspace_show(_module_picker, _module_picker.focus_context)
 	else:
-		_module_picker_tween.tween_property(_module_picker, "offset_left", 16.0, 0.18)
-		_module_picker_tween.tween_property(_module_picker, "offset_right", 448.0, 0.18)
-		_module_picker_tween.tween_property(_module_picker, "modulate:a", 0.72, 0.14)
-		_module_picker_tween.finished.connect(_finish_module_picker_close)
+		_module_picker.hide()
+		_finish_module_picker_close()
+	_sync_spatial_input_ownership.call_deferred()
 
 
 func _finish_module_picker_close() -> void:
 	if _module_picker != null and not _module_picker_open:
-		_module_picker.visible = false
-		_module_picker.offset_left = -448.0
-		_module_picker.offset_right = -22.0
-		_module_picker.modulate.a = 1.0
-		if _board_view != null and (_spatial_library == null or not _spatial_library.is_open()) and (_asset_preview == null or not _asset_preview.visible) and (_notes_workspace == null or not _notes_workspace.visible):
+		_module_picker.hide()
+		if _board_view != null:
 			_board_view.grab_focus()
 
 
+func _open_shape_menu() -> void:
+	if session == null or is_instance_valid(_space_editor) or is_instance_valid(_visual_editor): return
+	_shape_menu.clear()
+	for index: int in range(NotLightVisualObjects.SHAPES.size()):
+		var kind: String = NotLightVisualObjects.SHAPES[index]
+		_shape_menu.add_icon_item(NotLightVisualObjects.shape_icon(kind), NotLightL10n.text(NotLightVisualObjects.shape_key(kind)), index)
+	_shape_menu.position = Vector2i(Vector2(_shape_button.get_global_rect().end.x + 8.0, _shape_button.get_global_rect().position.y))
+	_shape_menu.popup()
+
+func _on_shape_selected(index: int) -> void:
+	if session == null or index < 0 or index >= NotLightVisualObjects.SHAPES.size(): return
+	_close_other_workspace(null)
+	_set_active_tool(BoardToolController.TOOL_SELECT)
+	_board_view.begin_shape_placement(NotLightVisualObjects.SHAPES[index])
+	_update_hint_text()
+
+func _create_visual_object(module_id: String, state: Dictionary, center: Vector2) -> void:
+	if session == null: return
+	_board_view.commit_active_editor()
+	var command: CreateModuleCommand = NotLightVisualObjects.make_create(module_id, state, center, session.runtime)
+	if not session.execute_command(command):
+		_show_error(NotLightL10n.text("transform.failed"))
+		return
+	_close_other_workspace(null)
+	_set_active_tool(BoardToolController.TOOL_SELECT)
+	session.runtime.selection.set_single(command.created_entity_id)
+	_board_view.grab_focus()
+	_mark_board_search_snapshot_dirty()
+
+func _open_visual_editor(entity_id: int, module_id: String) -> void:
+	if module_id == NotLightVisualObjects.SHAPE_ID:
+		if is_instance_valid(_visual_tools): _visual_tools.open_shape_label()
+		return
+	if session == null or is_instance_valid(_visual_editor) or is_instance_valid(_rich_editor): return
+	_board_view.commit_active_editor()
+	_close_other_workspace(null)
+	var original_runtime: BoardRuntime = session.runtime
+	var original_board_id: String = session.current_board_id
+	var old: Dictionary = original_runtime.model.modules.get_record(entity_id) if entity_id > 0 else {}
+	if entity_id > 0 and original_runtime.model.transforms.is_locked(entity_id): return
+	var editor: NotLightVisualEditor = NotLightVisualEditor.new()
+	_visual_editor = editor
+	editor.theme = theme
+	add_child(editor)
+	editor.setup(module_id, old.get("instance_state", NotLightGeometryModel.empty() if module_id == NotLightVisualObjects.GEOMETRY_ID else (NotLightChartModel.example() if module_id == NotLightVisualObjects.CHART_ID else (NotLightTimelineModel.example() if module_id == NotLightVisualObjects.TIMELINE_ID else NotLightVisualObjects.default_graph()))), formula_render)
+	editor.accepted.connect(func(state: Dictionary) -> void:
+		if session == null or session.runtime != original_runtime or session.current_board_id != original_board_id: return
+		if entity_id <= 0:
+			_create_visual_object(module_id, state, _board_view.get_view_center_world_position())
+			return
+		if not original_runtime.model.modules.contains(entity_id) or original_runtime.model.modules.get_record(entity_id) != old or original_runtime.model.transforms.is_locked(entity_id):
+			_show_error(NotLightL10n.text("rich.conflict"))
+			return
+		var next: Dictionary = old.duplicate(true)
+		next["instance_state"] = state
+		var bounds: Rect2 = original_runtime.model.get_entity_bounds(entity_id)
+		var next_bounds: Rect2 = bounds
+		if module_id == NotLightVisualObjects.TIMELINE_ID and NotLightTimelineModel.extent(state) != NotLightTimelineModel.extent(old.get("instance_state",{})):
+			next_bounds.size=NotLightTimelineModel.extent(state)
+		var command: NotLightRichEditCommand = NotLightRichEditCommand.new(entity_id, old, next, bounds, next_bounds, original_runtime.model.transforms.get_rotation(entity_id))
+		if not session.execute_command(command): _show_error(NotLightL10n.text("transform.failed"))
+		_mark_board_search_snapshot_dirty())
+	editor.tree_exited.connect(_on_visual_editor_closed)
+	editor.show_editor()
+	_sync_spatial_input_ownership()
+	_reposition_context_toolbars()
+
+func _on_visual_editor_closed() -> void:
+	_visual_editor = null
+	_sync_spatial_input_ownership.call_deferred()
+	_reposition_context_toolbars.call_deferred()
+	if is_instance_valid(_board_view): _board_view.grab_focus()
+
 func _create_module_object(module_id: String) -> void:
+	if module_id in [NotLightVisualObjects.GRAPH_ID, NotLightVisualObjects.GEOMETRY_ID, NotLightVisualObjects.CHART_ID, NotLightVisualObjects.TIMELINE_ID, NotLightVisualObjects.STEREOMETRY_ID, NotLightVisualObjects.CHESS_ID]:
+		_set_module_picker_open(false)
+		_open_visual_editor(0, module_id)
+		return
+	if NotLightRichContent.is_builtin(module_id):
+		_set_module_picker_open(false)
+		var table: bool = module_id == NotLightRichContent.TABLE_ID
+		var source: String = "| " + NotLightL10n.text("rich.column") + " 1 | " + NotLightL10n.text("rich.column") + " 2 |\n| --- | --- |\n|  |  |" if table else "# " + NotLightL10n.text("rich.document") + "\n\n" + NotLightL10n.text("rich.start_text")
+		_open_rich_editor(0, source, table)
+		return
 	if session == null or module_registry == null:
 		return
 	var clean_id: String = module_id.strip_edges().to_lower()
@@ -3009,12 +3346,100 @@ func _create_module_object(module_id: String) -> void:
 
 
 func _on_module_open_requested(entity_id: int) -> void:
+	if session != null and session.runtime.model.modules.contains(entity_id):
+		var built_in: String = session.runtime.model.modules.get_module_id(entity_id)
+		if built_in == NotLightBoardSpaceContent.REFERENCE_ID:
+			_navigate_to_board(str(session.runtime.model.modules.get_state(entity_id).get("board_id", "")))
+			return
+		if built_in == NotLightBoardSpaceContent.EMBEDDED_ID:
+			_open_embedded_board(entity_id)
+			return
+		if NotLightVisualObjects.is_visual(built_in):
+			_open_visual_editor(entity_id, built_in)
+			return
+		if NotLightRichContent.is_builtin(built_in):
+			var source: String = NotLightRichContent.source_from_state(session.runtime.model.modules.get_state(entity_id))
+			_open_rich_editor(entity_id, source, built_in == NotLightRichContent.TABLE_ID)
+			return
 	if _module_surface_pool == null:
 		return
 	if not _module_surface_pool.activate(entity_id):
 		var module_id: String = session.runtime.model.modules.get_module_id(entity_id) if session != null and session.runtime.model.modules.contains(entity_id) else ""
 		if module_registry == null or not module_registry.is_module_active(module_id):
 			_show_error(NotLightL10n.text("modules.board.missing", {"id": module_id}))
+
+
+func _create_rich_at(source: String, world_position: Vector2, dimensions: Dictionary = {}) -> bool:
+	if session == null or not world_position.is_finite():
+		return false
+	var doc: NotLightRichContent = NotLightRichContent.from_source(source)
+	if doc == null:
+		return false
+	doc.apply_dimensions(dimensions)
+	var layout: NotLightRichLayout = NotLightRichLayout.new()
+	layout.build(doc)
+	var bounds: Rect2 = Rect2(world_position, layout.extent)
+	var command: NotLightRichCommand = NotLightRichCommand.new(source, bounds, session.runtime.model.get_max_z_order() + 1, doc.is_table(), dimensions)
+	if not session.execute_command(command):
+		return false
+	session.runtime.selection.set_single(command.created_entity_id)
+	_mark_board_search_snapshot_dirty()
+	return true
+
+
+func _open_rich_editor(entity_id: int, source: String, table: bool) -> void:
+	if session == null or _board_view == null:
+		return
+	if is_instance_valid(_rich_editor):
+		return
+	_board_view.commit_active_editor()
+	var original_runtime: BoardRuntime = session.runtime
+	var original_board_id: String = session.current_board_id
+	var old_record: Dictionary = original_runtime.model.modules.get_record(entity_id) if entity_id > 0 else {}
+	var editor: NotLightRichEditor = NotLightRichEditor.new()
+	_rich_editor = editor
+	editor.theme = theme
+	add_child(editor)
+	editor.setup(source, table, formula_render, old_record.get("instance_state", {}), asset_library, image_cache)
+	editor.source_accepted.connect(func(value: String, dimensions: Dictionary) -> void:
+		if session == null or session.runtime != original_runtime or session.current_board_id != original_board_id:
+			return
+		if entity_id == 0:
+			if not _create_rich_at(value, _board_view.get_view_center_world_position(), dimensions):
+				_show_error(NotLightL10n.text("rich.invalid"))
+			return
+		if not original_runtime.model.modules.contains(entity_id) or original_runtime.model.modules.get_record(entity_id) != old_record:
+			_show_error(NotLightL10n.text("rich.conflict"))
+			return
+		var doc: NotLightRichContent = NotLightRichContent.from_source(value)
+		if doc == null:
+			return
+		doc.apply_dimensions(dimensions)
+		var layout: NotLightRichLayout = NotLightRichLayout.new()
+		layout.build(doc)
+		var next: Dictionary = old_record.duplicate(true)
+		next["instance_state"] = dimensions
+		next["asset_ids"] = Array(NotLightRichContent.asset_references(value))
+		var old_bounds: Rect2 = original_runtime.model.get_entity_bounds(entity_id)
+		var previous_doc: NotLightRichContent = NotLightRichContent.from_source(source)
+		var previous_layout: NotLightRichLayout = NotLightRichLayout.new()
+		if previous_doc != null:
+			previous_doc.apply_dimensions(old_record.get("instance_state", {}))
+			previous_layout.build(previous_doc)
+		var object_scale: float = old_bounds.size.x / maxf(1.0, previous_layout.extent.x)
+		var next_bounds: Rect2 = Rect2(old_bounds.position, layout.extent * object_scale)
+		var command: NotLightRichEditCommand = NotLightRichEditCommand.new(entity_id, old_record, next, old_bounds, next_bounds, original_runtime.model.transforms.get_rotation(entity_id))
+		if not session.execute_command(command):
+			_show_error(NotLightL10n.text("rich.invalid"))
+		_mark_board_search_snapshot_dirty())
+	editor.visibility_changed.connect(func() -> void:
+		_sync_spatial_input_ownership.call_deferred()
+		_reposition_context_toolbars.call_deferred())
+	editor.tree_exited.connect(func() -> void:
+		_rich_editor = null
+		_sync_spatial_input_ownership.call_deferred())
+	editor.show_editor()
+	_sync_spatial_input_ownership()
 
 
 func _build_board_search_panel() -> void:
@@ -3164,6 +3589,96 @@ func _build_formula_context_toolbar() -> void:
 	add_child(_formula_toolbar)
 
 
+func _build_rich_context_toolbar() -> void:
+	_rich_toolbar = PanelContainer.new()
+	_rich_toolbar.theme_type_variation = &"ContextToolbarPanel"
+	_rich_toolbar.z_index = 220
+	_rich_toolbar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_rich_toolbar.hide()
+	add_child(_rich_toolbar)
+	var column: VBoxContainer = VBoxContainer.new()
+	_rich_toolbar.add_child(column)
+	_rich_toolbar_type = Label.new()
+	_rich_toolbar_type.theme_type_variation = &"CaptionStrongLabel"
+	column.add_child(_rich_toolbar_type)
+	var actions: HBoxContainer = HBoxContainer.new()
+	column.add_child(actions)
+	_rich_edit_button = _rich_toolbar_button(actions, "rich.edit", preload("res://assets/icons/edit.svg"), func() -> void: _on_module_open_requested(_selected_rich_id()))
+	_visual_tools = NotLightVisualContextTools.new()
+	actions.add_child(_visual_tools)
+	_visual_tools.configure(_board_view)
+	_rich_copy_button = _rich_toolbar_button(actions, "rich.copy_source", preload("res://assets/icons/copy.svg"), _copy_selected_native_source)
+	_rich_extract_button = _rich_toolbar_button(actions, "transform.extract", preload("res://assets/icons/formula.svg"), _extract_selected_content)
+	_rich_toolbar_button(actions, "common.duplicate", preload("res://assets/icons/plus.svg"), _board_view.duplicate_selection)
+	_rich_toolbar_button(actions, "common.delete", preload("res://assets/icons/trash.svg"), _board_view.delete_selection)
+
+func _rich_toolbar_button(parent: Control, key: String, icon_texture: Texture2D, callback: Callable) -> Button:
+	var button: Button = Button.new()
+	button.theme_type_variation = &"IconButton"
+	button.icon = icon_texture
+	if key == "rich.edit":
+		button.theme_type_variation = &"Button"
+		NotLightL10n.bind_text(button, "rich.edit")
+	button.custom_minimum_size = Vector2(36, 36)
+	NotLightL10n.bind_tooltip(button, key)
+	button.pressed.connect(callback)
+	parent.add_child(button)
+	return button
+
+func _copy_selected_native_source() -> void:
+	var entity_id: int = _selected_rich_id()
+	if entity_id <= 0: return
+	var module_id: String = session.runtime.model.modules.get_module_id(entity_id)
+	var state: Dictionary = session.runtime.model.modules.get_state(entity_id)
+	if module_id == NotLightVisualObjects.GRAPH_ID:
+		ClipboardService.copy_text(NotLightVisualObjects.graph_token(state))
+	elif module_id == NotLightVisualObjects.GEOMETRY_ID:
+		ClipboardService.copy_text(NotLightGeometryModel.token(state))
+	elif module_id == NotLightVisualObjects.CHESS_ID:
+		ClipboardService.copy_text(NotLightChessModel.clipboard(state))
+	elif module_id == NotLightVisualObjects.STEREOMETRY_ID:
+		var stereo_token: String = NotLightStereometryModel.token(state)
+		if not stereo_token.is_empty(): ClipboardService.copy_text(stereo_token)
+	elif module_id == NotLightVisualObjects.TIMELINE_ID:
+		var token: String = NotLightTimelineModel.token(state)
+		if not token.is_empty(): ClipboardService.copy_text(token)
+	elif module_id == NotLightVisualObjects.CHART_ID:
+		var token: String = NotLightChartModel.token(state)
+		if not token.is_empty(): ClipboardService.copy_text(token)
+	elif NotLightRichContent.is_builtin(module_id):
+		ClipboardService.copy_text(NotLightRichContent.source_from_state(state))
+
+func _selected_rich_id() -> int:
+	if session == null or session.runtime.selection.size() != 1:
+		return 0
+	var entity_id: int = session.runtime.selection.primary_id
+	if not session.runtime.model.modules.contains(entity_id):
+		return 0
+	return entity_id if NotLightVisualObjects.is_native(session.runtime.model.modules.get_module_id(entity_id)) else 0
+
+func _reposition_rich_toolbar(show_anchor: bool) -> void:
+	if _rich_toolbar == null:
+		return
+	var entity_id: int = _selected_rich_id()
+	_rich_toolbar.visible = show_anchor and entity_id > 0 and not (is_instance_valid(_rich_editor) and _rich_editor.visible) and not (is_instance_valid(_visual_editor) and _visual_editor.visible)
+	if not _rich_toolbar.visible:
+		if _visual_tools != null: _visual_tools.set_target(0, "")
+		return
+	var module_id: String = session.runtime.model.modules.get_module_id(entity_id)
+	_visual_tools.set_target(entity_id, module_id)
+	_rich_edit_button.visible = module_id != NotLightVisualObjects.SHAPE_ID
+	var is_rich: bool = NotLightRichContent.is_builtin(module_id)
+	_rich_toolbar_type.text = NotLightL10n.text(("rich.table" if module_id == NotLightRichContent.TABLE_ID else "rich.document") if is_rich else NotLightVisualObjects.title_key(module_id))
+	_rich_extract_button.visible = is_rich
+	_rich_copy_button.visible = is_rich or module_id in [NotLightVisualObjects.GRAPH_ID, NotLightVisualObjects.GEOMETRY_ID, NotLightVisualObjects.CHART_ID, NotLightVisualObjects.TIMELINE_ID, NotLightVisualObjects.STEREOMETRY_ID, NotLightVisualObjects.CHESS_ID]
+	var desired: Vector2 = _rich_toolbar.get_combined_minimum_size()
+	var x: float = clampf(_text_toolbar_anchor.get_center().x - desired.x * 0.5, 14.0, maxf(14.0, size.x - desired.x - 14.0))
+	var y: float = _text_toolbar_anchor.end.y + 10.0
+	if y + desired.y > size.y - 14.0:
+		y = _text_toolbar_anchor.position.y - desired.y - 10.0
+	_rich_toolbar.position = Vector2(x, clampf(y, 14.0, maxf(14.0, size.y - desired.y - 14.0)))
+	_rich_toolbar.size = desired
+
 func _build_formula_computation_result_panel() -> void:
 	_formula_compute_panel = FormulaComputationResultPanel.new()
 	_formula_compute_panel.configure(formula_render)
@@ -3199,6 +3714,16 @@ func _build_status_controls() -> void:
 	var zoom_row: HBoxContainer = HBoxContainer.new()
 	zoom_row.add_theme_constant_override("separation", 3)
 	_status_panel.add_child(zoom_row)
+	_alignment_toggle = Button.new()
+	_alignment_toggle.icon = preload("res://assets/icons/spatial_alignment.svg")
+	_alignment_toggle.theme_type_variation = &"IconButton"
+	_alignment_toggle.custom_minimum_size = Vector2(38.0, 38.0)
+	_alignment_toggle.toggle_mode = true
+	_alignment_toggle.focus_mode = Control.FOCUS_NONE
+	_alignment_toggle.set_pressed_no_signal(true)
+	NotLightL10n.bind_tooltip(_alignment_toggle, "alignment.toggle")
+	_alignment_toggle.toggled.connect(_toggle_spatial_alignment)
+	zoom_row.add_child(_alignment_toggle)
 
 	var minus_button: Button = Button.new()
 	minus_button.text = "−"
@@ -3384,6 +3909,8 @@ func _build_audio_import_dialog() -> void:
 
 func _build_settings_dialog() -> void:
 	_settings_dialog = SettingsDialog.new()
+	_settings_dialog.allow_hub_exit = true
+	_settings_dialog.hub_requested.connect(_request_back)
 	_settings_dialog.visible = false
 	add_child(_settings_dialog)
 	_bind_spatial_input_ownership_control(_settings_dialog)
@@ -3687,12 +4214,18 @@ func flush_view_state() -> void:
 
 
 func _request_back() -> void:
+	if not finish_embedded_if_active():
+		return
+	if is_instance_valid(_transform_panel):
+		_transform_panel.cancel()
 	_discard_formula_draft()
 	flush_view_state()
 	back_requested.emit()
 
 
 func _save_now() -> void:
+	if not finish_embedded_if_active():
+		return
 	_discard_formula_draft()
 	if session == null:
 		return
@@ -3703,15 +4236,20 @@ func _save_now() -> void:
 func _set_active_tool(tool_id: StringName) -> void:
 	if session == null:
 		return
+	_board_view.cancel_visual_interaction()
 	if tool_id == BoardToolController.TOOL_DRAW and session.runtime.tools.active_tool_id == tool_id:
 		if _drawing_palette != null and _tool_rail != null:
-			_drawing_palette.set_tool_active(true, size, _tool_rail.get_global_rect())
+			if _main_ui_hidden:
+				_drawing_palette_restore = true
+			else:
+				_drawing_palette.set_tool_active(true, size, _tool_rail.get_global_rect())
 	else:
 		session.runtime.tools.set_active_tool(tool_id)
 
 
 func _on_drawing_started() -> void:
 	if _drawing_palette != null:
+		_drawing_palette_restore = false
 		_drawing_palette.hide()
 
 
@@ -3773,7 +4311,9 @@ func _on_active_tool_changed(tool_id: StringName) -> void:
 		_formula_button.button_pressed = tool_id == BoardToolController.TOOL_FORMULA
 	_board_view.set_active_tool(tool_id)
 	if _drawing_palette != null and _tool_rail != null:
-		_drawing_palette.set_tool_active(tool_id == BoardToolController.TOOL_DRAW, size, _tool_rail.get_global_rect())
+		if _main_ui_hidden:
+			_drawing_palette_restore = tool_id == BoardToolController.TOOL_DRAW
+		_drawing_palette.set_tool_active(not _main_ui_hidden and tool_id == BoardToolController.TOOL_DRAW, size, _tool_rail.get_global_rect())
 	_refresh_context_toolbars()
 	_update_hint_text()
 
@@ -3834,6 +4374,10 @@ func _on_settings_changed(snapshot: Dictionary) -> void:
 			settings.apply_render_policy(session.runtime.render_policy)
 			_board_view.refresh_render_policy()
 	_board_view.apply_settings(snapshot)
+	if _alignment_toggle != null:
+		_alignment_toggle.set_pressed_no_signal(bool(snapshot.get("spatial_alignment_enabled", true)))
+	if is_instance_valid(_space_editor):
+		_space_editor.board_view.set_spatial_alignment_enabled(bool(snapshot.get("spatial_alignment_enabled", true)))
 	# Slider changes are intentionally cheap. Rebuilding palette-dependent retained
 	# drawing and propagating theme changes through pooled surfaces on every pointer
 	# sample made otherwise-native HSliders feel as if they lagged behind the mouse.
@@ -3891,7 +4435,7 @@ func _layout_tool_hint() -> void:
 	if settings != null:
 		enabled = bool(settings.get_snapshot().get("show_tool_hints", true))
 	var editor_open: bool = _formula_editor != null and _formula_editor.visible
-	if not enabled or editor_open or _utility_panel == null or _status_panel == null:
+	if _main_ui_hidden or not enabled or editor_open or _utility_panel == null or _status_panel == null:
 		_hint_panel.visible = false
 		return
 
@@ -3943,14 +4487,20 @@ func _layout_left_controls() -> void:
 	const SAFE_GAP: float = 14.0
 	var rail_height: float = maxf(220.0, _tool_rail.get_combined_minimum_size().y)
 	var utility_height: float = maxf(184.0, _utility_panel.get_combined_minimum_size().y)
-	var utility_top: float = maxf(TOP_SAFE + rail_height + SAFE_GAP, size.y - BOTTOM_MARGIN - utility_height)
+	var available: float = maxf(1.0, size.y - TOP_SAFE - BOTTOM_MARGIN - SAFE_GAP)
+	var factor: float = minf(1.0, available / (rail_height + utility_height))
+	_tool_rail.scale = Vector2.ONE * factor
+	_utility_panel.scale = Vector2.ONE * factor
+	var visible_rail: float = rail_height * factor
+	var visible_utility: float = utility_height * factor
+	var utility_top: float = maxf(TOP_SAFE + visible_rail + SAFE_GAP, size.y - BOTTOM_MARGIN - visible_utility)
 	var workspace_bottom: float = utility_top - SAFE_GAP
-	var centered_top: float = TOP_SAFE + maxf(0.0, (workspace_bottom - TOP_SAFE - rail_height) * 0.5)
-	var rail_top: float = clampf(centered_top, TOP_SAFE, maxf(TOP_SAFE, workspace_bottom - rail_height))
+	var centered_top: float = TOP_SAFE + maxf(0.0, (workspace_bottom - TOP_SAFE - visible_rail) * 0.5)
+	var rail_top: float = clampf(centered_top, TOP_SAFE, maxf(TOP_SAFE, workspace_bottom - visible_rail))
 	_tool_rail.offset_top = rail_top
 	_tool_rail.offset_bottom = rail_top + rail_height
 	_utility_panel.offset_top = utility_top
-	_utility_panel.offset_bottom = minf(size.y - BOTTOM_MARGIN, utility_top + utility_height)
+	_utility_panel.offset_bottom = utility_top + utility_height
 
 
 func _on_undo_pressed() -> void:
@@ -4095,7 +4645,8 @@ func _reposition_context_toolbars() -> void:
 		and not editor_blocks_context
 		and not fullscreen_media_blocks_context
 	)
-	var show_anchor: bool = _text_toolbar_should_show and entity_context_allowed and not _selection_has_mixed_entity_types()
+	var group_selected: bool = session.runtime.groups.selected_group(session.runtime.selection.get_selected_ids()) > 0
+	var show_anchor: bool = _text_toolbar_should_show and entity_context_allowed and not _selection_has_mixed_entity_types() and not group_selected
 	if _text_toolbar != null:
 		_text_toolbar.set_toolbar_anchor(_text_toolbar_anchor, size, show_anchor)
 	if _connector_toolbar != null:
@@ -4112,6 +4663,8 @@ func _reposition_context_toolbars() -> void:
 		_stroke_toolbar.set_toolbar_anchor(_text_toolbar_anchor, size, _selected_stroke_id() > 0 and show_anchor)
 	if _formula_toolbar != null:
 		_formula_toolbar.set_toolbar_anchor(_text_toolbar_anchor, size, _selected_formula_id() > 0 and show_anchor)
+	_reposition_rich_toolbar(show_anchor)
+	_reposition_group_toolbar(_text_toolbar_should_show and entity_context_allowed)
 
 
 func _developer_diagnostics_context() -> Dictionary:
@@ -4557,8 +5110,26 @@ func _paste_from_system_clipboard_at(world_position: Vector2) -> void:
 
 
 func _paste_text_payload_at(text: String, world_position: Vector2) -> bool:
-	if text.is_empty() or _board_view == null:
+	if text.is_empty() or _board_view == null or session == null:
 		return false
+	if NotLightVisualObjects.looks_like_object_batch(text):
+		var objects: Array[Dictionary]=NotLightVisualObjects.clipboard_objects(text)
+		if objects.is_empty():
+			_show_error(NotLightL10n.text("clipboard.objects_invalid")); return true
+		_board_view.commit_active_editor()
+		var batch: NotLightPasteJsonObjectsCommand=NotLightPasteJsonObjectsCommand.new(objects,world_position,session.runtime)
+		if not session.execute_command(batch):
+			_show_error(NotLightL10n.text("transform.failed")); return true
+		_close_other_workspace(null); _set_active_tool(BoardToolController.TOOL_SELECT)
+		session.runtime.selection.set_many(batch.created_ids); _board_view.grab_focus(); _mark_board_search_snapshot_dirty()
+		return true
+	var visual_object: Dictionary = NotLightVisualObjects.clipboard_object(text)
+	if not visual_object.is_empty():
+		_create_visual_object(str(visual_object["module_id"]), visual_object["state"], world_position)
+		return true
+	var rich_source: String = NotLightRichClipboard.detect(text)
+	if not rich_source.is_empty() and _create_rich_at(rich_source, world_position):
+		return true
 	var interpretation: FormulaTextInterpretation = FormulaTextInputInterpreter.interpret(text)
 	if interpretation.recognized and _possible_formula_paste_dialog != null:
 		_possible_formula_paste_world_position = world_position
@@ -4727,6 +5298,9 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 	# stay alive while the Hub is visible, so never consume Hub/Library drops from
 	# an invisible board screen.
 	if not is_visible_in_tree() or _board_view == null or paths.is_empty():
+		return
+	if is_instance_valid(_space_editor):
+		_space_editor.import_media_files(paths)
 		return
 	var image_paths: PackedStringArray = PackedStringArray()
 	var pdf_paths: PackedStringArray = PackedStringArray()
@@ -5249,6 +5823,12 @@ func _change_selected_stroke_color(color: Color) -> void:
 func _layout_status_controls() -> void:
 	if _status_panel == null or _monitor_panel == null or _developer_panel_container == null:
 		return
+	if _main_ui_hidden:
+		_status_panel.hide()
+		_monitor_panel.hide()
+		_developer_panel_container.hide()
+		return
+	_status_panel.show()
 	const MARGIN: float = 18.0
 	const GAP: float = 10.0
 	# Zoom owns the bottom-right corner. On very narrow windows its nonessential
@@ -5635,6 +6215,10 @@ func _normalized_record_paragraphs(record: Dictionary) -> Array:
 func _update_hint_text() -> void:
 	if _hint_label == null:
 		return
+	if _board_view != null and _board_view.is_shape_placement_active():
+		NotLightL10n.bind_text(_hint_label, "visual.shape_place")
+		_layout_tool_hint()
+		return
 	var tool_id: StringName = BoardToolController.TOOL_SELECT
 	if session != null:
 		tool_id = session.runtime.tools.active_tool_id
@@ -5652,7 +6236,7 @@ func _update_hint_text() -> void:
 			else:
 				NotLightL10n.bind_text(_hint_label, "board.hint.select")
 		_:
-			var input_mode: int = int(settings.get_snapshot().get("input_mode", int(AppSettingsStore.InputMode.TRACKPAD))) if settings != null else int(AppSettingsStore.InputMode.TRACKPAD)
+			var input_mode: int = int(settings.get_snapshot().get("input_mode", int(AppSettingsStore.InputMode.MOUSE))) if settings != null else int(AppSettingsStore.InputMode.MOUSE)
 			_hint_label.text = (
 				NotLightL10n.text("board.hint.hand_trackpad")
 				if input_mode == int(AppSettingsStore.InputMode.TRACKPAD)
@@ -6103,6 +6687,9 @@ func _build_board_spatial_move_overlay() -> void:
 
 
 func _on_formula_editor_handwriting_requested() -> void:
+	if handwritten_math == null or not handwritten_math.is_runtime_available():
+		_show_error(NotLightL10n.text("optional.need_seshat"))
+		return
 	if _handwritten_formula_overlay == null or handwritten_math == null or _formula_editor == null or not _formula_editor.visible:
 		return
 	# A reference opened from the compact Formula Editor is a different surface
@@ -6387,3 +6974,541 @@ func _recommended_formula_bounds(record: Dictionary, center: Vector2) -> Rect2:
 				default_size = (source * scale_value).ceil() + Vector2.ONE * 8.0
 				default_size = default_size.max(Vector2(36.0, 28.0))
 	return Rect2(center - default_size * 0.5, default_size)
+
+
+func _ensure_content_transformations() -> void:
+	if is_instance_valid(_transform_panel):
+		return
+	_transform_preview = NotLightContentPreview.new()
+	add_child(_transform_preview)
+	_transform_preview.hide()
+	_transform_preview.set_formula_service(formula_render)
+	_transform_preview.configure_resources(image_cache, pdf_media, video_media, audio_media)
+	_transform_panel = NotLightContentTransformPanel.new()
+	add_child(_transform_panel)
+	_transform_panel.dismissed.connect(func() -> void:
+		_sync_spatial_input_ownership()
+		_reposition_context_toolbars())
+	_transform_panel.history_requested.connect(func() -> void: action_open_clipboard_history(_board_view.get_pointer_world_position()))
+	_transform_panel.applied.connect(_mark_board_search_snapshot_dirty)
+
+
+func _open_special_paste(world_position: Vector2) -> void:
+	if session == null or _board_view == null or session.current_board_id.is_empty() or _board_view.is_text_editor_active():
+		return
+	ClipboardService.capture_current()
+	var source: String = ClipboardService.read_text()
+	var options: Dictionary = {}
+	var original: Callable = Callable()
+	var thumbnail: Texture2D = null
+	if source == NativeBoardView.INTERNAL_CLIPBOARD_MARKER:
+		var command: PasteBoardObjectsCommand = session.runtime.clipboard.make_paste_command_at(world_position)
+		if command != null:
+			original = func() -> bool:
+				if not session.execute_command(command):
+					return false
+				var ids: PackedInt64Array = command.created_selectable_ids
+				session.runtime.selection.set_many(ids, ids[-1] if not ids.is_empty() else 0)
+				return true
+	else:
+		options = NotLightContentTransformations.paste_options(source)
+		if ClipboardService.has_image():
+			var image: Image = ClipboardService.read_image()
+			if image != null and not image.is_empty():
+				original = func() -> bool: return _paste_image_payload_at(image, world_position)
+				var thumb: Image = image.duplicate() as Image
+				var ratio: float = minf(1.0, 320.0 / float(maxi(thumb.get_width(), thumb.get_height())))
+				thumb.resize(maxi(1, int(thumb.get_width() * ratio)), maxi(1, int(thumb.get_height() * ratio)))
+				thumbnail = ImageTexture.create_from_image(thumb)
+	_ensure_content_transformations()
+	if _ai_panel != null and _ai_panel.visible:
+		_ai_panel.close_panel()
+	_transform_panel.open_options(session, _board_view, _transform_preview, options, world_position, 0, NotLightContentTransformations.preferred_paste_mode(source, options), original, thumbnail)
+	_sync_spatial_input_ownership()
+
+
+func _extract_selected_content() -> void:
+	var entity_id: int = _selected_rich_id()
+	if entity_id <= 0 or _board_view == null:
+		return
+	if not NotLightRichContent.is_builtin(session.runtime.model.modules.get_module_id(entity_id)): return
+	var state: Dictionary = session.runtime.model.modules.get_state(entity_id)
+	var source: String = NotLightRichContent.source_from_state(state)
+	var options: Dictionary = {}
+	for mode: StringName in [&"blocks", &"formulas", &"tables", &"code"]:
+		var plan: NotLightContentPlan = NotLightContentTransformations.extract(source, mode)
+		if plan != null:
+			for item: NotLightContentItem in plan.items:
+				if item.kind == &"table" and item.content.strip_edges() == source.strip_edges():
+					item.dimensions = state.duplicate(true)
+			options[mode] = plan
+	_ensure_content_transformations()
+	if _ai_panel != null and _ai_panel.visible:
+		_ai_panel.close_panel()
+	var bounds: Rect2 = session.runtime.model.get_entity_bounds(entity_id)
+	_transform_panel.open_options(session, _board_view, _transform_preview, options, Vector2(bounds.end.x + 80.0, bounds.position.y), entity_id)
+	_sync_spatial_input_ownership()
+
+
+func _on_content_board_closed() -> void:
+	_navigation_history.clear()
+	_navigation_departure_view.clear()
+	_navigation_restore_view.clear()
+	_navigation_previous_id = ""
+	_navigating_back = false
+	_refresh_navigation_back()
+	_close_other_workspace(null)
+	_cancel_embedded()
+	if is_instance_valid(_transform_panel):
+		_transform_panel.cancel()
+	if is_instance_valid(_visual_editor):
+		_visual_editor.dismiss()
+	if is_instance_valid(_rich_editor):
+		_rich_editor._dismiss()
+
+
+func _build_workspace_navigator() -> void:
+	_navigator = NotLightBoardNavigatorPanel.new()
+	add_child(_navigator)
+	_navigator.minimum_size_changed.connect(_queue_workspace_fit)
+	_navigator.closed.connect(_on_navigator_closed)
+	_navigator.open_requested.connect(_navigate_to_board)
+	_navigator.reference_requested.connect(_create_board_reference)
+	_navigator.create_requested.connect(_create_board_from_navigator)
+	_navigator.back_requested.connect(_navigate_back)
+	_navigator.embedded_requested.connect(_create_embedded_board)
+	_navigator.visibility_changed.connect(_sync_spatial_input_ownership)
+	_workspace_menu = PopupMenu.new()
+	add_child(_workspace_menu)
+	_workspace_menu.id_pressed.connect(_on_workspace_menu_selected)
+
+func _open_workspace_menu() -> void:
+	_workspace_menu.clear()
+	var keys: Array[String] = ["spaces.ai", "spaces.modules", "spaces.resources", "spaces.boards"]
+	var shortcuts: Array[String] = ["J", "K", "L", ";"]
+	for index: int in range(keys.size()):
+		_workspace_menu.add_item(NotLightL10n.text(keys[index]) + "   Ctrl+" + shortcuts[index], index)
+	_workspace_menu.add_separator(NotLightL10n.text("spaces.docked"))
+	for index: int in range(keys.size()):
+		_workspace_menu.add_item(NotLightL10n.text(keys[index]) + "   Ctrl+Shift+" + shortcuts[index], index + 4)
+	_workspace_menu.position = Vector2i(Vector2(_library_button.get_global_rect().end.x + 8.0, _library_button.get_global_rect().position.y))
+	_workspace_menu.popup()
+
+func _on_workspace_menu_selected(id: int) -> void:
+	_open_workspace_panel(id % 4, id >= 4)
+
+func _close_other_workspace(keep: Control) -> void:
+	if _navigator != null and _navigator != keep:
+		_navigator.hide()
+	if _ai_panel != null and _ai_panel != keep and _ai_panel.visible:
+		_ai_panel.close_panel()
+	if _library_drawer != null and _library_drawer != keep:
+		_library_drawer_open = false
+		_library_drawer.hide()
+	if _module_picker != null and _module_picker != keep:
+		_module_picker_open = false
+		_module_picker.hide()
+
+func _open_workspace_panel(id: int, docked: bool) -> void:
+	if session == null or session.current_board_id.is_empty() or is_instance_valid(_space_editor):
+		return
+	if (_settings_dialog != null and _settings_dialog.visible) or (_formula_editor != null and _formula_editor.visible) or (_asset_preview != null and _asset_preview.visible) or (_notes_workspace != null and _notes_workspace.visible) or (_resource_graph != null and _resource_graph.is_open()) or (_spatial_library != null and _spatial_library.is_open()) or (_feed != null and _feed.is_open()):
+		return
+	_workspace_anchor = _board_view.get_pointer_screen_position()
+	_workspace_floating = not docked
+	var target: Control = null
+	match id:
+		0: target = _ai_panel
+		1: target = _module_picker
+		2: target = _library_drawer
+		3: target = _navigator
+	_close_other_workspace(target)
+	_sync_spatial_input_ownership()
+	match id:
+		0: action_open_ai(docked)
+		1: _set_module_picker_open(true)
+		2: _set_library_drawer_open(true)
+		3:
+			if repository == null:
+				return
+			_navigator.populate(repository.list_boards(), session.current_board_id, not _navigation_history.is_empty())
+			_begin_workspace_show(_navigator, _navigator.focus_search)
+	_sync_spatial_input_ownership()
+
+func _queue_workspace_fit() -> void:
+	if _workspace_fit_queued:
+		return
+	_workspace_fit_queued = true
+	call_deferred("_flush_workspace_fit")
+
+func _flush_workspace_fit() -> void:
+	_workspace_fit_queued = false
+	_fit_library_drawers()
+
+func _begin_workspace_show(panel: Control, focus_action: Callable) -> void:
+	# Visible but transparent: Godot Containers only settle while participating in layout.
+	panel.modulate.a = 0.0
+	panel.show()
+	panel.move_to_front()
+	_stabilize_workspace(panel)
+	_workspace_warmup.schedule(self, _finish_workspace_show.bind(panel, focus_action), 3, _stabilize_workspace.bind(panel))
+
+func _stabilize_workspace(panel: Control) -> void:
+	if not is_instance_valid(panel) or not panel.visible:
+		return
+	_place_workspace(panel, not _workspace_floating)
+	ControlLayoutWarmup.refresh_layout_tree(panel)
+	_place_workspace(panel, not _workspace_floating)
+
+func _finish_workspace_show(panel: Control, focus_action: Callable) -> void:
+	if not is_instance_valid(panel) or not panel.visible:
+		return
+	_place_workspace(panel, not _workspace_floating)
+	panel.modulate.a = 1.0
+	if focus_action.is_valid():
+		focus_action.call()
+
+func _place_workspace(panel: Control, docked: bool) -> void:
+	panel.clip_contents = true
+	panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	var width: float = minf(_library_drawer_width(), maxf(1.0, size.x - 24.0))
+	var available_height: float = maxf(1.0, size.y - (112.0 if docked else 40.0))
+	var height: float = available_height if docked else minf(600.0, available_height)
+	var extent: Vector2 = Vector2(width, height)
+	var minimum: Vector2 = panel.get_combined_minimum_size().max(Vector2.ONE)
+	# Respect intrinsic minimums without letting a transient container grow outside its screen allocation.
+	var factor: float = ControlLayoutWarmup.bounded_scale(extent, minimum)
+	var origin: Vector2 = Vector2(size.x - width - 22.0, 22.0) if docked else _workspace_anchor + Vector2(16.0, 16.0)
+	panel.pivot_offset = Vector2.ZERO
+	panel.size = extent / factor
+	panel.scale = Vector2.ONE * factor
+	panel.position = Vector2(clampf(origin.x, 8.0, maxf(8.0, size.x - extent.x - 8.0)), clampf(origin.y, 8.0, maxf(8.0, size.y - extent.y - 8.0)))
+
+func _on_navigator_closed() -> void:
+	_board_view.grab_focus()
+	_sync_spatial_input_ownership()
+
+func _navigate_to_board(board_id: String) -> void:
+	if session == null or repository == null or board_id == session.current_board_id:
+		return
+	if not repository.contains_board(board_id):
+		_show_error(NotLightL10n.text("spaces.missing"))
+		return
+	if not finish_embedded_if_active():
+		return
+	_board_view.commit_active_editor()
+	flush_view_state()
+	if not session.save_now_sync():
+		_show_error(NotLightL10n.text("spaces.save_failed"))
+		return
+	_navigation_departure_view = _board_view.get_view_state()
+	_close_other_workspace(null)
+	board_switch_requested.emit(board_id)
+	_navigation_departure_view.clear()
+
+func _refresh_navigation_back() -> void:
+	if _navigation_back_button == null:
+		return
+	while not _navigation_history.is_empty():
+		var candidate: String = str(_navigation_history[-1].get("board_id", ""))
+		if repository != null and session != null and candidate != session.current_board_id and repository.contains_board(candidate):
+			break
+		_navigation_history.remove_at(_navigation_history.size() - 1)
+	_navigation_back_button.visible = not _navigation_history.is_empty()
+	if _navigation_back_button.visible:
+		_navigation_back_button.tooltip_text = NotLightL10n.text("spaces.back_board")
+
+func _navigate_back() -> void:
+	while not _navigation_history.is_empty():
+		var entry: Dictionary = _navigation_history[-1]
+		var board_id: String = str(entry.get("board_id", ""))
+		_navigation_history.remove_at(_navigation_history.size() - 1)
+		if repository != null and session != null and repository.contains_board(board_id) and board_id != session.current_board_id:
+			_navigating_back = true
+			_navigation_restore_view = (entry.get("view", {}) as Dictionary).duplicate(true)
+			_navigate_to_board(board_id)
+			if _navigating_back:
+				# Save/open failed: retain the exact previous history entry.
+				_navigation_history.append(entry)
+				_navigating_back = false
+			_navigation_restore_view.clear()
+			_refresh_navigation_back()
+			return
+	_refresh_navigation_back()
+
+func _create_board_from_navigator(title: String) -> void:
+	if repository == null:
+		return
+	var created: Dictionary = repository.create_board(title)
+	if created.is_empty():
+		_show_error(repository.get_last_error())
+		return
+	_navigate_to_board(str(created.get("id", "")))
+
+func _create_board_reference(board_id: String, title: String) -> void:
+	if session == null or repository == null or board_id == session.current_board_id or not repository.contains_board(board_id):
+		return
+	_create_space_object(NotLightBoardSpaceContent.REFERENCE_ID, {"board_id": board_id}, title, Vector2(320, 180))
+
+func _create_embedded_board() -> void:
+	_create_space_object(NotLightBoardSpaceContent.EMBEDDED_ID, NotLightBoardSpaceContent.make_embedded(), NotLightL10n.text("spaces.embedded"), Vector2(640, 420))
+
+func _create_space_object(module_id: String, state: Dictionary, title: String, extent: Vector2) -> void:
+	if session == null:
+		return
+	var location: Vector2 = _board_view.get_view_center_world_position() - extent * 0.5
+	var command: CreateModuleCommand = CreateModuleCommand.new(Rect2(location, extent), module_id, 1, state, title, PackedStringArray(), session.runtime.model.get_max_z_order() + 1)
+	if not session.execute_command(command):
+		_show_error(NotLightL10n.text("transform.failed"))
+		return
+	_close_other_workspace(null)
+	_set_active_tool(BoardToolController.TOOL_SELECT)
+	session.runtime.selection.set_single(command.created_entity_id)
+	_board_view.grab_focus()
+	_sync_spatial_input_ownership()
+
+func _open_embedded_board(id: int) -> void:
+	if is_instance_valid(_space_editor) or session == null or not session.runtime.model.modules.contains(id):
+		return
+	_board_view.commit_active_editor()
+	_close_other_workspace(null)
+	var editor: NotLightEmbeddedBoardEditor = NotLightEmbeddedBoardEditor.new()
+	editor.theme = theme
+	add_child(editor)
+	if not editor.configure(id, session.current_board_id, session.runtime.model.modules.get_record(id), formula_render, settings.get_snapshot()):
+		editor.queue_free()
+		_show_error(NotLightL10n.text("spaces.invalid"))
+		return
+	_space_editor = editor
+	editor.runtime.clipboard = session.runtime.clipboard
+	editor.configure_resources(asset_library, image_cache, pdf_media, video_media, audio_media, video_extract, settings)
+	_space_backdrop = Control.new()
+	_space_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_space_backdrop.z_index = 540
+	add_child(_space_backdrop)
+	_space_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	move_child(_space_backdrop, editor.get_index())
+	editor.finish_requested.connect(_finish_embedded_requested)
+	editor.cancel_requested.connect(_cancel_embedded)
+	# Keep the editor inside the actual object. Bring tiny/offscreen cards into a comfortable view first.
+	var bounds: Rect2 = session.runtime.model.get_entity_bounds(id)
+	var safe: Rect2 = Rect2(Vector2(90, 85), (size - Vector2(120, 175)).max(Vector2(120, 120)))
+	var rotated_bounds: Rect2 = BoardTransformGeometry.enclosing_aabb(bounds, session.runtime.model.transforms.get_rotation(id))
+	var screen_bounds: Rect2 = Rect2(_board_view.world_to_screen(rotated_bounds.position), rotated_bounds.size * _board_view.zoom)
+	if screen_bounds.size.x < 520.0 or screen_bounds.size.y < 330.0 or not safe.encloses(screen_bounds):
+		_board_view.focus_world_rect(rotated_bounds, safe)
+		_board_view.set_view_state(_board_view.get_view_state())
+	editor.modulate.a = 0.0
+	_place_embedded_editor()
+	editor.prepare_layout(_place_embedded_editor)
+	_board_view.set_module_surface_active(id, true)
+	_sync_spatial_input_ownership()
+	editor.board_view.grab_focus()
+
+func _place_embedded_editor() -> void:
+	if not is_instance_valid(_space_editor) or session == null:
+		return
+	var bounds: Rect2 = session.runtime.model.get_entity_bounds(_space_editor.entity_id)
+	var extent: Vector2 = (bounds.size * _board_view.zoom).max(Vector2.ONE)
+	var minimum: Vector2 = _space_editor.get_combined_minimum_size().max(Vector2(560, 360))
+	# Bound the render target on large/high-zoom cards. Scale the editor, not its world data.
+	var factor: float = ControlLayoutWarmup.bounded_scale(extent, minimum, Vector2(1600, 1000))
+	_space_editor.size = extent / factor
+	_space_editor.pivot_offset = _space_editor.size * 0.5
+	_space_editor.scale = Vector2.ONE * factor
+	_space_editor.rotation = session.runtime.model.transforms.get_rotation(_space_editor.entity_id)
+	_space_editor.position = _board_view.world_to_screen(bounds.get_center()) - _space_editor.size * 0.5
+	_space_editor.update_surface_budget()
+
+func _finish_embedded_requested() -> void:
+	finish_embedded_if_active()
+
+func finish_embedded_if_active() -> bool:
+	if not is_instance_valid(_space_editor):
+		return true
+	if session.current_board_id != _space_editor.owner_board_id or session.runtime.model.modules.get_record(_space_editor.entity_id) != _space_editor.original_record:
+		_show_error(NotLightL10n.text("rich.conflict"))
+		return false
+	if _space_editor.has_open_rich_editor():
+		return false
+	var record: Dictionary = _space_editor.make_record()
+	if record.is_empty():
+		return false
+	if record != _space_editor.original_record:
+		var command: UpdateModuleStateCommand = UpdateModuleStateCommand.new(_space_editor.entity_id, _space_editor.original_record, record, NotLightL10n.text("spaces.embedded_edit"))
+		command.merge_enabled = false
+		if not session.execute_command(command):
+			return false
+	_cancel_embedded()
+	return true
+
+func _cancel_embedded() -> void:
+	if not is_instance_valid(_space_editor):
+		return
+	var editor: NotLightEmbeddedBoardEditor = _space_editor
+	editor.shutdown()
+	_space_editor = null
+	if is_instance_valid(_space_backdrop):
+		_space_backdrop.hide()
+		_space_backdrop.queue_free()
+	_space_backdrop = null
+	_board_view.set_module_surface_active(editor.entity_id, false)
+	editor.hide()
+	editor.queue_free()
+	_board_view.grab_focus()
+	_sync_spatial_input_ownership()
+	_refresh_context_toolbars()
+
+func _build_group_toolbar() -> void:
+	_group_toolbar = PanelContainer.new()
+	_group_toolbar.theme_type_variation = &"ContextToolbarPanel"
+	_group_toolbar.z_index = 220
+	_group_toolbar.hide()
+	add_child(_group_toolbar)
+	var stack: VBoxContainer = VBoxContainer.new()
+	_group_toolbar.add_child(stack)
+	_group_label = Label.new()
+	_group_label.theme_type_variation = &"CaptionStrongLabel"
+	stack.add_child(_group_label)
+	var row: HBoxContainer = HBoxContainer.new()
+	stack.add_child(row)
+	_group_action_button = Button.new()
+	_group_action_button.pressed.connect(_group_toolbar_action)
+	row.add_child(_group_action_button)
+	_alignment_menu = MenuButton.new()
+	_alignment_menu.icon = preload("res://assets/icons/spatial_alignment.svg")
+	_alignment_menu.theme_type_variation = &"IconButton"
+	NotLightL10n.bind_tooltip(_alignment_menu, "alignment.menu")
+	_alignment_menu.get_popup().about_to_popup.connect(_prepare_alignment_menu)
+	_alignment_menu.get_popup().id_pressed.connect(_apply_alignment)
+	row.add_child(_alignment_menu)
+	NotLightSpatialAlignmentMenu.populate_menu(_alignment_menu, 2)
+	NotLightTheme.style_borderless_window(_alignment_menu.get_popup())
+	_group_transform_button = Button.new()
+	_group_transform_button.theme_type_variation = &"IconButton"
+	_group_transform_button.icon = preload("res://assets/icons/pages.svg")
+	NotLightL10n.bind_tooltip(_group_transform_button, "transform.spatial_title")
+	_group_transform_button.pressed.connect(_transform_selected_space)
+	row.add_child(_group_transform_button)
+	_space_open_button = Button.new()
+	NotLightL10n.bind_text(_space_open_button, "spaces.open")
+	_space_open_button.pressed.connect(_open_selected_space)
+	row.add_child(_space_open_button)
+	_space_rename_button = Button.new()
+	_space_rename_button.theme_type_variation = &"IconButton"
+	_space_rename_button.icon = preload("res://assets/icons/edit.svg")
+	NotLightL10n.bind_tooltip(_space_rename_button, "spaces.rename")
+	_space_rename_button.pressed.connect(_open_space_rename)
+	row.add_child(_space_rename_button)
+	_space_rename_dialog = NameDialog.new()
+	_space_rename_dialog.submitted.connect(_rename_space)
+	add_child(_space_rename_dialog)
+	_group_copy_button = Button.new()
+	_group_copy_button.theme_type_variation = &"IconButton"
+	_group_copy_button.icon = preload("res://assets/icons/copy.svg")
+	NotLightL10n.bind_tooltip(_group_copy_button, "common.duplicate")
+	_group_copy_button.pressed.connect(_board_view.duplicate_selection)
+	row.add_child(_group_copy_button)
+	_group_delete_button = Button.new()
+	_group_delete_button.theme_type_variation = &"IconButton"
+	_group_delete_button.icon = preload("res://assets/icons/trash.svg")
+	NotLightL10n.bind_tooltip(_group_delete_button, "common.delete")
+	_group_delete_button.pressed.connect(_board_view.delete_selection)
+	row.add_child(_group_delete_button)
+
+func _change_selected_group(mode: int) -> void:
+	if session == null:
+		return
+	_board_view.commit_active_editor()
+	session.execute_command(ChangeBoardGroupCommand.new(session.runtime.selection.get_selected_ids(), mode))
+	_refresh_context_toolbars()
+
+func _group_toolbar_action() -> void:
+	var ids: PackedInt64Array = session.runtime.selection.get_selected_ids()
+	var mode: int = 1 if session.runtime.groups.selected_group(ids) > 0 else (2 if ids.size() == 1 else 0)
+	_change_selected_group(mode)
+
+func _open_selected_space() -> void:
+	if session != null and session.runtime.selection.size() == 1:
+		_on_module_open_requested(session.runtime.selection.primary_id)
+
+func _open_space_rename() -> void:
+	if session == null or session.runtime.selection.size() != 1:
+		return
+	var id: int = session.runtime.selection.primary_id
+	if session.runtime.model.modules.get_module_id(id) != NotLightBoardSpaceContent.EMBEDDED_ID:
+		return
+	_space_rename_id = id
+	_space_rename_owner = session.current_board_id
+	_space_rename_dialog.open_dialog(NotLightL10n.text("spaces.rename"), NotLightL10n.text("spaces.rename_help"), session.runtime.model.modules.get_instance_title(id), NotLightL10n.text("common.save"))
+
+func _rename_space(value: String) -> void:
+	if session == null or session.current_board_id != _space_rename_owner or session.runtime.model.modules.get_module_id(_space_rename_id) != NotLightBoardSpaceContent.EMBEDDED_ID:
+		return
+	var old_title: String = session.runtime.model.modules.get_instance_title(_space_rename_id)
+	var clean: String = value.strip_edges().left(ModuleStore.MAX_TITLE_LENGTH)
+	if clean.is_empty() or clean == old_title:
+		return
+	if session.execute_command(RenameEmbeddedBoardCommand.new(_space_rename_id, old_title, clean)):
+		_refresh_context_toolbars()
+
+func _reposition_group_toolbar(allowed: bool) -> void:
+	if _group_toolbar == null or session == null:
+		return
+	var ids: PackedInt64Array = session.runtime.selection.get_selected_ids()
+	var grouped: bool = session.runtime.groups.selected_group(ids) > 0
+	var child: bool = ids.size() == 1 and session.runtime.groups.group_of(ids[0]) > 0
+	var module_id: String = session.runtime.model.modules.get_module_id(ids[0]) if ids.size() == 1 else ""
+	var space: bool = NotLightBoardSpaceContent.is_space(module_id)
+	_group_toolbar.visible = allowed and not is_instance_valid(_space_editor) and (ids.size() > 1 or child or space)
+	if not _group_toolbar.visible:
+		return
+	_group_label.text = NotLightL10n.text("spaces.group_type" if grouped or child else ("spaces.embedded" if module_id == NotLightBoardSpaceContent.EMBEDDED_ID else ("spaces.reference_type" if space else "spaces.selection")))
+	if grouped:
+		_group_label.text += " · %d" % ids.size()
+	elif module_id == NotLightBoardSpaceContent.EMBEDDED_ID and not child:
+		var title: String = session.runtime.model.modules.get_instance_title(ids[0])
+		if not title.is_empty():
+			_group_label.text = title.left(42) + ("…" if title.length() > 42 else "")
+	_group_action_button.visible = ids.size() > 1 or child
+	_group_transform_button.visible = ids.size() > 1
+	_alignment_menu.visible = ids.size() > 1 and not grouped
+	_group_action_button.text = NotLightL10n.text("spaces.ungroup" if grouped else ("spaces.detach" if child else "spaces.group"))
+	_space_open_button.visible = space
+	_space_rename_button.visible = module_id == NotLightBoardSpaceContent.EMBEDDED_ID
+	_group_copy_button.visible = grouped or space
+	_group_delete_button.visible = grouped or space
+	var desired: Vector2 = _group_toolbar.get_combined_minimum_size()
+	_group_toolbar.size = desired
+	var y: float = _text_toolbar_anchor.position.y - desired.y - 12.0 if child or (ids.size() > 1 and not grouped) else _text_toolbar_anchor.end.y + 10.0
+	if y + desired.y > size.y - 10.0:
+		y = _text_toolbar_anchor.position.y - desired.y - 10.0
+	_group_toolbar.position = Vector2(clampf(_text_toolbar_anchor.get_center().x - desired.x * 0.5, 14.0, maxf(14.0, size.x - desired.x - 14.0)), clampf(y, 10.0, maxf(10.0, size.y - desired.y - 10.0)))
+
+
+func _transform_selected_space() -> void:
+	if session == null or is_instance_valid(_space_editor):
+		return
+	_board_view.commit_active_editor()
+	var proposal: NotLightSpatialContentPlan = NotLightContentTransformations.spatial_options(session.runtime, session.runtime.selection.get_selected_ids())
+	_ensure_content_transformations()
+	_close_other_workspace(null)
+	_transform_panel.open_spatial(session, _board_view, _transform_preview, proposal)
+	_sync_spatial_input_ownership()
+
+
+func _toggle_spatial_alignment(enabled: bool) -> void:
+	_board_view.set_spatial_alignment_enabled(enabled)
+	if is_instance_valid(_space_editor):
+		_space_editor.board_view.set_spatial_alignment_enabled(enabled)
+	if settings != null:
+		settings.set_spatial_alignment_enabled(enabled)
+
+func _prepare_alignment_menu() -> void:
+	if session == null: return
+	NotLightSpatialAlignmentMenu.populate_menu(_alignment_menu, BoardSpatialAlignment.units(session.runtime, session.runtime.selection.get_selected_ids()).size())
+
+func _apply_alignment(mode: int) -> void:
+	if session == null or is_instance_valid(_space_editor): return
+	_board_view.align_selection(mode)
+	_refresh_context_toolbars()

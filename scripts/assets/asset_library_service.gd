@@ -906,26 +906,36 @@ func cleanup_migrated_library_source(source_root: String, destination_root: Stri
 		if not FileAccess.file_exists(source_catalog) or not _files_equal(source_catalog, destination_catalog):
 			return false
 
-	# Delete only Resource Library-owned entries. This keeps cleanup safe even if a
-	# historical/custom root has unrelated sibling files. The root itself is removed
-	# only when it becomes empty. Retrying after a partial delete is idempotent.
+	# Graph metadata is durable too. Verify every existing sidecar before
+	# deleting anything; a catalog proof alone does not cover these files.
+	var owned_files: Array[String] = []
+	for base_name: String in [CATALOG_FILE, ResourceRelationStore.FILE_NAME, ResourceGraphLayoutStore.FILE_NAME]:
+		for suffix: String in ["", ".bak", ".tmp"]:
+			owned_files.append(base_name + suffix)
+	for file_name: String in owned_files:
+		var source_file: String = source.path_join(file_name)
+		if FileAccess.file_exists(source_file) and not _files_equal(source_file, destination.path_join(file_name)):
+			return false
+
+	# Only delete app-owned entries; unrelated files must remain untouched.
 	for directory_name: String in ["blobs", "cache", "tmp"]:
 		var owned_directory: String = source.path_join(directory_name)
 		if DirAccess.dir_exists_absolute(owned_directory) and not _delete_directory_absolute(owned_directory):
 			return false
-	for file_name: String in [CATALOG_FILE, "%s.bak" % CATALOG_FILE, "%s.tmp" % CATALOG_FILE]:
+	for file_name: String in owned_files:
 		var owned_file: String = source.path_join(file_name)
 		if FileAccess.file_exists(owned_file) and DirAccess.remove_absolute(owned_file) != OK:
 			return false
 	if DirAccess.dir_exists_absolute(source) and _directory_is_empty_absolute(source):
-		DirAccess.remove_absolute(source)
+		if DirAccess.remove_absolute(source) != OK:
+			return false
+	for file_name: String in owned_files:
+		if FileAccess.file_exists(source.path_join(file_name)):
+			return false
 	return (
 		not DirAccess.dir_exists_absolute(source.path_join("blobs"))
 		and not DirAccess.dir_exists_absolute(source.path_join("cache"))
 		and not DirAccess.dir_exists_absolute(source.path_join("tmp"))
-		and not FileAccess.file_exists(source.path_join(CATALOG_FILE))
-		and not FileAccess.file_exists(source.path_join("%s.bak" % CATALOG_FILE))
-		and not FileAccess.file_exists(source.path_join("%s.tmp" % CATALOG_FILE))
 	)
 
 
@@ -1523,6 +1533,7 @@ func _directory_is_empty_absolute(path: String) -> bool:
 	var directory: DirAccess = DirAccess.open(path)
 	if directory == null:
 		return false
+	directory.include_hidden = true
 	directory.list_dir_begin()
 	var entry: String = directory.get_next()
 	while not entry.is_empty():

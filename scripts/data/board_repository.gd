@@ -80,6 +80,101 @@ func list_boards() -> Array[Dictionary]:
 	return result
 
 
+# Virtual folders belong to this board storage root, not to individual packages.
+# The file lives inside boards/ so verified storage migration copies it as well.
+func get_board_folders() -> Dictionary:
+	var path: String = _boards_dir.path_join("board_folders.json")
+	for candidate: String in [path, path + ".bak"]:
+		var data: Dictionary = _read_json(candidate, false)
+		if int(data.get("version", 0)) == 1 and data.get("folders") is Dictionary and data.get("membership") is Dictionary:
+			return data
+	if FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak"):
+		return {}
+	return {"version": 1, "folders": {}, "membership": {}}
+
+
+# Favorites are local workspace metadata; old folder files need no migration.
+func set_board_favorite(board_id: String, enabled: bool) -> bool:
+	var data: Dictionary = get_board_folders()
+	if data.is_empty() or not contains_board(board_id):
+		return false
+	var raw_favorites: Variant = data.get("favorites", {})
+	var favorites: Dictionary = raw_favorites as Dictionary if raw_favorites is Dictionary else {}
+	if enabled:
+		favorites[board_id] = true
+	else:
+		favorites.erase(board_id)
+	data["favorites"] = favorites
+	return _save_board_folders(data)
+
+
+func create_board_folder(folder_name: String) -> String:
+	var data: Dictionary = get_board_folders()
+	if data.is_empty():
+		return ""
+	var folders: Dictionary = data["folders"]
+	var clean: String = folder_name.strip_edges().left(120)
+	if not _folder_name_available(folders, clean, ""):
+		return ""
+	var id: String = _make_transaction_id()
+	folders[id] = clean
+	return id if _save_board_folders(data) else ""
+
+
+func rename_board_folder(id: String, folder_name: String) -> bool:
+	var data: Dictionary = get_board_folders()
+	if data.is_empty():
+		return false
+	var folders: Dictionary = data["folders"]
+	var clean: String = folder_name.strip_edges().left(120)
+	if not folders.has(id) or not _folder_name_available(folders, clean, id):
+		return false
+	folders[id] = clean
+	return _save_board_folders(data)
+
+
+func delete_board_folder(id: String) -> bool:
+	var data: Dictionary = get_board_folders()
+	if data.is_empty():
+		return false
+	var folders: Dictionary = data["folders"]
+	if not folders.erase(id):
+		return false
+	var membership: Dictionary = data["membership"]
+	for board_id: Variant in membership.keys():
+		if str(membership[board_id]) == id:
+			membership.erase(board_id)
+	return _save_board_folders(data)
+
+
+func move_board_to_folder(board_id: String, folder_id: String) -> bool:
+	var data: Dictionary = get_board_folders()
+	if data.is_empty() or not contains_board(board_id):
+		return false
+	var folders: Dictionary = data["folders"]
+	if not folder_id.is_empty() and not folders.has(folder_id):
+		return false
+	var membership: Dictionary = data["membership"]
+	if folder_id.is_empty():
+		membership.erase(board_id)
+	else:
+		membership[board_id] = folder_id
+	return _save_board_folders(data)
+
+
+func _folder_name_available(folders: Dictionary, clean: String, except_id: String) -> bool:
+	if clean.is_empty():
+		return false
+	for id: Variant in folders:
+		if str(id) != except_id and str(folders[id]).nocasecmp_to(clean) == 0:
+			return false
+	return true
+
+
+func _save_board_folders(data: Dictionary) -> bool:
+	return _write_json_atomic(_boards_dir.path_join("board_folders.json"), data)
+
+
 func list_boards_using_module(module_id: String) -> Array[Dictionary]:
 	var clean_module_id: String = module_id.strip_edges().to_lower()
 	if not ModuleManifest.is_valid_module_id(clean_module_id):
@@ -287,6 +382,15 @@ func delete_board(board_id: String) -> bool:
 		return false
 	if not _remove_index_metadata(safe_id):
 		return false
+	var folder_data: Dictionary = get_board_folders()
+	if not folder_data.is_empty():
+		var membership: Dictionary = folder_data["membership"]
+		var changed: bool = membership.erase(safe_id)
+		if folder_data.get("favorites") is Dictionary:
+			var favorites: Dictionary = folder_data["favorites"]
+			changed = favorites.erase(safe_id) or changed
+		if changed:
+			_save_board_folders(folder_data)
 	boards_changed.emit()
 	board_deleted.emit(safe_id)
 	return true

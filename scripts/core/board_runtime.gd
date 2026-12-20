@@ -6,6 +6,9 @@ signal runtime_changed
 
 var model: BoardModel = BoardModel.new()
 var spatial_index: ChunkSpatialIndex = ChunkSpatialIndex.new()
+var board_id: String = ""
+var is_embedded: bool = false
+var groups: BoardGroupStore = BoardGroupStore.new()
 var selection: BoardSelectionState = BoardSelectionState.new()
 var hit_test: BoardHitTestSystem = BoardHitTestSystem.new()
 var tools: BoardToolController = BoardToolController.new()
@@ -29,6 +32,7 @@ func _init() -> void:
 
 func load_document(document: Dictionary, stroke_payload: PackedByteArray = PackedByteArray()) -> void:
 	selection.clear()
+	groups.clear()
 	_pending_spatial_updates.clear()
 	_pending_connector_bounds.clear()
 	commands.clear()
@@ -52,6 +56,7 @@ func load_document(document: Dictionary, stroke_payload: PackedByteArray = Packe
 	_remove_orphan_audio_records()
 	_remove_orphan_stroke_records()
 	_remove_orphan_connector_records()
+	groups.deserialize((document.get("feature_data", {}) as Dictionary).get("object_groups", []), model)
 	_normalize_text_bounds()
 	refresh_all_connector_bounds()
 	_pending_spatial_updates.clear()
@@ -74,6 +79,9 @@ func write_document(document: Dictionary) -> Dictionary:
 	for key: Variant in serialized_content.keys():
 		content[str(key)] = (serialized_content[key] as Array).duplicate(true)
 	result["content"] = content
+	var features: Dictionary = result.get("feature_data", {}) as Dictionary
+	features["object_groups"] = groups.serialize()
+	result["feature_data"] = features
 	return result
 
 
@@ -276,6 +284,7 @@ func _on_entity_removed(entity_id: int, _type_id: StringName) -> void:
 	_pending_spatial_updates.erase(entity_id)
 	_pending_connector_bounds.erase(entity_id)
 	spatial_index.remove(entity_id)
+	groups.set_member(entity_id, 0)
 	selection.remove(entity_id)
 	_queue_runtime_changed()
 

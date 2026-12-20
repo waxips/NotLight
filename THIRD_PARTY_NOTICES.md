@@ -165,36 +165,22 @@ kept private and is intentionally excluded from the public bootstrap ZIP.
 - Catalog: `localization/ambient/phrases.json`
 - License text: `THIRD_PARTY_LICENSES/CC0-1.0.txt`
 
-## Music — Kevin MacLeod (CC BY 4.0)
-
-The following two works are redistributed under the Creative Commons Attribution 4.0 International license. License legal code: `THIRD_PARTY_LICENSES/CC-BY-4.0.txt` and https://creativecommons.org/licenses/by/4.0/
-
-### Hypnothis
-
-- **Title:** Hypnothis
-- **Creator:** Kevin MacLeod
-- **Source:** https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100634
-- **ISRC:** USUAN1100634
-- **License:** CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
-- **File in NotLight:** `assets/audio/background/Hypnothis.mp3`
-- **Changes:** no intentional creative modification is documented by the project; if a future release trims, normalizes, loops, remixes or otherwise modifies the work, this line must be updated to describe the change.
-
-Suggested attribution: “Hypnothis” by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0.
-
-### Night Cave
-
-- **Title:** Night Cave
-- **Creator:** Kevin MacLeod
-- **Source:** https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100446
-- **ISRC:** USUAN1100446
-- **License:** CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
-- **File in NotLight:** `assets/audio/background/Night_20Cave.mp3`
-- **Changes:** no intentional creative modification is documented by the project; if a future release trims, normalizes, loops, remixes or otherwise modifies the work, this line must be updated to describe the change.
-
-Suggested attribution: “Night Cave” by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0.
-
-
 ## Optional handwritten-math runtime
 
-The experimental Handwritten Open LaTeX adapter can invoke a **user-selected local Seshat runtime**. Seshat is not bundled in this source archive or in NotLight durable data. The application itself performs no runtime download; the separately invoked `INSTALL_SESHAT_WINDOWS.bat` / `tools/seshat/install_windows.ps1` helper can explicitly download pinned upstream Seshat source and official Boost 1.54.0 headers, verify the Boost archive SHA-256, and build a local Windows runtime on the user's machine. The NotLight Windows build profile intentionally supports only the SCGINK input path used by `InkExpression`: the temporary build source removes Seshat's unused InkML/Xerces input adapter, so Xerces is not linked or shipped. Recognition/model/RNNLIB/grammar code remains Seshat. Boost headers are temporary build inputs and are not copied into the installed runtime. Upstream: <https://github.com/falvaro/seshat>. Seshat is licensed under GNU GPL v3; a copy is retained at `THIRD_PARTY_LICENSES/Seshat-GPLv3.txt`.
+The experimental Handwritten Open LaTeX adapter can invoke a **user-selected local Seshat runtime**. Seshat is not bundled in this source archive or in NotLight durable data. The recognition code performs no runtime download; the public `START_NOTLIGHT.bat` automatically invokes `tools/seshat/ensure_windows.ps1` (also available for source development), which can download pinned upstream Seshat source and official Boost 1.54.0 headers, verify the Boost archive SHA-256, and build a local Windows runtime on the user's machine. The NotLight Windows build profile intentionally supports only the SCGINK input path used by `InkExpression`: the temporary build source removes Seshat's unused InkML/Xerces input adapter, so Xerces is not linked or shipped. Recognition/model/RNNLIB/grammar code remains Seshat. Boost headers are temporary build inputs and are not copied into the installed runtime. Upstream: <https://github.com/falvaro/seshat>. Seshat is licensed under GNU GPL v3; a copy is retained at `THIRD_PARTY_LICENSES/Seshat-GPLv3.txt`.
 
+
+
+## Release bootstrap / dependency inventory supplement (0.3 RC1)
+
+The public ZIP contains the NotLight application, Godot export runtime, qpdf, MiTeX and project artwork. It does not include the downloaded FFmpeg/EIRTeam, Poppler, Typst executable, Python/Paddle/model or Python Compute runtime payloads. Do not redistribute an already-provisioned user directory as the public bootstrap ZIP.
+
+- CPython 3.10.11 and 3.13.15: Python Software Foundation license; exact distribution license files remain in the upstream local runtime archives. See https://docs.python.org/3/license.html and the respective source information files. The project does not ship those interpreters.
+- SymPy 1.14.0 and mpmath 1.3.0: exact version license texts retained in `THIRD_PARTY_LICENSES/SymPy-BSD-3-Clause.txt` and `THIRD_PARTY_LICENSES/mpmath-BSD-3-Clause.txt`.
+- pip 25.3 is a first-run OCR installer input (MIT, https://github.com/pypa/pip); its wheel is downloaded and hash-checked, not shipped in the public ZIP.
+- The OCR dependency set is listed in `tools/paddle_formula/windows/FORMULA_RUNTIME_LOCK.txt`; the actual installed versions are captured in `installed-packages.txt`. Wheel metadata and license files are retained in the private runtime. The version lock is not a full hash lock for every transitive wheel; the public ZIP contains no installed wheels. Model weights are separately hash-checked.
+- Optional Seshat source build inputs: MSYS2 (https://www.msys2.org/, individual package licenses), Boost 1.54.0 (BSL-1.0, https://www.boost.org/LICENSE_1_0.txt). Neither toolchain nor installed Seshat binary is shipped. They are used by the automatic first-run source-build installer.
+- Microsoft Visual C++ Redistributable x64 is a system prerequisite if not already present; the public package does not redistribute it. Official download: https://aka.ms/vc14/vc_redist.x64.exe .
+- External AI services / user-supplied modules are not bundled model weights or project dependencies; their independent terms and licenses apply.
+
+The inventory is a technical release checklist, not a legal certification. Re-audit exact bundled binaries, upstream notices and corresponding source obligations before changing from bootstrap distribution to direct redistribution.

@@ -63,6 +63,7 @@ func open_board(board_id: String) -> bool:
 		_set_state(SaveState.ERROR, repository.get_last_error())
 		return false
 	current_board_id = board_id
+	runtime.board_id = board_id
 	metadata = (loaded.get("metadata", {}) as Dictionary).duplicate(true)
 	document = BoardDocumentSchema.normalize(loaded.get("document", {}) as Dictionary)
 	var stroke_payload: PackedByteArray = PackedByteArray()
@@ -91,6 +92,7 @@ func close_board(save_changes: bool = true) -> bool:
 		if not save_now_sync():
 			return false
 	current_board_id = ""
+	runtime.board_id = ""
 	metadata.clear()
 	document.clear()
 	runtime.load_document(BoardDocumentSchema.make_empty())

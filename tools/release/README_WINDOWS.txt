@@ -5,13 +5,19 @@ QUICK START
 1. Extract the ENTIRE ZIP into a normal folder (for example, Documents\NotLight).
 2. Double-click START_NOTLIGHT.bat.
 3. On the first launch, an Internet connection is required. The starter downloads
-   the pinned media/PDF/Formula-OCR components directly from their upstream providers
-   and verifies the downloads before installing them. Formula OCR receives its own
+   the pinned media/PDF/formula rendering/Math Compute components directly from their upstream providers
+   and verifies the downloads before installing them. Math Compute receives its own
    application-local CPython runtime; the user does not install Python or modify PATH.
 4. When setup finishes, NotLight starts automatically.
 5. Later, use START_NOTLIGHT.bat again. Already-installed dependencies are reused.
 
 IMPORTANT
+- Allow about 1–2 GB (estimate) of free disk space for base dependencies and temporary downloads. Optional recognition requires additional space.
+- If qpdf cannot start because the Microsoft Visual C++ x64 runtime is missing,
+  install the official redistributable: https://aka.ms/vc14/vc_redist.x64.exe
+  and run START_NOTLIGHT.bat again. No system Python or Godot is required.
+- The base setup pins core archives and verifies recorded hashes. Optional OCR pip
+  dependencies are not individually hash-locked. Optional Seshat uses a temporary MSYS2 toolchain.
 - Do not run NotLight directly from inside the ZIP.
 - Do not copy only NotLight.exe. Keep the whole extracted folder together.
 - The first-run dependency download is intentional. NotLight's public ZIP does not
@@ -46,8 +52,8 @@ NOTLIGHT ДЛЯ WINDOWS — БЫСТРЫЙ ЗАПУСК
 1. Полностью распакуйте ZIP в обычную папку, например Документы\NotLight.
 2. Дважды нажмите START_NOTLIGHT.bat.
 3. При первом запуске нужен интернет. Скрипт сам скачает закреплённые компоненты
-   для видео, PDF и Formula OCR напрямую у их поставщиков и проверит загрузки перед
-   установкой. Для OCR скрипт сам создаст локальный Python runtime внутри папки NotLight;
+   для видео, PDF, Math Compute и отображения формул напрямую у их поставщиков и проверит загрузки перед
+   установкой. Для Math Compute скрипт сам создаст локальный Python runtime внутри папки NotLight;
    вручную устанавливать Python или менять PATH не нужно.
 4. После настройки NotLight запустится автоматически.
 5. В дальнейшем запускайте тот же START_NOTLIGHT.bat — повторно скачивать уже
@@ -65,3 +71,11 @@ https://github.com/waxips/NotLight/issues
 
 Исходный код: https://github.com/waxips/NotLight
 Новости проекта: https://t.me/notlight_official
+
+Для первого запуска рекомендуется около 1–2 ГБ (точный размер зависит от компонентов) свободного места. Если qpdf не запускается
+из-за отсутствия Microsoft Visual C++ x64, установите официальный пакет:
+https://aka.ms/vc14/vc_redist.x64.exe
+Godot и системный Python не требуются. Seshat и Formula OCR устанавливаются отдельно в настройках.
+
+Optional recognition: Settings > Additional features. Install/remove each independently.
+Распознавание: Настройки > Дополнительные возможности. Установка и удаление отдельно.

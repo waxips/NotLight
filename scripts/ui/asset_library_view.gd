@@ -51,6 +51,7 @@ var _folder_panel: PanelContainer
 var _empty_panel: PanelContainer
 var _empty_title: Label
 var _empty_description: Label
+var _empty_action: Button
 var _import_dialog: FileDialog
 var _import_preflight_dialog: AssetImportPreflightDialog
 var _active_preflight_request_id: String = ""
@@ -86,6 +87,7 @@ var _card_materialization_total: int = 0
 
 const FULL_PAGE_SIZE: int = 120
 const COMPACT_PAGE_SIZE: int = 48
+const COMPACT_VIEW_KEYS: Array[String] = ["feed.open", "spatial_library.open", "resource_graph.open", "notes.graph.open"]
 const FULL_FOLDER_WIDTH: float = 216.0
 const FULL_INSPECTOR_WIDTH: float = 348.0
 const FULL_INSPECTOR_MIN_WIDTH: float = 300.0
@@ -280,6 +282,22 @@ func action_reset_filters() -> bool:
 	return true
 
 
+func _on_empty_action() -> void:
+	if library == null:
+		return
+	if int(library.get_storage_stats(false).get("asset_count", 0)) == 0:
+		open_import_dialog()
+		return
+	_search_edit.text = ""
+	if _search_debounce != null:
+		_search_debounce.stop()
+	_tag_filter.select(0)
+	_selected_folder_id = AssetLibraryService.FOLDER_ANY
+	_kind_filter.select(_find_option_metadata(_kind_filter, AssetKinds.ANY))
+	_usage_filter.select(_find_option_metadata(_usage_filter, AssetLibraryService.USAGE_ALL))
+	_refresh_folders()
+
+
 func _find_option_metadata(option: OptionButton, value: int) -> int:
 	if option == null:
 		return -1
@@ -362,7 +380,7 @@ func _on_settings_changed(snapshot: Dictionary) -> void:
 func _build_ui() -> void:
 	var root: VBoxContainer = VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root.add_theme_constant_override("separation", 12)
+	root.add_theme_constant_override("separation", 8 if compact_mode else 12)
 	add_child(root)
 
 	_build_header(root)
@@ -384,8 +402,7 @@ func _build_ui() -> void:
 
 func _build_header(parent: VBoxContainer) -> void:
 	if compact_mode:
-		# The board drawer is intentionally narrow. Keep title/close and import on
-		# separate rows so localized labels never escape past the viewport edge.
+		# One compact header and a secondary navigation menu; prioritize resources.
 		var title_row: HBoxContainer = HBoxContainer.new()
 		title_row.add_theme_constant_override("separation", 8)
 		parent.add_child(title_row)
@@ -410,35 +427,31 @@ func _build_header(parent: VBoxContainer) -> void:
 		close_button.custom_minimum_size = Vector2(38.0, 38.0)
 		close_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		close_button.pressed.connect(func() -> void: request_close.emit())
-		title_row.add_child(close_button)
 
 		var import_button: Button = Button.new()
+		import_button.icon = preload("res://assets/icons/import.svg")
 		NotLightL10n.bind_text(import_button, "library.import_short")
-		import_button.icon = load("res://assets/icons/import.svg") as Texture2D
 		NotLightL10n.bind_tooltip(import_button, "library.import_help")
 		import_button.theme_type_variation = "PrimaryButton"
-		import_button.custom_minimum_size = Vector2(0.0, 40.0)
-		import_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		import_button.custom_minimum_size = Vector2(38.0, 38.0)
+		import_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		import_button.pressed.connect(_open_import_dialog)
-		parent.add_child(import_button)
-		var feed_button: Button = _make_feed_button()
-		feed_button.custom_minimum_size = Vector2(0.0, 38.0)
-		parent.add_child(feed_button)
-		var spatial_button: Button = _make_spatial_button()
-		spatial_button.custom_minimum_size = Vector2(0.0, 38.0)
-		parent.add_child(spatial_button)
-		var resource_graph_button: Button = Button.new()
-		NotLightL10n.bind_text(resource_graph_button, "resource_graph.open")
-		resource_graph_button.theme_type_variation = "GhostButton"
-		resource_graph_button.custom_minimum_size = Vector2(0.0, 38.0)
-		resource_graph_button.pressed.connect(func() -> void: resource_graph_requested.emit())
-		parent.add_child(resource_graph_button)
-		var graph_button: Button = Button.new()
-		NotLightL10n.bind_text(graph_button, "notes.graph.open")
-		graph_button.theme_type_variation = "GhostButton"
-		graph_button.custom_minimum_size = Vector2(0.0, 38.0)
-		graph_button.pressed.connect(func() -> void: notes_graph_requested.emit())
-		parent.add_child(graph_button)
+		title_row.add_child(import_button)
+		var views: MenuButton = MenuButton.new()
+		views.name = "CompactViewsMenu"
+		views.icon = preload("res://assets/icons/dots.svg")
+		NotLightL10n.bind_text(views, "transform.library_views")
+		views.theme_type_variation = "IconButton"
+		views.custom_minimum_size = Vector2(38.0, 38.0)
+		NotLightL10n.bind_tooltip(views, "transform.library_views")
+		var menu: PopupMenu = views.get_popup()
+		for index: int in range(COMPACT_VIEW_KEYS.size()):
+			menu.add_item(NotLightL10n.text(COMPACT_VIEW_KEYS[index]), index)
+		menu.id_pressed.connect(_on_compact_view_selected)
+		# Keep menu labels current without rebuilding cards.
+		menu.about_to_popup.connect(_refresh_compact_view_labels.bind(menu))
+		title_row.add_child(views)
+		title_row.add_child(close_button)
 		return
 
 	var row: HBoxContainer = HBoxContainer.new()
@@ -495,6 +508,25 @@ func _build_header(parent: VBoxContainer) -> void:
 	row.add_child(_exchange_button)
 
 
+func _on_compact_view_selected(action_id: int) -> void:
+	# A named handler avoids the Godot 4.4.1 parser failure at the final
+	# match branch of a multiline inline signal callback.
+	match action_id:
+		0:
+			feed_requested.emit()
+		1:
+			spatial_requested.emit()
+		2:
+			resource_graph_requested.emit()
+		3:
+			notes_graph_requested.emit()
+
+
+func _refresh_compact_view_labels(menu: PopupMenu) -> void:
+	for index: int in range(COMPACT_VIEW_KEYS.size()):
+		menu.set_item_text(index, NotLightL10n.text(COMPACT_VIEW_KEYS[index]))
+
+
 func _make_feed_button() -> Button:
 	var button: Button = Button.new()
 	NotLightL10n.bind_text(button, "feed.open")
@@ -518,32 +550,35 @@ func _make_spatial_button() -> Button:
 func _build_filters(parent: VBoxContainer) -> void:
 	if compact_mode:
 		var compact_stack: VBoxContainer = VBoxContainer.new()
-		compact_stack.add_theme_constant_override("separation", 8)
+		compact_stack.add_theme_constant_override("separation", 6)
 		parent.add_child(compact_stack)
 		_search_edit = _make_search_edit()
-		_search_edit.custom_minimum_size = Vector2(0.0, 42.0)
+		_search_edit.custom_minimum_size = Vector2(0.0, 34.0)
 		compact_stack.add_child(_search_edit)
 		var compact_row: HBoxContainer = HBoxContainer.new()
 		compact_row.clip_contents = true
 		compact_row.add_theme_constant_override("separation", 7)
 		compact_stack.add_child(compact_row)
 		_kind_filter = _make_kind_filter()
+		_kind_filter.fit_to_longest_item = false
 		_kind_filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_kind_filter.custom_minimum_size = Vector2(0.0, 42.0)
+		_kind_filter.custom_minimum_size = Vector2(0.0, 34.0)
 		compact_row.add_child(_kind_filter)
 		_usage_filter = _make_usage_filter()
+		_usage_filter.fit_to_longest_item = false
 		_usage_filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_usage_filter.custom_minimum_size = Vector2(0.0, 42.0)
+		_usage_filter.custom_minimum_size = Vector2(0.0, 34.0)
 		compact_row.add_child(_usage_filter)
 		var folder_button: Button = Button.new()
 		folder_button.icon = load("res://assets/icons/folder.svg") as Texture2D
 		NotLightL10n.bind_tooltip(folder_button, "library.folder.switch")
 		folder_button.theme_type_variation = "IconButton"
-		folder_button.custom_minimum_size = Vector2(42.0, 42.0)
+		folder_button.custom_minimum_size = Vector2(34.0, 34.0)
 		folder_button.pressed.connect(_cycle_compact_folder)
 		compact_row.add_child(folder_button)
 		_tag_filter = _make_tag_filter()
-		_tag_filter.custom_minimum_size = Vector2(0.0, 42.0)
+		_tag_filter.fit_to_longest_item = false
+		_tag_filter.custom_minimum_size = Vector2(0.0, 34.0)
 		_tag_filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		compact_stack.add_child(_tag_filter)
 		return
@@ -784,6 +819,11 @@ func _build_asset_area(parent: HBoxContainer) -> void:
 	_empty_description.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	empty.add_child(_empty_description)
+	_empty_action = Button.new()
+	_empty_action.theme_type_variation = &"PrimaryButton"
+	_empty_action.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_empty_action.pressed.connect(_on_empty_action)
+	empty.add_child(_empty_action)
 
 
 func _build_bulk_bar(parent: VBoxContainer) -> void:
@@ -1028,9 +1068,11 @@ func _refresh() -> void:
 		if all_count == 0:
 			NotLightL10n.bind_text(_empty_title, "library.empty_title")
 			NotLightL10n.bind_text(_empty_description, "library.empty_uuid_help")
+			NotLightL10n.bind_text(_empty_action, "hub.empty.import_resources")
 		else:
 			NotLightL10n.bind_text(_empty_title, "common.nothing_found")
 			NotLightL10n.bind_text(_empty_description, "library.search_empty")
+			NotLightL10n.bind_text(_empty_action, "hub.filters.clear")
 	else:
 		# Materialize only a small first slice synchronously so switching to the
 		# Library paints immediately. Remaining cards are spread over process frames;
@@ -1084,6 +1126,8 @@ func _materialize_asset_card(record: Dictionary) -> void:
 	_grid.add_child(card)
 	card.configure(record, not compact_mode, compact_mode, image_cache, video_media, audio_media, pdf_media, pdf_optimizer, not compact_mode)
 	if compact_mode:
+		card.custom_minimum_size.x = 208.0
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.mouse_entered.connect(func() -> void: select_interaction_asset(card.asset_id))
 		card.focus_entered.connect(func() -> void: select_interaction_asset(card.asset_id))
 	var bulk_selected: bool = _selected_asset_ids.has(card.asset_id)
@@ -1845,7 +1889,8 @@ func _update_grid_columns() -> void:
 	if _grid == null:
 		return
 	if compact_mode:
-		_grid.columns = 1
+		var available: float = _asset_host.size.x - 26.0 if _asset_host != null else size.x - 26.0
+		_grid.columns = 2 if available >= 428.0 else 1
 		return
 	_update_full_library_layout()
 	if _asset_host == null or not _asset_host.visible:

@@ -7,6 +7,7 @@ signal close_requested
 
 var registry: ModuleRegistry
 var _search_edit: LineEdit
+var _builtin_menu: PopupMenu
 var _summary_label: Label
 var _list: VBoxContainer
 var _empty: Label
@@ -147,7 +148,7 @@ func _build_ui() -> void:
 	margin.add_theme_constant_override("margin_bottom", 16)
 	add_child(margin)
 	var root: VBoxContainer = VBoxContainer.new()
-	root.add_theme_constant_override("separation", 12)
+	root.add_theme_constant_override("separation", 8)
 	margin.add_child(root)
 
 	var header: HBoxContainer = HBoxContainer.new()
@@ -163,6 +164,7 @@ func _build_ui() -> void:
 	var title: Label = Label.new()
 	NotLightL10n.bind_text(title, "modules.picker.title")
 	title.theme_type_variation = "SectionLabel"
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_row.add_child(title)
 	var beta: Label = Label.new()
@@ -185,7 +187,18 @@ func _build_ui() -> void:
 	NotLightL10n.bind_text(hint, "modules.picker.hint")
 	hint.theme_type_variation = "BodyMutedLabel"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.theme_type_variation = "CaptionLabel"
 	root.add_child(hint)
+
+	var builtin: MenuButton = MenuButton.new()
+	builtin.theme_type_variation = &"Button"
+	builtin.custom_minimum_size.y = 36
+	builtin.icon = preload("res://assets/icons/plus.svg")
+	NotLightL10n.bind_text(builtin, "visual.native_create")
+	root.add_child(builtin)
+	_builtin_menu = builtin.get_popup()
+	_builtin_menu.id_pressed.connect(_on_builtin_selected)
+	_refresh_builtin_menu()
 
 	_search_edit = LineEdit.new()
 	NotLightL10n.bind_placeholder_text(_search_edit, "modules.picker.search")
@@ -257,8 +270,26 @@ func _refresh() -> void:
 	_refresh_card_selection()
 
 
+func _on_builtin_selected(id: int) -> void:
+	var ids: Array[String] = [NotLightRichContent.DOCUMENT_ID, NotLightRichContent.TABLE_ID, NotLightVisualObjects.GRAPH_ID, NotLightVisualObjects.GEOMETRY_ID, NotLightVisualObjects.CHART_ID, NotLightVisualObjects.TIMELINE_ID, NotLightVisualObjects.STEREOMETRY_ID, NotLightVisualObjects.CHESS_ID]
+	if id >= 0 and id < ids.size(): module_create_requested.emit(ids[id])
+
+func _refresh_builtin_menu() -> void:
+	if _builtin_menu == null: return
+	_builtin_menu.clear()
+	_builtin_menu.add_icon_item(preload("res://assets/icons/note.svg"), NotLightL10n.text("rich.create_document"), 0)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/pages.svg"), NotLightL10n.text("rich.create_table"), 1)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/function_graph.svg"), NotLightL10n.text("visual.graph"), 2)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/shape_triangle.svg"), NotLightL10n.text("geometry.title"), 3)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/chart.svg"), NotLightL10n.text("chart.title"), 4)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/timeline.svg"), NotLightL10n.text("timeline.title"), 5)
+
+	_builtin_menu.add_icon_item(preload("res://assets/icons/stereometry.svg"), NotLightL10n.text("stereo.title"), 6)
+	_builtin_menu.add_icon_item(preload("res://assets/icons/chess.svg"), NotLightL10n.text("chess.title"), 7)
+
 func _on_locale_changed(_locale: String) -> void:
 	NotLightL10n.refresh_tree(self)
+	_refresh_builtin_menu()
 	_refresh()
 
 

@@ -39,8 +39,11 @@ REQUIRED_LICENSES = (
     "THIRD_PARTY_LICENSES/Typst-Apache-2.0.txt",
     "THIRD_PARTY_LICENSES/Typst-NOTICE.txt",
     "THIRD_PARTY_LICENSES/MiTeX-Apache-2.0.txt",
-    "THIRD_PARTY_LICENSES/CC-BY-4.0.txt",
     "THIRD_PARTY_LICENSES/CC0-1.0.txt",
+    "THIRD_PARTY_LICENSES/SymPy-BSD-3-Clause.txt",
+    "THIRD_PARTY_LICENSES/mpmath-BSD-3-Clause.txt",
+    "THIRD_PARTY_LICENSES/Paddle-Apache-2.0.txt",
+    "THIRD_PARTY_LICENSES/Seshat-GPLv3.txt",
 )
 FORBIDDEN_DIR_NAMES = {".godot", ".pytest_cache", "__pycache__", "dist", "build_wow"}
 FORBIDDEN_MEDIA_FRAGMENTS = ("narvent", "metamorphosis", "babydoll")

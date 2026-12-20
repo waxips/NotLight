@@ -43,4 +43,4 @@ Legacy settings are migrated by `AppSettingsStore` so newer selection fields can
 
 `.godot/` is generated editor/import cache and is never source-release material. A clean source archive must omit it entirely. The release compliance validator also rejects undocumented audio files and known unwanted media names.
 
-The two background tracks currently approved for redistribution are documented in `assets/audio/background/README_RU.txt` and `THIRD_PARTY_NOTICES.md`; their exact local hashes are recorded in `THIRD_PARTY_COMPONENTS.json`.
+The official release ships no bundled background tracks. Users may select their own Library audio. A saved explicit bundled path that no longer exists is cleared; background playback is disabled unless a Library selection is present.

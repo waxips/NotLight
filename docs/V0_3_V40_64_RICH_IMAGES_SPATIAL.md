@@ -1,0 +1,21 @@
+# NotLight 0.3 — v40_64: Rich Images & Spatial Transformations
+
+Base: v40_63 Embedded Board Polish. Developer preview; Godot 4.4.1 required.
+
+## Rich images
+
+- Select a cell in a native table, open Image, search the existing resource library and add a resource; alternatively use Paste image or Ctrl+V in the focused cell editor with an image clipboard. Apply to commit. Existing text/formulas remain in the cell. Remove images removes only image references. The import itself adds the resource to the common library; cancelling a table edit does not delete the imported resource.
+- Source form: `![image](notlight://asset/RESOURCE_ID)`. IDs are restricted to ASCII letters, numbers, underscores, and hyphens, 1–80 characters. No path, URL download, or binary payload is stored in the markup. Code spans and code fences remain opaque. The same renderer can draw local image references in compound documents; the image picker is table-only in this release. Plain-text conversion retains source tokens.
+- Source and store references participate in resource accounting and portable package ID remapping, including rich objects inside an embedded board. Missing resources show a placeholder. No image blobs duplicated per table. Rendering currently uses fixed contained boxes (up to 240 × 170 logical units) and shared 256px thumbnail textures, with at most 24 distinct image textures per rich layout. More references can be retained (up to the store limit of 128) but may be placeholders. Column resizing remains available; no custom crop/size controls or drag-and-drop in this iteration. No video, audio, PDF, or module embeds inside cells.
+
+## Spatial transformations
+
+- Select at least two supported objects (a group or complete multi-selection). Click the new contextual action with the pages icon, “Into an embedded board”. The common Content Transformations panel opens with a temporary local viewport preview. Navigate the parent board while previewing; confirm or cancel.
+- Copy is the safe default. Replace is available only if every selected group is complete, no selected object/internal connector is locked, and no connector crosses the selection boundary. Copy retains the original objects and all their external links; only internal links appear in the child. Unsupported types reject the proposal instead of being silently dropped. The child uses native entity snapshots; relative positions, rotations, z-order, properties, group IDs and internal connection routes are retained in its own ID namespace. No AI or network request; global object clipboard is not touched.
+- At most 512 snapshots including connectors, with the inherited embedded state/asset/stroke budgets. Proposals are checked against the source before applying. Placement searches nearby free areas. The history entry creates the child before removing originals and rolls back on deletion failure. Undo restores originals and selection; redo checks source and space again. Passive thumbnail uses the preview viewport when available; asynchronous media and math may not have finished loading at the instant of confirmation. Headless thumbnail generation falls back to no thumbnail.
+- No promotion of embedded boards into independent boards. No recursive embedded boards, board references, third-party modules or new note migration. No reverse decomposition implemented here.
+
+## Verification
+
+- Python suite, project validator, localization and release hygiene run in the development environment. The Godot runtime is not installed there; parser/runtime and visual checks must be run on Godot 4.4.1. `tools/rich_image_spatial_smoke_test.gd` is added to the checked Windows build script, covering mixed image/math layout, code opacity, resource accounting/remap, copy/replace, inner group/connector preservation, undo/redo and external link rejection.
+- Suggested manual checks: add a library image and paste a screenshot in different cells; mix images with math and text; resize; save/reopen; test an embedded table and portable package; select a group of text, formulas, table, media and routed arrows; preview copy and replace, pan/zoom, cancel, undo/redo. Test a crossing connector, locked object, partial group and prohibited module. Observe formula/media loading and FPS at various zoom levels.

@@ -380,7 +380,7 @@ func _on_runtime_directory_selected(path: String) -> void:
 
 func _recognize() -> bool:
 	if _recognition_service == null or not _recognition_service.is_runtime_available():
-		_open_folder_dialog()
+		error_requested.emit(NotLightL10n.text("optional.need_seshat"))
 		return false
 	if _canvas == null or _canvas.is_empty() or not _request_id.is_empty():
 		return false
@@ -542,7 +542,7 @@ func _refresh_runtime_state() -> void:
 		_runtime_status.text = NotLightL10n.text("handwriting.seshat_auto_ready")
 		_runtime_status.tooltip_text = _recognition_service.runtime_root()
 	else:
-		_runtime_status.text = NotLightL10n.text("handwriting.seshat_missing")
+		_runtime_status.text = NotLightL10n.text("optional.need_seshat")
 		_runtime_status.tooltip_text = ""
 	_refresh_actions()
 

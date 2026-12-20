@@ -23,7 +23,7 @@ var _guard: bool = false
 
 func _ready() -> void:
 	theme_type_variation = "ContextToolbarPanel"
-	z_index = 440
+	z_index = 220
 	visible = false
 	_build_ui()
 
@@ -82,9 +82,8 @@ func _build_ui() -> void:
 	var root: VBoxContainer = VBoxContainer.new()
 	root.add_theme_constant_override("separation", 6)
 	add_child(root)
-	var row: HFlowContainer = HFlowContainer.new()
-	row.add_theme_constant_override("h_separation", 6)
-	row.add_theme_constant_override("v_separation", 6)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
 	root.add_child(row)
 
 	_style_label = Label.new()
@@ -119,13 +118,15 @@ func _build_ui() -> void:
 	row.add_child(_color_button)
 
 	var duplicate_button: Button = Button.new()
-	NotLightL10n.bind_text(duplicate_button, "stroke.context.duplicate")
-	duplicate_button.theme_type_variation = "GhostButton"
+	NotLightL10n.bind_tooltip(duplicate_button, "stroke.context.duplicate")
+	duplicate_button.icon = preload("res://assets/icons/copy.svg")
+	duplicate_button.theme_type_variation = "IconButton"
 	duplicate_button.pressed.connect(func() -> void: duplicate_requested.emit())
 	row.add_child(duplicate_button)
 	var delete_button: Button = Button.new()
-	NotLightL10n.bind_text(delete_button, "stroke.context.delete")
-	delete_button.theme_type_variation = "GhostDangerButton"
+	NotLightL10n.bind_tooltip(delete_button, "stroke.context.delete")
+	delete_button.icon = preload("res://assets/icons/trash.svg")
+	delete_button.theme_type_variation = "IconButton"
 	delete_button.pressed.connect(func() -> void: delete_requested.emit())
 	row.add_child(delete_button)
 

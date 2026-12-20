@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$env:NOTLIGHT_LOCAL_BUILD = "0"
 Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -17,9 +18,20 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 }
 
 $BuildDir = (Resolve-Path $BuildDir).Path
+if (Test-Path -LiteralPath (Join-Path $BuildDir '.notlight-local-poppler')) { throw 'This build used unpinned local Poppler. Run BUILD_WINDOWS.bat -PinnedDependencies before public packaging.' }
+$buildInfoPath = Join-Path $BuildDir 'NOTLIGHT_BUILD_INFO.json'
+if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
+    throw 'Missing NOTLIGHT_BUILD_INFO.json. Run BUILD_WINDOWS.bat -PinnedDependencies before public packaging.'
+}
+$buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+if ($buildInfo.schema -ne 'notlight.local-build-info' -or $buildInfo.version -ne 1 -or $buildInfo.pinned_dependencies -ne $true -or $buildInfo.local_poppler -ne $false) {
+    throw 'Public packaging requires a pinned build with validated release dependencies.'
+}
+if ($buildInfo.godot_edition -ne 'standard') { throw 'Public releases use standard Godot 4.4.1. Run BUILD_WINDOWS.bat -PinnedDependencies (or use GitHub Actions).' }
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
-$SafeVersion = ($Version -replace '[^0-9A-Za-z._-]', '-')
+if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') { throw "Invalid release version label." }
+$SafeVersion = $Version
 $PackageName = "NotLight-$SafeVersion-windows-x86_64"
 $PackageDir = Join-Path $OutputRoot $PackageName
 $ZipPath = Join-Path $OutputRoot ($PackageName + ".zip")
@@ -28,6 +40,10 @@ foreach ($Name in @("NotLight.exe", "NotLight.pck")) {
     if (-not (Test-Path -LiteralPath (Join-Path $BuildDir $Name) -PathType Leaf)) {
         throw "Build directory does not contain $Name`: $BuildDir"
     }
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $BuildDir 'libgdffmpeg.windows.template_release.x86_64.dll') -PathType Leaf)) {
+    throw 'Public bootstrap requires a release build, not a debug export. Run BUILD_WINDOWS.bat without -DebugBuild.'
 }
 
 if (Test-Path -LiteralPath $PackageDir) {
@@ -43,6 +59,11 @@ Copy-Item -LiteralPath $BuildDir -Destination $PackageDir -Recurse -Force
 # The public bootstrap ZIP then removes the components that are downloaded from
 # their pinned upstream providers during the recipient's first launch.
 $RemovePaths = @(
+    "tools\optional_jobs",
+    "tools\runtimes\seshat",
+    "tools\toolchains",
+    "tools\.notlight-setup-temp",
+    "tools\seshat\install-latest.log",
     "addons\ffmpeg\win64",
     "addons\ffmpeg\linux64",
     "tools\ffmpeg\windows",
@@ -55,7 +76,10 @@ $RemovePaths = @(
     "tools\paddle_formula\windows\.NOTLIGHT_RUNTIME_INFO.json",
     "tools\paddle_formula\windows\.NOTLIGHT_RUNTIME_READY.json",
     "tools\python_compute\windows\python",
-    "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json"
+    "tools\python_compute\windows\.NOTLIGHT_COMPUTE_RUNTIME_READY.json",
+    ".notlight-runtime-v6.json",
+    ".notlight-runtime-v7.json",
+    "NOTLIGHT_BUILD_INFO.json"
 )
 
 foreach ($Relative in $RemovePaths) {
@@ -116,8 +140,9 @@ foreach ($Name in @(
 
 $ReleaseManifest = [ordered]@{
     schema = "notlight.public-windows-bootstrap"
-    schema_version = 6
+    schema_version = 8
     version = $Version
+    source_commit = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { "local-source-checkout" }
     application = "NotLight.exe"
     starter = "START_NOTLIGHT.bat"
     downloaded_on_first_run = @(
@@ -125,11 +150,12 @@ $ReleaseManifest = [ordered]@{
         "Gyan FFmpeg 8.1.2 Essentials CLI (verified GitHub release mirror)",
         "Poppler Windows v26.02.0-0 audited runtime closure",
         "Typst 0.15.1 Windows executable",
-        "CPython 3.10.11 x64 application-local NuGet runtime",
-        "PaddlePaddle 3.0.0 CPU + PaddleX OCR 3.0.3",
-        "PP-FormulaNet_plus-S pinned model",
         "CPython 3.13.15 x64 embeddable Compute Runtime",
         "SymPy 1.14.0 + mpmath 1.3.0"
+    )
+    optional_on_demand = @(
+        "Paddle Formula OCR (private CPython, Paddle/PaddleX and PP-FormulaNet_plus-S)",
+        "Seshat pinned 84c677cf3b916646ea122003236b5ca96039ff2a source + Boost 1.54.0 + temporary MSYS2 UCRT64 (local build)"
     )
     included_runtime = @(
         "qpdf 12.4.0 qpdf.exe/qpdf30.dll",
@@ -146,7 +172,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "Public Windows package validation failed."
 }
 
-Compress-Archive -LiteralPath $PackageDir -DestinationPath $ZipPath -CompressionLevel Optimal
+# Unlike Compress-Archive, ZipFile includes hidden provenance files too.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($PackageDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 
 $ZipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
 $ShaLine = "$ZipHash  $($PackageName).zip`n"

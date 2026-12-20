@@ -6,7 +6,7 @@ ENGLISH
 1. Extract the ENTIRE ZIP to a normal folder.
 2. Double-click START_NOTLIGHT.bat.
 3. The first start needs an Internet connection. NotLight will automatically
-   download and verify the extra components needed for video, PDF and Formula OCR,
+   download and verify the extra components needed for video, PDF, Math Compute and formula rendering,
    including a private application-local Python runtime. You do NOT install Python
    yourself. Then NotLight launches; later starts reuse the downloaded components.
 
@@ -25,7 +25,7 @@ Project channel: https://t.me/notlight_official
 1. ПОЛНОСТЬЮ распакуйте ZIP в обычную папку.
 2. Дважды нажмите START_NOTLIGHT.bat.
 3. При первом запуске нужен интернет. NotLight сам скачает и проверит
-   дополнительные компоненты для видео, PDF и Formula OCR, включая собственный
+   дополнительные компоненты для видео, PDF, Math Compute и отображения формул, включая собственный
    локальный Python runtime внутри папки NotLight. Самостоятельно устанавливать Python
    не нужно. Затем программа запустится; повторно скачивать компоненты не потребуется.
 
@@ -37,3 +37,9 @@ START_NOTLIGHT.bat, а не NotLight.exe напрямую.
 
 Проект и исходный код: https://github.com/waxips/NotLight
 Канал проекта: https://t.me/notlight_official
+
+See README_WINDOWS.txt for disk space and Microsoft Visual C++ prerequisites.
+См. README_WINDOWS.txt: свободное место и Microsoft Visual C++ при необходимости.
+
+Optional recognition: Settings > Additional features. Install/remove each independently.
+Распознавание: Настройки > Дополнительные возможности. Установка и удаление отдельно.

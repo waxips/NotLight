@@ -402,7 +402,8 @@ func export_library_selection(destination_path: String, asset_ids: PackedStringA
 	return result
 
 
-func import_board(package_path: String) -> Dictionary:
+# Shared read-only preflight: exactly the same plan and schema checks as import.
+func _prepare_board_import(package_path: String) -> Dictionary:
 	_clear_error()
 	if not _require_services():
 		return _error_result()
@@ -463,6 +464,61 @@ func import_board(package_path: String) -> Dictionary:
 	var payload_validation: String = _validate_payload_key_set(package_info, referenced_keys)
 	if not payload_validation.is_empty():
 		return _fail_result(payload_validation)
+	return {"ok": true, "manifest": manifest, "package_info": package_info, "plan": plan,
+		"metadata": metadata_value, "document": normalized_document, "stroke_key": stroke_key,
+		"required_keys": required_keys}
+
+
+func get_board_import_plan(package_path: String) -> Dictionary:
+	var prepared: Dictionary = _prepare_board_import(package_path)
+	if not bool(prepared.get("ok", false)):
+		return prepared
+	var rows: Array[Dictionary] = []
+	var plan: Dictionary = prepared["plan"]
+	for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+		var record: Dictionary = item["record"]
+		var selectable: bool = _requires_import_approval(item)
+		rows.append({"id": item["source_id"], "name": record.get("display_name", ""),
+			"kind": int(record.get("kind", AssetKinds.OTHER)), "byte_size": int(record.get("byte_size", 0)),
+			"selectable": selectable, "repair": not (item.get("repair_binding", {}) as Dictionary).is_empty()})
+	var metadata: Dictionary = prepared["metadata"]
+	return {"ok": true, "assets": rows, "name": metadata.get("name", ""),
+		"manifest_token": str(prepared["package_info"].get("manifest_sha256", ""))}
+
+
+func _requires_import_approval(item: Dictionary) -> bool:
+	return str(item.get("mode", "")) == "add" or not (item.get("repair_binding", {}) as Dictionary).is_empty()
+
+
+# Null preserves the existing programmatic all-resources API; an explicit empty
+# array means no new resources or repairs. Board-only also omits reused assets.
+# Reuse never writes a new blob.
+func import_board(package_path: String, approved_ids: Variant = null, manifest_token: String = "", board_only: bool = false) -> Dictionary:
+	var prepared: Dictionary = _prepare_board_import(package_path)
+	if not bool(prepared.get("ok", false)):
+		return prepared
+	var package_info: Dictionary = prepared["package_info"]
+	if approved_ids != null and (manifest_token.is_empty() or manifest_token != str(package_info.get("manifest_sha256", ""))):
+		return _fail_result(NotLightL10n.text("exchange.board.import_changed"))
+	var manifest: Dictionary = prepared["manifest"]
+	var plan: Dictionary = prepared["plan"]
+	var metadata_value: Dictionary = prepared["metadata"]
+	var normalized_document: Dictionary = prepared["document"]
+	var stroke_key: String = prepared["stroke_key"]
+	var required_keys: Dictionary = prepared["required_keys"]
+	var omitted: Dictionary = {}
+	if approved_ids != null:
+		var approved: Dictionary = _string_set(_string_array(approved_ids))
+		for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+			var source_id: String = str(item["source_id"])
+			if board_only or (_requires_import_approval(item) and not approved.has(source_id)):
+				omitted[source_id] = true
+		# Materialize selected blobs only, plus note text needed for the original
+		# dependency-closure validation. Rejected media never enters the library.
+		if board_only:
+			for note_id: String in _board_omitted_note_ids(manifest): omitted[note_id] = true
+		if not omitted.is_empty():
+			required_keys = _selected_payload_keys(plan, omitted, stroke_key, not _board_note_embed_asset_ids(manifest).is_empty())
 	var staging: String = _new_staging_directory()
 	var materialized: Dictionary = NotLightPortablePackageFormat.materialize_payloads(package_info, required_keys, staging)
 	if not bool(materialized.get("ok", false)):
@@ -476,6 +532,31 @@ func import_board(package_path: String) -> Dictionary:
 	if not note_embed_validation.is_empty():
 		NotLightPortablePackageFormat.cleanup_directory(staging)
 		return _fail_result(note_embed_validation)
+	if not omitted.is_empty():
+		# Keep accepted new notes only if their SHA-pinned media is available.
+		var rejected_hashes: Dictionary = {}
+		for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+			if omitted.has(str(item["source_id"])) and int(item["record"].get("kind", AssetKinds.OTHER)) != AssetKinds.NOTE:
+				rejected_hashes[str(item["record"].get("hash_sha256", ""))] = true
+		if not rejected_hashes.is_empty() and not _board_note_embed_asset_ids(manifest).is_empty():
+			for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+				if omitted.has(str(item["source_id"])) or int(item["record"].get("kind", AssetKinds.OTHER)) != AssetKinds.NOTE:
+					continue
+				var note: Dictionary = _read_import_note_content(item, materialized.get("files", {}) as Dictionary)
+				for note_hash: String in NoteResourceEmbed.extract_hashes(str(note.get("content", ""))):
+					if rejected_hashes.has(note_hash):
+						omitted[str(item["source_id"])] = true
+						break
+		var selected_items: Array[Dictionary] = []
+		var selected_map: Dictionary = plan["asset_id_map"]
+		for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+			if omitted.has(str(item["source_id"])):
+				selected_map.erase(str(item["source_id"]))
+			else:
+				selected_items.append(item)
+		plan["asset_items"] = selected_items
+		_prune_unused_board_folders(plan)
+		normalized_document = BoardDocumentSchema.without_assets(normalized_document, omitted)
 	var catalog_snapshot: Dictionary = library.make_catalog_snapshot()
 	if catalog_snapshot.is_empty():
 		NotLightPortablePackageFormat.cleanup_directory(staging)
@@ -536,10 +617,30 @@ func import_board(package_path: String) -> Dictionary:
 		"board_id": str(imported_metadata.get("id", "")),
 		"board_name": str(imported_metadata.get("name", NotLightL10n.text("modules.library.board_fallback"))),
 		"assets_added": int(commit.get("assets_added", 0)),
+		"assets_omitted": omitted.size(),
 		"assets_reused": int(commit.get("assets_reused", 0)),
 		"folders_added": int(commit.get("folders_added", 0)),
 		"module_ids": BoardDocumentSchema.collect_module_references(remapped_document),
 	}
+
+
+func _selected_payload_keys(plan: Dictionary, omitted: Dictionary, stroke_key: String, validate_notes: bool) -> Dictionary:
+	var keys: Dictionary = {}
+	if not stroke_key.is_empty():
+		keys[stroke_key] = true
+	for item: Dictionary in _dictionary_array(plan.get("asset_items", [])):
+		var skipped: bool = omitted.has(str(item["source_id"]))
+		if not skipped and str(item.get("mode", "")) == "add":
+			for binding: Dictionary in _dictionary_array(item.get("blobs", [])):
+				keys[str(binding["payload_key"])] = true
+		var repair: Dictionary = item.get("repair_binding", {})
+		if not skipped and not repair.is_empty():
+			keys[str(repair["payload_key"])] = true
+		if validate_notes and int(item["record"].get("kind", AssetKinds.OTHER)) == AssetKinds.NOTE:
+			var primary: Dictionary = _primary_binding(item)
+			if not primary.is_empty():
+				keys[str(primary["payload_key"])] = true
+	return keys
 
 
 func import_library(package_path: String) -> Dictionary:
@@ -1466,6 +1567,8 @@ func _rewrite_asset_record(
 	if not relpath_map.has(source_primary):
 		return {}
 	record["id"] = target_id
+	# Import time is local catalog arrival, not the sender's historical timestamp.
+	record["imported_at_unix"] = int(Time.get_unix_time_from_system())
 	record["folder_id"] = target_folder_id
 	record["blob_relpath"] = str(relpath_map[source_primary])
 	var binding_by_source: Dictionary = {}
@@ -1526,7 +1629,9 @@ func _validate_board_module_records(document: Dictionary) -> String:
 		var state_value: Variant = record.get("instance_state", {})
 		if state_value is not Dictionary:
 			return NotLightL10n.text("runtime.portable.notlight_portable_package_service.b847a2d350")
-		var bounded_state: Dictionary = ModuleStore.normalize_state(state_value as Dictionary)
+		if NotLightVisualObjects.is_visual(module_id) and NotLightVisualObjects.normalized(module_id, state_value as Dictionary).is_empty():
+			return NotLightL10n.text("visual.invalid_state")
+		var bounded_state: Dictionary = ModuleStore.normalize_state(state_value as Dictionary, ModuleStore.state_budget(module_id))
 		if not bool(bounded_state.get("ok", false)):
 			return NotLightL10n.text("runtime.portable.notlight_portable_package_service.4cdca7e15c") % str(bounded_state.get("error", ""))
 		if str(record.get("instance_title", "")).length() > ModuleStore.MAX_TITLE_LENGTH:

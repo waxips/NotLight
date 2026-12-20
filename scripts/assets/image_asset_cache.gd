@@ -140,6 +140,10 @@ func _best_cached_texture(asset_id: String, requested_tier: int) -> Texture2D:
 	return best_texture
 
 
+func has_request_capacity() -> bool:
+	return _worker.pending_work_count() < MAX_PENDING_DECODE_REQUESTS
+
+
 func request_metadata(asset_id: String) -> void:
 	request_texture(asset_id, float(TIER_THUMBNAIL))
 

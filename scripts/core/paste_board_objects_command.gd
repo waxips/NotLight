@@ -37,6 +37,15 @@ func undo(runtime: BoardRuntime) -> bool:
 
 
 func _create_first_time(runtime: BoardRuntime) -> bool:
+	# Reject the whole operation rather than silently dropping a self-reference.
+	for snapshot: BoardEntitySnapshot in source_snapshots:
+		if runtime.is_embedded and not NotLightBoardSpaceContent.allows_entity(snapshot.type_id, snapshot.data_payload.get("record", {}) as Dictionary):
+			return false
+		if snapshot.type_id != BoardEntityTypes.MODULE:
+			continue
+		var record: Dictionary = snapshot.data_payload.get("record", {}) as Dictionary
+		if str(record.get("module_id", "")) == NotLightBoardSpaceContent.REFERENCE_ID and str((record.get("instance_state", {}) as Dictionary).get("board_id", "")) == runtime.board_id:
+			return false
 	var id_map: Dictionary = {}
 	var provisional_ids: PackedInt64Array = PackedInt64Array()
 	var ordered_sources: Array[BoardEntitySnapshot] = _ordered_snapshots(source_snapshots)
@@ -88,8 +97,21 @@ func _create_first_time(runtime: BoardRuntime) -> bool:
 			)
 		)
 		if connector_id > 0:
+			runtime.model.connectors.set_direction(connector_id, int(connector_record.get("direction", ConnectorStore.DEFAULT_DIRECTION)))
 			provisional_ids.append(connector_id)
 			id_map[source.entity_id] = connector_id
+	# Remap only groups with at least two copied members; never join the source group.
+	var group_counts: Dictionary = {}
+	var group_map: Dictionary = {}
+	for source: BoardEntitySnapshot in ordered_sources:
+		if source.group_id > 0 and id_map.has(source.entity_id):
+			group_counts[source.group_id] = int(group_counts.get(source.group_id, 0)) + 1
+	for source: BoardEntitySnapshot in ordered_sources:
+		if not id_map.has(source.entity_id) or int(group_counts.get(source.group_id, 0)) < 2:
+			continue
+		if not group_map.has(source.group_id):
+			group_map[source.group_id] = runtime.model.allocator.allocate()
+		runtime.groups.set_member(int(id_map[source.entity_id]), int(group_map[source.group_id]))
 	runtime.end_change_batch()
 	for created_id: int in _collect_created_ids(runtime, id_map):
 		created_snapshots.append(BoardEntitySnapshot.capture(runtime, created_id))

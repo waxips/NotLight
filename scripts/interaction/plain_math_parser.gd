@@ -423,6 +423,9 @@ func _parse_named_function(name: String) -> PlainMathNode:
 	if name == "sqrt":
 		math_node = MathContractV1.root(math_arguments[0], 2)
 	elif name == "root":
+		if math_arguments.size() != 2:
+			_failed = true
+			return null
 		var degree_node: Dictionary = math_arguments[1]
 		if str(degree_node.get("type", "")) != MathContractV1.NODE_NUMBER:
 			_failed = true
