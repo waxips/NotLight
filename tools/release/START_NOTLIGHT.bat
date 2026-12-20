@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
 title NotLight
 set "SETUP_ONLY=0"
@@ -7,10 +7,14 @@ if /I "%~1"=="--setup-only" set "SETUP_ONLY=1"
 if not exist "NotLight.exe" goto missing
 if not exist "NotLight.pck" goto missing
 if not exist "SETUP_WINDOWS_DEPENDENCIES.ps1" goto missing
-where powershell.exe >nul 2>&1
-if errorlevel 1 goto no_powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0SETUP_WINDOWS_DEPENDENCIES.ps1" -QuietIfReady
+rem Isolate Windows PowerShell from a parent pwsh / CI module search path.
+setlocal
+set "WINPS=%SystemRoot%\System32\WindowsPowerShell\v1.0"
+if not exist "%WINPS%\powershell.exe" goto no_powershell
+set "PSModulePath=%WINPS%\Modules"
+"%WINPS%\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0SETUP_WINDOWS_DEPENDENCIES.ps1" -QuietIfReady
 if errorlevel 1 goto setup_failed
+endlocal
 if "%SETUP_ONLY%"=="1" exit /b 0
 start "" "%~dp0NotLight.exe"
 if errorlevel 1 goto setup_failed

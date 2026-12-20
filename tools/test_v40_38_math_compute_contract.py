@@ -353,7 +353,7 @@ def test_python_compute_runtime_is_separate_pinned_and_has_no_system_fallback() 
     # now belongs to that process rather than an unrelated executable.
     assert "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ComputeInstaller" in setup
     assert 'if ($LASTEXITCODE -ne 0) { throw "Python Compute Runtime setup failed." }' in setup
-    assert "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ComputeInstaller" in release_setup
+    assert r'& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ComputeInstaller' in release_setup
     assert 'if ($LASTEXITCODE -ne 0) { throw "Python Compute Runtime setup failed." }' in release_setup
     # v40_93 moved OCR out of first-run bootstrap into opt-in Settings.
     assert "INSTALL_CPU_RUNTIME.ps1" not in release_setup

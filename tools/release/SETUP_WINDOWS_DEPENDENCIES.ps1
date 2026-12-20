@@ -10,6 +10,17 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
+# Windows PowerShell can inherit incompatible module paths through cmd.exe.
+# Keep the installer and its child process on the host's built-in modules.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $env:PSModulePath = "$PSHOME\Modules"
+}
+foreach ($command in @('Get-FileHash','Expand-Archive','Invoke-WebRequest','ConvertFrom-Json','ConvertTo-Json')) {
+    if (-not (Get-Command -Name $command -CommandType Cmdlet,Function -ErrorAction SilentlyContinue)) {
+        throw "Missing PowerShell command $command. Host: $PSHOME ($($PSVersionTable.PSVersion)). Module path: $env:PSModulePath"
+    }
+}
+
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Marker = Join-Path $Root ".notlight-runtime-v8.json"
 $ProgressPreference = "SilentlyContinue"
@@ -495,7 +506,7 @@ try {
         throw "Python Compute Runtime installer is missing: $ComputeInstaller"
     }
     # Isolate installer environment variables from the bootstrap and OCR.
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ComputeInstaller
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ComputeInstaller
     if ($LASTEXITCODE -ne 0) { throw "Python Compute Runtime setup failed." }
     Write-Host "Python Compute Runtime installed: CPython 3.13.15 + SymPy 1.14.0 + mpmath 1.3.0."
 
@@ -532,7 +543,8 @@ catch {
     Write-Host "NotLight could not finish first-run setup." -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     Write-Host ""
-    Write-Host "Check your Internet connection and run START_NOTLIGHT.bat again."
+    Write-Host $_.ScriptStackTrace
+    Write-Host "Correct the error above, then run START_NOTLIGHT.bat again."
     exit 1
 }
 finally {

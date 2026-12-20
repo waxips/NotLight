@@ -63,3 +63,16 @@ def test_mono_resolver_and_staged_export():
     assert 'Move-Item -LiteralPath $finalDist -Destination $backup' in build
     assert build.index('Exported NotLight startup') < build.index('Move-Item -LiteralPath $finalDist -Destination $backup')
     assert 'build_windows.ps1 -SkipDependencySetup -PinnedDependencies' in text('.github/workflows/release-windows.yml')
+
+
+def test_bootstrap_uses_isolated_windows_powershell_before_hash_checks():
+    bat = text("tools/release/START_NOTLIGHT.bat")
+    setup = text("tools/release/SETUP_WINDOWS_DEPENDENCIES.ps1")
+    assert r'set "WINPS=%SystemRoot%\System32\WindowsPowerShell\v1.0"' in bat
+    assert (bat.index(r'set "PSModulePath=%WINPS%\Modules"')
+            < bat.index(r'"%WINPS%\powershell.exe" -NoLogo -NoProfile')
+            < bat.index("if errorlevel 1 goto setup_failed")
+            < bat.index("endlocal") < bat.index('start ""'))
+    assert setup.index(r'$env:PSModulePath = "$PSHOME\Modules"') < setup.index("Get-Command -Name $command")
+    assert "'Get-FileHash','Expand-Archive','Invoke-WebRequest'" in setup
+    assert "Test-NotLightPinnedFile $qpdf" in setup
