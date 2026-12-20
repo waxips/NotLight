@@ -12,6 +12,28 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $project 'tools'),$editorDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'tools\resolve_godot_windows.ps1') -Destination (Join-Path $project 'tools')
     Copy-Item -LiteralPath (Join-Path $root 'tools\windows_runtime_reuse.ps1') -Destination (Join-Path $project 'tools')
+    # Cold start: no local editor, no PATH fallback, no network. Exercise
+    # discovery before download, and refuse a deliberately damaged archive.
+    & {
+        $oldPath = $env:PATH
+        $requested = New-Object 'System.Collections.Generic.List[string]'
+        function Invoke-WebRequest([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile) {
+            $requested.Add($Uri)
+            if ($Uri -ceq 'https://github.com/godotengine/godot-builds/releases/download/4.4.1-stable/SHA512-SUMS.txt') {
+                Set-Content -LiteralPath $OutFile -Encoding ASCII -Value (('0' * 128) + '  Godot_v4.4.1-stable_win64.exe.zip')
+            } elseif ($Uri -ceq 'https://github.com/godotengine/godot-builds/releases/download/4.4.1-stable/Godot_v4.4.1-stable_win64.exe.zip') {
+                Set-Content -LiteralPath $OutFile -Encoding ASCII -Value 'damaged'
+            } else { throw "Unexpected Godot download URL: $Uri" }
+        }
+        try {
+            $env:PATH = $project
+            & (Join-Path $project 'tools\resolve_godot_windows.ps1') -StandardOnly
+            throw 'Invalid editor archive accepted'
+        } catch {
+            if ($_.Exception.Message -ne 'Godot SHA-512 mismatch: Godot_v4.4.1-stable_win64.exe.zip' -or $requested.Count -ne 2) { throw }
+        } finally { $env:PATH = $oldPath }
+        Write-Host 'Cold-start Godot URLs and SHA-512 rejection passed.'
+    }
     $source = @'
 public static class NotLightProbe {
     public static int Main(string[] args) {

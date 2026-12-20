@@ -8,7 +8,7 @@ $Tag = '4.4.1-stable'
 $EditorName = "Godot_v${Tag}_win64.exe.zip"
 $TemplateName = "Godot_v${Tag}_export_templates.tpz"
 $script:GodotEdition = ''
-$Base = "https://github.com/godotengine/godot-builds/releases/download/$Tag"
+$script:GodotReleaseUrl = "https://github.com/godotengine/godot-builds/releases/download/$Tag"
 $Temp = Join-Path $Root ('.notlight-setup-temp-godot-' + [Guid]::NewGuid().ToString('N'))
 $ChecksumFile = $null
 $TemplateFiles = @('version.txt','windows_debug_x86_64.exe','windows_release_x86_64.exe','windows_debug_x86_64_console.exe','windows_release_x86_64_console.exe')
@@ -51,7 +51,7 @@ function Get-GodotAsset([string]$Name) {
         if (-not $script:ChecksumFile) {
             if ($Offline) { throw 'Offline: official Godot SHA512-SUMS.txt is missing. Installed templates need no checksum archive.' }
             $script:ChecksumFile = Join-Path $Temp 'SHA512-SUMS.txt'
-            Invoke-WebRequest -UseBasicParsing "$Base/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
+            Invoke-WebRequest -UseBasicParsing -Uri "$script:GodotReleaseUrl/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
             $cache = Join-Path $Root 'tools\godot'
             New-Item -ItemType Directory -Force -Path $cache | Out-Null
             Copy-Item -LiteralPath $script:ChecksumFile -Destination (Join-Path $cache 'godot-SHA512-SUMS.txt') -Force
@@ -60,7 +60,7 @@ function Get-GodotAsset([string]$Name) {
     $line = Get-Content -LiteralPath $script:ChecksumFile | Where-Object { $_ -match ('^[a-fA-F0-9]{128}\s+\*?' + [regex]::Escape($Name) + '$') } | Select-Object -First 1
     if (-not $line -and -not $Offline -and $script:ChecksumFile -ne (Join-Path $Temp 'SHA512-SUMS.txt')) {
         $script:ChecksumFile = Join-Path $Temp 'SHA512-SUMS.txt'
-        Invoke-WebRequest -UseBasicParsing "$Base/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
+        Invoke-WebRequest -UseBasicParsing -Uri "$script:GodotReleaseUrl/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
         $line = Get-Content -LiteralPath $script:ChecksumFile | Where-Object { $_ -match ('^[a-fA-F0-9]{128}\s+\*?' + [regex]::Escape($Name) + '$') } | Select-Object -First 1
     }
     if (-not $line) { throw "Godot SHA512-SUMS.txt has no entry for $Name" }
@@ -70,14 +70,14 @@ function Get-GodotAsset([string]$Name) {
     if ($Offline) { throw "Offline: missing or invalid Godot archive $Name" }
     if ($script:ChecksumFile -ne (Join-Path $Temp 'SHA512-SUMS.txt')) {
         $script:ChecksumFile = Join-Path $Temp 'SHA512-SUMS.txt'
-        Invoke-WebRequest -UseBasicParsing "$Base/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
+        Invoke-WebRequest -UseBasicParsing -Uri "$script:GodotReleaseUrl/SHA512-SUMS.txt" -OutFile $script:ChecksumFile
         $line = Get-Content -LiteralPath $script:ChecksumFile | Where-Object { $_ -match ('^[a-fA-F0-9]{128}\s+\*?' + [regex]::Escape($Name) + '$') } | Select-Object -First 1
         if (-not $line) { throw "Official Godot checksum list has no entry for $Name" }
         $expected = ($line -split '\s+')[0]
     }
     $file = Join-Path $Temp $Name
     Write-Host "Downloading $Name"
-    Invoke-WebRequest -UseBasicParsing "$Base/$Name" -OutFile $file
+    Invoke-WebRequest -UseBasicParsing -Uri "$script:GodotReleaseUrl/$Name" -OutFile $file
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA512).Hash -ne $expected) { throw "Godot SHA-512 mismatch: $Name" }
     return $file
 }
@@ -96,9 +96,9 @@ try {
         $candidates = @()
         $candidates += @(Get-ChildItem -LiteralPath $Root -File -Filter 'Godot*.exe' -ErrorAction SilentlyContinue)
         $parent = Split-Path -Parent $Root
-        foreach ($base in @($Root,$parent)) {
-            $candidates += @(Get-ChildItem -LiteralPath $base -File -Filter 'Godot_v4.4.1*win64*.exe' -ErrorAction SilentlyContinue)
-            foreach ($dir in @(Get-ChildItem -LiteralPath $base -Directory -Filter 'Godot*4.4.1*' -ErrorAction SilentlyContinue)) {
+        foreach ($searchDirectory in @($Root,$parent)) {
+            $candidates += @(Get-ChildItem -LiteralPath $searchDirectory -File -Filter 'Godot_v4.4.1*win64*.exe' -ErrorAction SilentlyContinue)
+            foreach ($dir in @(Get-ChildItem -LiteralPath $searchDirectory -Directory -Filter 'Godot*4.4.1*' -ErrorAction SilentlyContinue)) {
                 $candidates += @(Get-ChildItem -LiteralPath $dir.FullName -File -Filter 'Godot*win64*.exe' -ErrorAction SilentlyContinue)
             }
         }
